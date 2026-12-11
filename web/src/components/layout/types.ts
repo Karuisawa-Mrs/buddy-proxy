@@ -9,6 +9,7 @@ type NavTitleKey =
   | 'shell.navQuotas'
   | 'shell.navCheckin'
   | 'shell.navUsage'
+  | 'shell.navErrors'
   | 'shell.navModels'
   | 'shell.navConfig'
 

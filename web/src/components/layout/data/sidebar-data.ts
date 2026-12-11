@@ -6,6 +6,7 @@ import {
   Layers,
   PlugZap,
   Settings2,
+  TriangleAlert,
   Wallet,
 } from 'lucide-react'
 import { type SidebarData } from '../types'
@@ -49,6 +50,11 @@ export const sidebarData: SidebarData = {
           title: 'shell.navUsage',
           url: '/usage',
           icon: CircleDollarSign,
+        },
+        {
+          title: 'shell.navErrors',
+          url: '/errors',
+          icon: TriangleAlert,
         },
         {
           title: 'shell.navModels',

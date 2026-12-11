@@ -77,6 +77,10 @@ export const queryKeys = {
   config: {
     all: ['config'] as const,
   },
+  /** 上游拒绝的统计：按时间窗一份（分组表与按归类的合计在同一份答复里）。 */
+  upstreamErrors: {
+    all: (window: string) => ['upstream-errors', window] as const,
+  },
   /** 服务端登记的额度插件：插件列表页展示用，凭据格子按地址匹配出来的插件定。 */
   quotaPlugins: {
     all: ['quota-plugins'] as const,
