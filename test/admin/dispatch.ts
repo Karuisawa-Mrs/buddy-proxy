@@ -342,7 +342,7 @@ const { QINIU_INFER_BASE } = await import("../../lib/qiniu/config.ts");
 }
 
 console.log("");
-console.log("契约：四十四个方法");
+console.log("契约：四十五个方法");
 
 // 每个方法配一个像样的请求。
 // 登录那六个：挑不会碰到网络的上游（密码流与回填流），不真的登录。
@@ -423,9 +423,11 @@ const CALLS: Array<{ method: string; request: unknown }> = [
   // 写一条紧接着就删掉的人工条目：同上，失败走 Connect 错误。
   { method: "SetModelOverrides", request: { platformId: "qoder", overrides: [{ id: "contract-temp" }] } },
   { method: "DeleteModelOverride", request: { platformId: "qoder", modelId: "contract-temp" } },
+  // 上游报错聚合：本测试的库里没有错误行，答复是两个空数组。
+  { method: "ListUpstreamErrors", request: { window: "", limit: 5 } },
 ];
 
-check("契约里有四十四个方法", contract.methods.size === 44, String(contract.methods.size));
+check("契约里有四十五个方法", contract.methods.size === 45, String(contract.methods.size));
 // RestartSystem 会让进程退出，单独在最后试（test/e2e/admin-transport.ts）。
 check(
   "测的方法与契约一一对上（RestartSystem 单独试）",

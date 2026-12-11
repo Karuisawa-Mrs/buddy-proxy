@@ -925,6 +925,50 @@ message ListUsageEventsResponse {
   repeated UsageEvent events = 1;
 }
 
+// ── 上游报错聚合 ──────────────────────────────────────────────────────────
+//
+// 只统计真的被上游拒了的那些请求：成功的不算，「根本没打到上游」的（连接失败、
+// 本地拒绝、upstream_status = 0）也不算 —— 混进来面板就分不清该去修谁。
+
+message UpstreamErrorGroup {
+  // 哪个上游拒的。上游的 id，不是平台 id。
+  string upstream_id = 1;
+  // 上游认识的那个模型 id。
+  string model = 2;
+  // 上游回的 HTTP 状态码。
+  int32 upstream_status = 3;
+  // 上游回的正文原文。面板拿来回答「上游到底说了什么」。
+  string message = 4;
+  // 归类。机器名：region / credential / no-balance / rate-limit / timeout /
+  // server / request，也就是路由那边 UpstreamFailureKind 的值。中文标签归面板，
+  // 不放进来。
+  string kind = 5;
+  // 这一组出现过多少次。
+  int64 count = 6;
+  // 第一次与最后一次的时间，Unix 毫秒。
+  int64 first_ts = 7;
+  int64 last_ts = 8;
+}
+
+message UpstreamErrorKindTotal {
+  string kind = 1;
+  int64 count = 2;
+}
+
+message ListUpstreamErrorsRequest {
+  // 时间窗，跟 GetUsageSummaryRequest 一样：空 = 全部，today = 本地零点起。
+  string window = 1;
+  // 最多几组，从多到少。0 表示默认的 50；超过 200 按 200 算。
+  int32 limit = 2;
+}
+
+message ListUpstreamErrorsResponse {
+  // 按次数从多到少。
+  repeated UpstreamErrorGroup groups = 1;
+  // 按归类合计，也是从多到少。各组 count 之和等于这里所有 count 之和。
+  repeated UpstreamErrorKindTotal by_kind = 2;
+}
+
 // ── 公布的模型（聚合路由） ────────────────────────────────────────────────
 
 // 模型在库里，根路由却不公布它的原因。
@@ -1511,6 +1555,7 @@ service AdminService {
 
   rpc GetUsageSummary(GetUsageSummaryRequest) returns (GetUsageSummaryResponse);
   rpc ListUsageEvents(ListUsageEventsRequest) returns (ListUsageEventsResponse);
+  rpc ListUpstreamErrors(ListUpstreamErrorsRequest) returns (ListUpstreamErrorsResponse);
 
   rpc ListPublishedModels(ListPublishedModelsRequest) returns (ListPublishedModelsResponse);
   rpc SavePublishedModel(SavePublishedModelRequest) returns (SavePublishedModelResponse);

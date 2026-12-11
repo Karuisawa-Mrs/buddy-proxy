@@ -9,10 +9,13 @@
 import {
   addToTotals,
   emptyTotals,
+  listUpstreamErrorGroups as listStoredUpstreamErrors,
   listUsage,
+  windowSince,
   type UsageEvent,
   type UsageTotals,
 } from "../store/usage.ts";
+import { upstreamErrorKind } from "../route/provider-selection/failure.ts";
 
 export type { UsageEvent, UsageTotals };
 
@@ -123,37 +126,6 @@ function withUniqueLabels(buckets: NamedBucket[]): UsageBucketView[] {
   return out;
 }
 
-/** 窗口有多长（毫秒）。空的是全部。 */
-function windowMs(window: string): number {
-  const key = String(window ?? "").trim().toLowerCase();
-  if (!key || key === "all" || key === "total") return 0;
-  const hour = 60 * 60 * 1000;
-  const day = 24 * hour;
-  switch (key) {
-    case "hour":
-    case "1h":
-      return hour;
-    case "day":
-    case "24h":
-    case "1d":
-      return day;
-    case "week":
-    case "7d":
-      return 7 * day;
-    case "month":
-    case "30d":
-      return 30 * day;
-  }
-  const m = /^(\d+)([hdw])$/.exec(key);
-  if (m) {
-    const n = Number(m[1]);
-    if (m[2] === "h") return n * hour;
-    if (m[2] === "d") return n * day;
-    return n * 7 * day;
-  }
-  return 0;
-}
-
 /**
  * 用量的合计与分组。
  *
@@ -178,17 +150,12 @@ export function usageSummary(
   bySubagent: UsageBucketView[];
 } {
   const key = String(window ?? "").trim().toLowerCase();
-  const filter: { upstreamId?: string; since?: number; until?: number } = {};
+  const filter: { upstreamId?: string; since?: number } = {};
   if (upstreamId) filter.upstreamId = upstreamId;
-  if (key === "today") {
-    const now = new Date();
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    filter.since = midnight;
-    filter.until = now.getTime();
-  } else {
-    const span = windowMs(key);
-    if (span) filter.since = Date.now() - span;
-  }
+  // 窗口换算只有一份，住在 store 那边（listUpstreamErrorGroups 也用它）：
+  // 各抄一份的话，改了其中一份，面板与库就开始各说各话。
+  const since = windowSince(key, Date.now());
+  if (since !== undefined) filter.since = since;
 
   const events = listUsage(filter);
   // 谁是父会话：每个会话自己的父是谁。
@@ -351,12 +318,67 @@ export function usageEvents(
     limit: limit > 0 ? limit : undefined,
     beforeId: beforeId > 0 ? beforeId : undefined,
   };
-  if (key === "today") {
-    const now = new Date();
-    filter.since = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  } else {
-    const span = windowMs(key);
-    if (span) filter.since = Date.now() - span;
-  }
+  const since = windowSince(key, Date.now());
+  if (since !== undefined) filter.since = since;
   return listUsage(filter);
+}
+
+/** 一组上游拒绝：同一个上游、模型、状态码、正文聚成一行。 */
+export interface UpstreamErrorGroupView {
+  upstreamId: string;
+  model: string;
+  upstreamStatus: number;
+  /** 上游回的正文原文。 */
+  message: string;
+  /**
+   * 归类，机器名（region / credential / no-balance / ...）。
+   *
+   * 不在后端翻成中文：面板有自己那张文案表，同一件事不该两侧各写一份。
+   */
+  kind: string;
+  count: number;
+  firstTs: number;
+  lastTs: number;
+}
+
+/** 按归类合计的次数。 */
+export interface UpstreamErrorKindTotalView {
+  kind: string;
+  count: number;
+}
+
+/** 一次给几组：够看，又不至于把用量表整段搬进答复。 */
+const UPSTREAM_ERROR_LIMIT_DEFAULT = 50;
+const UPSTREAM_ERROR_LIMIT_MAX = 200;
+
+/**
+ * 上游报错的聚合：哪一组错、多少次、第一次与最后一次，外加按归类合计。
+ *
+ * 归类由状态码与正文现算，不落库 —— 判据只有一份（路由那边
+ * upstreamErrorKind），但库里的老行也能按今天的判据重新分类。
+ *
+ * by_kind 只汇总答复里这几组：面板看到的是同一批数字，加起来对得上。
+ */
+export function upstreamErrorGroups(
+  window = "",
+  limit = 0,
+): { groups: UpstreamErrorGroupView[]; byKind: UpstreamErrorKindTotalView[] } {
+  const asked = limit > 0 ? limit : UPSTREAM_ERROR_LIMIT_DEFAULT;
+  const rows = listStoredUpstreamErrors({
+    window: String(window ?? ""),
+    limit: Math.min(asked, UPSTREAM_ERROR_LIMIT_MAX),
+  });
+  const groups = rows.map((row) => ({
+    ...row,
+    kind: upstreamErrorKind(row.upstreamStatus, row.message),
+  }));
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    counts.set(group.kind, (counts.get(group.kind) ?? 0) + group.count);
+  }
+  const byKind = [...counts.entries()]
+    .map(([kind, count]) => ({ kind, count }))
+    // 次数相同的按归类名排：同一份数据两次跑出来顺序要一样。
+    .sort((a, b) => b.count - a.count || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+  return { groups, byKind };
 }

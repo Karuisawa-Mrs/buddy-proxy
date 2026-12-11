@@ -8,10 +8,13 @@ import type { ServiceImpl } from "@connectrpc/connect";
 import {
   AdminService,
   GetUsageSummaryResponseSchema,
+  ListUpstreamErrorsResponseSchema,
   ListUsageEventsResponseSchema,
+  UpstreamErrorGroupSchema,
+  UpstreamErrorKindTotalSchema,
   UsageEventSchema,
 } from "../../gen/agentfacade/admin/v1/admin_pb.ts";
-import { usageEvents, usageSummary } from "../usage.ts";
+import { upstreamErrorGroups, usageEvents, usageSummary } from "../usage.ts";
 import { usageBucketMessage, usageSummaryMessage } from "./shared.ts";
 
 export const usageMethods: Partial<ServiceImpl<typeof AdminService>> = {
@@ -59,6 +62,34 @@ export const usageMethods: Partial<ServiceImpl<typeof AdminService>> = {
           // the upstream's own code for a failure.
           status: String(event.status),
           error: event.error,
+        }),
+      ),
+    });
+  },
+
+  async listUpstreamErrors(request) {
+    const { groups, byKind } = upstreamErrorGroups(
+      String(request.window ?? ""),
+      Number(request.limit ?? 0),
+    );
+    return create(ListUpstreamErrorsResponseSchema, {
+      groups: groups.map((group) =>
+        create(UpstreamErrorGroupSchema, {
+          upstreamId: group.upstreamId,
+          model: group.model,
+          upstreamStatus: group.upstreamStatus,
+          message: group.message,
+          // 归类是机器名（region / credential / ...）：中文标签是面板的事。
+          kind: group.kind,
+          count: BigInt(group.count),
+          firstTs: BigInt(group.firstTs),
+          lastTs: BigInt(group.lastTs),
+        }),
+      ),
+      byKind: byKind.map((total) =>
+        create(UpstreamErrorKindTotalSchema, {
+          kind: total.kind,
+          count: BigInt(total.count),
         }),
       ),
     });

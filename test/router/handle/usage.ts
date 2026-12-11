@@ -258,7 +258,9 @@ check("原因不是选路停下来的壳", !String(usageRow?.error).includes("th
   check("地区假平台的两个账号建好了", madeFirst.ok === true && madeSecond.ok === true, madeFirst.message);
   if (madeFirst.ok && madeFirst.id) writeOpenPlatformKey(madeFirst.id, "sk-region-one"); // privacy:allow — 编造的样例
   if (madeSecond.ok && madeSecond.id) writeOpenPlatformKey(madeSecond.id, "sk-region-two"); // privacy:allow — 编造的样例
-  const regionAccountIds = [madeFirst.ok ? madeFirst.id : "", madeSecond.ok ? madeSecond.id : ""].filter(Boolean);
+  const regionAccountIds = [madeFirst.ok ? madeFirst.id : undefined, madeSecond.ok ? madeSecond.id : undefined].filter(
+    (id): id is string => typeof id === "string" && id.length > 0,
+  );
 
   const regionServer = http.createServer(async (_req, res) => {
     const ctx = fakeCtx(res) as Parameters<typeof handle>[0];

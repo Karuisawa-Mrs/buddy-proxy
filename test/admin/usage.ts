@@ -5,6 +5,11 @@
 // 覆盖的是用量统计最容易写错的地方：按天分组（「今日用量」这个说法就靠它）、
 // 按上游和按模型的分组、令牌的分摊、时间窗的边界、游标翻页、过期记录丢掉。
 //
+// 时间窗那一节把每一种写法（today / all / 1h / 24h / 7d / 30d / Nh / Nd / Nw）
+// 换成多少条写死在这里：换算是与 store 共用的那一份，谁改了它就得在这里
+// 说得通。上游报错那一节验的是面板能读到的那几格：聚了几组、count 与首末时刻、
+// 归类（由状态码与正文现算）、按归类合计与各组之和是否对得上。
+//
 // 库那一侧（usage 怎么归一化成令牌、怎么落库、usage_event 表怎么升级）归
 // test/store/usage.ts 与 test/store/migrate-usage.ts：那里的断言验的是
 // lib/store/usage.ts 的行为，不是面板这一层。
@@ -20,7 +25,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "usage-check-"));
 process.env.FACADE_DATA_DIR = tmp;
 
 const { recordUsage, listUsage, clearUsage } = await import("../../lib/store/usage.ts");
-const { usageEvents, usageSummary } = await import("../../lib/admin/usage.ts");
+const { upstreamErrorGroups, usageEvents, usageSummary } = await import("../../lib/admin/usage.ts");
 const { closeStore } = await import("../../lib/store/index.ts");
 
 function clear(): void {
@@ -232,6 +237,212 @@ check(
   JSON.stringify(bySubagent),
 );
 
+
+console.log("");
+console.log("时间窗口径");
+
+// 每条事件离现在多久。取的都是离边界很远的值：实现与这里各算一次「现在」，
+// 差几毫秒不该让结论翻转。
+const minutes = 60 * 1000;
+const ages = [
+  10 * minutes,
+  150 * minutes,
+  20 * 60 * minutes,
+  2 * 24 * 60 * minutes,
+  5 * 24 * 60 * minutes,
+  50 * 24 * 60 * minutes,
+];
+
+clear();
+const windowNow = Date.now();
+for (const [index, ago] of ages.entries()) {
+  recordUsage({
+    upstreamId: "qoder",
+    upstreamModel: "glm-5.3",
+    agentModel: "glm-5.3",
+    agent: "pi",
+    sessionId: `ses-window-${index}`,
+    parentSessionId: "",
+    agentName: "",
+    client: "qoder",
+    ok: true,
+    status: 200,
+    promptTokens: 1,
+    completionTokens: 1,
+    reasoningTokens: 0,
+    latencyMs: 1,
+    error: "",
+    ts: windowNow - ago,
+  });
+}
+
+// 「今天」的期望值按本地零点现算：每条事件离现在都很远，所以除了跨零点那几条
+// 之外没有边界风险。
+const midnightNow = new Date();
+const sinceMidnight = new Date(
+  midnightNow.getFullYear(),
+  midnightNow.getMonth(),
+  midnightNow.getDate(),
+).getTime();
+const todayEvents = listUsage().filter((e) => e.ts >= sinceMidnight).length;
+
+// 每一种写法换成的起点。「多少条」写死在这里，换算是被钉住的那件事。
+const windows: Array<{ name: string; expected: number; why: string }> = [
+  { name: "", expected: 6, why: "空是全部" },
+  { name: "all", expected: 6, why: "all 是全部" },
+  { name: "total", expected: 6, why: "total 是全部" },
+  { name: "bogus", expected: 6, why: "认不出来的写法不筛" },
+  { name: "today", expected: todayEvents, why: "今天从本地零点算起" },
+  { name: "hour", expected: 1, why: "hour 是一小时" },
+  { name: "1h", expected: 1, why: "1h 是一小时" },
+  { name: "3h", expected: 2, why: "Nh 按小时数" },
+  { name: "24h", expected: 3, why: "24h 是二十四小时" },
+  { name: "day", expected: 3, why: "day 是二十四小时" },
+  { name: "1d", expected: 3, why: "1d 是二十四小时" },
+  { name: "3d", expected: 4, why: "Nd 按天数" },
+  { name: "week", expected: 5, why: "week 是七天" },
+  { name: "7d", expected: 5, why: "7d 是七天" },
+  { name: "month", expected: 5, why: "month 是三十天" },
+  { name: "30d", expected: 5, why: "30d 是三十天" },
+  { name: "45d", expected: 5, why: "四十五天够不到五十天前那条" },
+  { name: "1w", expected: 5, why: "1w 是七天" },
+  { name: "60d", expected: 6, why: "六十天把六条都装进去" },
+];
+for (const { name, expected, why } of windows) {
+  const got = usageSummary("", name).total.requests;
+  check(`窗口「${name}」：${why}`, got === expected, `${got} vs ${expected}`);
+}
+
+// 明细那条路跟合计用同一个口径：面板的合计与列表不能一个说三条一个说五条。
+check(
+  "明细与合计的窗口一致（24h）",
+  usageEvents("", "", 0, 0, "24h").length === 3,
+  String(usageEvents("", "", 0, 0, "24h").length),
+);
+check(
+  "明细与合计的窗口一致（today）",
+  usageEvents("", "", 0, 0, "today").length === todayEvents,
+  String(usageEvents("", "", 0, 0, "today").length),
+);
+
+console.log("");
+console.log("上游报错聚合");
+
+/** 一条被上游拒掉的请求。 */
+function recordError(fields: {
+  upstreamId?: string;
+  upstreamModel?: string;
+  upstreamStatus: number;
+  upstreamMessage: string;
+  ts: number;
+  ok?: boolean;
+}): void {
+  recordUsage({
+    upstreamId: fields.upstreamId ?? "qoder",
+    upstreamModel: fields.upstreamModel ?? "glm-5.3",
+    agentModel: fields.upstreamModel ?? "glm-5.3",
+    agent: "pi",
+    sessionId: "ses-err",
+    parentSessionId: "",
+    agentName: "",
+    client: "qoder",
+    ok: fields.ok ?? false,
+    status: fields.upstreamStatus || 200,
+    promptTokens: 0,
+    completionTokens: 0,
+    reasoningTokens: 0,
+    latencyMs: 1,
+    error: fields.ok ? "" : "upstream said no",
+    upstreamStatus: fields.upstreamStatus,
+    upstreamMessage: fields.upstreamMessage,
+    ts: fields.ts,
+  });
+}
+
+clear();
+const errorNow = Date.now();
+const regionBody = "RegionError: this model is not available in your country";
+// 窗口只有小时/天/周这几档（没有分钟档），所以更早的两条按小时摆：
+// 窗口用 1h 时只剩 lastRegion 那条。
+const firstRegion = errorNow - 3 * 60 * minutes;
+const lastRegion = errorNow - 5 * minutes;
+// 同一件事三次：一处、一组。
+recordError({ upstreamStatus: 403, upstreamMessage: regionBody, ts: firstRegion });
+recordError({ upstreamStatus: 403, upstreamMessage: regionBody, ts: errorNow - 2 * 60 * minutes });
+recordError({ upstreamStatus: 403, upstreamMessage: regionBody, ts: lastRegion });
+// 402 与正文都不一样：另一组。
+recordError({ upstreamStatus: 402, upstreamMessage: "Insufficient balance", ts: errorNow - 3 * minutes });
+// 另一个上游的 429：第三组。
+recordError({ upstreamId: "minimax", upstreamStatus: 429, upstreamMessage: "", ts: errorNow - 2 * minutes });
+// 没打到上游的那条（upstream_status = 0）：连接失败不是「上游拒绝」。
+recordError({ upstreamStatus: 0, upstreamMessage: "", ts: errorNow - 1 * minutes });
+// 成功的那条也不算。
+recordError({ upstreamStatus: 200, upstreamMessage: "", ts: errorNow, ok: true });
+
+const aggregate = upstreamErrorGroups();
+const regionGroup = aggregate.groups.find((g) => g.upstreamStatus === 403);
+check("同一组错误聚成一行", aggregate.groups.length === 3, JSON.stringify(aggregate.groups.map((g) => g.upstreamStatus)));
+check("这一组三次", regionGroup?.count === 3, String(regionGroup?.count));
+check(
+  "第一次与最后一次的时间对得上",
+  regionGroup?.firstTs === firstRegion && regionGroup?.lastTs === lastRegion,
+  JSON.stringify({ first: regionGroup?.firstTs, last: regionGroup?.lastTs }),
+);
+check(
+  "上游、模型、正文都带出来了",
+  regionGroup?.upstreamId === "qoder" && regionGroup?.model === "glm-5.3" && regionGroup?.message === regionBody,
+  JSON.stringify(regionGroup),
+);
+// 403 配地区正文是 region，不是 credential：账号没问题，同地区的另一个账号也一样。
+check("403 配地区正文归 region", regionGroup?.kind === "region", String(regionGroup?.kind));
+check(
+  "402 归 no-balance、429 归 rate-limit",
+  aggregate.groups.find((g) => g.upstreamStatus === 402)?.kind === "no-balance" &&
+    aggregate.groups.find((g) => g.upstreamStatus === 429)?.kind === "rate-limit",
+  JSON.stringify(aggregate.groups.map((g) => [g.upstreamStatus, g.kind])),
+);
+// 组按次数从多到少：最该修的那一组排在最上面。
+check("组按次数从多到少", aggregate.groups[0]?.upstreamStatus === 403, JSON.stringify(aggregate.groups.map((g) => g.count)));
+
+const groupSum = aggregate.groups.reduce((sum, g) => sum + g.count, 0);
+const kindSum = aggregate.byKind.reduce((sum, k) => sum + k.count, 0);
+check("没打到上游与成功的都不算", groupSum === 5, String(groupSum));
+check("按归类合计等于各组之和", kindSum === groupSum, `${kindSum} vs ${groupSum}`);
+check("按归类也是从多到少", aggregate.byKind[0]?.kind === "region" && aggregate.byKind[0]?.count === 3, JSON.stringify(aggregate.byKind));
+
+// 窗口也是同一套口径：403 那组三次里有两次在三小时前与两小时前，
+// 只有五分钟前那次还在 1h 窗里（402、429 那两条都更近，仍算）。
+const recent = upstreamErrorGroups("1h");
+const recentRegion = recent.groups.find((g) => g.upstreamStatus === 403);
+check(
+  "窗口筛掉更早的那些",
+  recent.groups.length === 3 && recentRegion?.count === 1,
+  JSON.stringify(recent.groups.map((g) => [g.upstreamStatus, g.count])),
+);
+check(
+  "窗口也筛按归类的合计",
+  recent.byKind.length === 3 && recent.byKind.find((k) => k.kind === "region")?.count === 1,
+  JSON.stringify(recent.byKind),
+);
+
+// 空库：两个数组都是空的，面板据此说「还没有上游报错」。
+clear();
+const emptyAggregate = upstreamErrorGroups();
+check(
+  "空库返回空数组",
+  emptyAggregate.groups.length === 0 && emptyAggregate.byKind.length === 0,
+  JSON.stringify(emptyAggregate),
+);
+
+// 条数：不说就是五十，说了按说的给，超过两百按两百算。
+clear();
+const manyNow = Date.now();
+for (let i = 0; i < 210; i++) {
+  recordError({ upstreamStatus: 400, upstreamMessage: `bad request ${i}`, ts: manyNow - i });
+}
+check("默认五十组", upstreamErrorGroups().groups.length === 50, String(upstreamErrorGroups().groups.length));
+check("说了几组就几组", upstreamErrorGroups("", 7).groups.length === 7, String(upstreamErrorGroups("", 7).groups.length));
+check("上限两百组", upstreamErrorGroups("", 1000).groups.length === 200, String(upstreamErrorGroups("", 1000).groups.length));
 // Close the database before removing its directory: on Windows an open
 // file cannot be deleted (EPERM), so the handle has to go first.
 closeStore();
