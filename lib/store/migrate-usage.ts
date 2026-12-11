@@ -29,3 +29,23 @@ export function migrateUsageSessionName(db: DatabaseSync): void {
   // CREATE TABLE, so a later ensureTable() produces the migrated shape.
   setSchemaVersion(db, SESSION_NAME_VERSION);
 }
+
+/** 7 follows the usage-session-name migration (6); the upstream-error columns own their own number. */
+const UPSTREAM_ERROR_VERSION = 7;
+
+export function migrateUsageUpstreamError(db: DatabaseSync): void {
+  if (schemaVersion(db) >= UPSTREAM_ERROR_VERSION) return;
+  const table = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
+    .get() as { name?: string } | undefined;
+  if (table) {
+    const columns = db.prepare("PRAGMA table_info(usage_event)").all() as { name?: string }[];
+    if (!columns.some((column) => column.name === "upstream_status")) {
+      db.exec("ALTER TABLE usage_event ADD COLUMN upstream_status INTEGER NOT NULL DEFAULT 0");
+      db.exec("ALTER TABLE usage_event ADD COLUMN upstream_message TEXT NOT NULL DEFAULT ''");
+    }
+  }
+  // Advance the version even when the table was absent: the columns are in
+  // CREATE TABLE, so a later ensureTable() produces the migrated shape.
+  setSchemaVersion(db, UPSTREAM_ERROR_VERSION);
+}

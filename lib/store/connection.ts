@@ -21,7 +21,7 @@ import {
   migrateQuotaPluginToBase,
   migratePlatformHeaders,
 } from "./migrate-platforms.ts";
-import { migrateUsageSessionName } from "./migrate-usage.ts";
+import { migrateUsageSessionName, migrateUsageUpstreamError } from "./migrate-usage.ts";
 
 let db: DatabaseSync | null = null;
 /**
@@ -65,6 +65,7 @@ export function store(): DatabaseSync {
   // 先被推上去的话，旧库的 legacy/vendor/quota 迁移会被整段跳过。
   migratePlatformHeaders(db);
   migrateUsageSessionName(db);
+  migrateUsageUpstreamError(db);
   return db;
 }
 /** Close the database — only for the tools that open it and are done. */

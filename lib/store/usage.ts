@@ -62,10 +62,19 @@ export interface UsageEvent {
   latencyMs: number;
   /** 失败时的原因。 */
   error: string;
+  /** 上游回的状态码。0 表示没打到上游或成功。 */
+  upstreamStatus: number;
+  /** 上游正文（写入方已截短）。空串表示没有。 */
+  upstreamMessage: string;
 }
 
 /** 写一条之前的东西：id 和时间由这里补。 */
-export type UsageEventInput = Omit<UsageEvent, "id" | "day" | "hour" | "ts" | "sessionName"> & { ts?: number; sessionName?: string };
+export type UsageEventInput = Omit<UsageEvent, "id" | "day" | "hour" | "ts" | "sessionName" | "upstreamStatus" | "upstreamMessage"> & {
+  ts?: number;
+  sessionName?: string;
+  upstreamStatus?: number;
+  upstreamMessage?: string;
+};
 
 /** 本地时区的天。 */
 export function localDay(ts: number): string {
@@ -101,7 +110,9 @@ function ensureTable(): void {
       completion_tokens INTEGER NOT NULL DEFAULT 0,
       reasoning_tokens  INTEGER NOT NULL DEFAULT 0,
       latency_ms        INTEGER NOT NULL DEFAULT 0,
-      error             TEXT NOT NULL DEFAULT ''
+      error             TEXT NOT NULL DEFAULT '',
+      upstream_status   INTEGER NOT NULL DEFAULT 0,
+      upstream_message  TEXT NOT NULL DEFAULT ''
     )`,
   );
   store().exec("CREATE INDEX IF NOT EXISTS usage_event_ts ON usage_event (ts)");
@@ -129,6 +140,8 @@ function addMissingColumns(): void {
     ["parent_session_id", "TEXT NOT NULL DEFAULT ''"],
     ["agent_name", "TEXT NOT NULL DEFAULT ''"],
     ["session_name", "TEXT NOT NULL DEFAULT ''"],
+    ["upstream_status", "INTEGER NOT NULL DEFAULT 0"],
+    ["upstream_message", "TEXT NOT NULL DEFAULT ''"],
   ] as const) {
     if (have.has(name)) continue;
     try {
@@ -146,11 +159,12 @@ export function recordUsage(input: UsageEventInput): void {
     ensureTable();
     const ts = input.ts ?? Date.now();
     store()
+    store()
       .prepare(
         "INSERT INTO usage_event (ts, day, hour, upstream_id, upstream_model, agent_model, " +
           "agent, session_id, parent_session_id, session_name, agent_name, client, ok, status, prompt_tokens, " +
-          "completion_tokens, reasoning_tokens, latency_ms, error) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "completion_tokens, reasoning_tokens, latency_ms, error, upstream_status, upstream_message) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         ts,
@@ -172,6 +186,8 @@ export function recordUsage(input: UsageEventInput): void {
         input.reasoningTokens,
         input.latencyMs,
         input.error,
+        input.upstreamStatus ?? 0,
+        input.upstreamMessage ?? "",
       );
   } catch {
     // 用量是记账，不是业务：写不进去也不能让请求失败。
@@ -228,7 +244,7 @@ export function listUsage(filter: UsageFilter = {}): UsageEvent[] {
   const sql =
     "SELECT id, ts, day, hour, upstream_id, upstream_model, agent_model, agent, " +
     "session_id, parent_session_id, session_name, agent_name, client, ok, status, prompt_tokens, " +
-    "completion_tokens, reasoning_tokens, latency_ms, error " +
+    "completion_tokens, reasoning_tokens, latency_ms, error, upstream_status, upstream_message " +
     `FROM usage_event${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY id DESC`;
   const rows = store().prepare(sql).all(...args) as Record<string, unknown>[];
   const capped = filter.limit && filter.limit > 0 ? rows.slice(0, filter.limit) : rows;
@@ -253,6 +269,98 @@ export function listUsage(filter: UsageFilter = {}): UsageEvent[] {
     reasoningTokens: Number(r.reasoning_tokens),
     latencyMs: Number(r.latency_ms),
     error: String(r.error ?? ""),
+    upstreamStatus: Number(r.upstream_status ?? 0),
+    upstreamMessage: String(r.upstream_message ?? ""),
+  }));
+}
+
+/** 一个时间窗换成的起点：undefined 表示全部。
+ *
+ * 「今天」从本地零点算起，不是过去 24 小时 —— 早上八点看「今天」，要的是
+ * 零点到现在。其余窗口是往回数固定的一段。口径与 lib/admin/usage.ts 的
+ * windowMs 一致；那边改口径时这里要跟着改。
+ */
+function windowSince(window: string, now: number): number | undefined {
+  const key = String(window ?? "").trim().toLowerCase();
+  if (!key || key === "all" || key === "total") return undefined;
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  if (key === "today") {
+    const d = new Date(now);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }
+  let span = 0;
+  switch (key) {
+    case "hour":
+    case "1h":
+      span = hour;
+      break;
+    case "day":
+    case "24h":
+    case "1d":
+      span = day;
+      break;
+    case "week":
+    case "7d":
+      span = 7 * day;
+      break;
+    case "month":
+    case "30d":
+      span = 30 * day;
+      break;
+    default: {
+      const m = /^(\d+)([hdw])$/.exec(key);
+      if (m) {
+        const n = Number(m[1]);
+        span = m[2] === "h" ? n * hour : m[2] === "d" ? n * day : n * 7 * day;
+      }
+    }
+  }
+  return span ? now - span : undefined;
+}
+
+/** 一组上游拒绝：同一个上游、模型、状态码、正文聚成一行。 */
+export interface UpstreamErrorGroup {
+  upstreamId: string;
+  model: string;
+  upstreamStatus: number;
+  message: string;
+  count: number;
+  firstTs: number;
+  lastTs: number;
+}
+
+/** 按错误聚合上游拒绝。
+ *
+ * 只统计真的被上游拒了的行（ok = 0 且 upstream_status > 0）：成功行和
+ * 没打到上游的行（连接失败、本地拒绝，upstream_status = 0）不是「上游
+ * 拒绝」，混进来面板就分不清该修谁。
+ */
+export function listUpstreamErrorGroups(options: { window?: string; limit?: number } = {}): UpstreamErrorGroup[] {
+  ensureTable();
+  const where = ["ok = 0", "upstream_status > 0"];
+  const args: (string | number)[] = [];
+  const since = windowSince(options.window ?? "", Date.now());
+  if (since !== undefined) {
+    where.push("ts >= ?");
+    args.push(since);
+  }
+  const limit = options.limit && options.limit > 0 ? options.limit : 50;
+  const sql =
+    "SELECT upstream_id, upstream_model, upstream_status, upstream_message, " +
+    "COUNT(*) AS count, MIN(ts) AS first_ts, MAX(ts) AS last_ts " +
+    `FROM usage_event WHERE ${where.join(" AND ")} ` +
+    "GROUP BY upstream_id, upstream_model, upstream_status, upstream_message " +
+    "ORDER BY count DESC LIMIT ?";
+  const rows = store().prepare(sql).all(...args, limit) as Record<string, unknown>[];
+  return rows.map((r) => ({
+    upstreamId: String(r.upstream_id),
+    model: String(r.upstream_model),
+    upstreamStatus: Number(r.upstream_status),
+    message: String(r.upstream_message ?? ""),
+    count: Number(r.count),
+    firstTs: Number(r.first_ts),
+    lastTs: Number(r.last_ts),
   }));
 }
 
