@@ -213,6 +213,16 @@
       "bodyFile": "zcode-4.0/body-r.json",
       "write": true,
       "notes": "GLM-5.4：max_tokens 131072（上游报的边界值本身）"
+    },
+    {
+      "name": "version-header",
+      "method": "POST",
+      "path": "/api/v1/zcode-plan/anthropic/v1/messages",
+      "headers": "zcodePlatformHeaders",
+      "headerFile": "zcode-4.0/headers.json",
+      "bodyFile": "zcode-4.0/body-r.json",
+      "write": true,
+      "notes": "单变量差分：正文用抓包的 4.0 形状，头用**我们代码生成的**（X-ZCode-App-Version 来自 ZCODE_VERSION）。改版本号默认值之前先跑这一条，看上游认不认这个版本配当前系统提示词"
     }
   ]
 }
