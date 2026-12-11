@@ -160,6 +160,22 @@ export const workbuddyCheckinControl = {
   },
 };
 
+/**
+ * 开放平台推理请求（`/v1/chat/completions`）的一个开关：照给定状态码与正文答。
+ *
+ * 默认关着照旧 404：其余用例都是照着「上游不认这条路」的世界写的。要验报错页
+ * 的用例自己打开它 —— 那一行用量必须是网关真的转发失败留下的，所以失败由这里
+ * 造（403 + RegionError），「请求真的到了上游」由 `hits` 里的记录作证。
+ */
+export const openRegionErrorControl = {
+  /** 开了才有这条路径的答复；没开就落到下面的 404。 */
+  enabled: false,
+  /** 回到「没开」。 */
+  reset(): void {
+    this.enabled = false;
+  },
+};
+
 /** 起过的那个（一个端口上只该有一个）。 */
 let running: Promise<FakeUpstream> | null = null;
 
@@ -336,6 +352,19 @@ async function handle(
     return;
   }
 
+  // ── 开放平台：推理失败（报错页的用例打开；默认关着，见上） ─────────────
+  if (openRegionErrorControl.enabled && method === 'POST' && path.endsWith('/chat/completions')) {
+    // ZCode 差分实验里录下来的那类拒绝：403 + 正文点名地区。正文原样回去，
+    // 网关记进用量表的那格就是它。
+    answerJson(403, {
+      type: 'error',
+      error: {
+        type: 'RegionError',
+        message: 'This model is not available in your country',
+      },
+    });
+    return;
+  }
   // ── 开放平台：模型目录 ───────────────────────────────────────────────
   if (method === 'GET' && path === '/v1/models') {
     answerFixture(FIXTURE.catalog);
