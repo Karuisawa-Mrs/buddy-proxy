@@ -19,6 +19,8 @@ extend:
       - .e2e
       - web/.gen
       - web/.tanstack
+      # tanstack 的路由树生成物落在源码树里（不是 web/.tanstack）：加了路由文件就要重生成。
+      - web/src/routeTree.gen.ts
       - web/dist
       - web/node_modules
       - mise.toml
