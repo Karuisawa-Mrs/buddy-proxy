@@ -27,6 +27,7 @@ export type UpstreamFailureKind =
   | "rate-limit"
   | "no-balance"
   | "credential"
+  | "region"
   | "timeout"
   | "server"
   | "request"
@@ -44,6 +45,7 @@ export const FAILURE_KINDS = [
   "rate-limit",
   "no-balance",
   "credential",
+  "region",
   "timeout",
   "server",
   "request",
@@ -73,6 +75,7 @@ export const CALLER_RESEND_BY_KIND: Record<UpstreamFailureKind, boolean> = {
   "pre-commit-silence": true,
   refused: false,
   credential: false,
+  region: false,
   quota: false,
   "no-balance": false,
   model: false,
@@ -267,13 +270,11 @@ export function classifyUpstreamError(error: unknown): UpstreamFailure {
   // 状态码这时是 403 —— 按凭据被拒处理会把整个账号冷却掉，而账号没有坏。
   if (isModelGroupDenied(error)) return classifiedFailure("model", status, false, false);
   if (status !== null) {
-    if (status === 401 || status === 403) return classifiedFailure("credential", status, true, false);
-    if (status === 402) return classifiedFailure("no-balance", status, true, false);
-    if (status === 429) return classifiedFailure("rate-limit", status, true, false);
-    if (status === 408) return classifiedFailure("timeout", status, true, false);
-    if (status >= 500) return classifiedFailure("server", status, true, true);
-    // 400, 404, 413 and the rest: the request itself.
-    return classifiedFailure("request", status, false, false);
+    // The status alone says most of it; the body can override (a 403 whose
+    // body says the region is blocked is not a bad credential — the account
+    // is fine, and switching it would fail the same way)
+    const kind = upstreamErrorKind(status, errorTextOf(error));
+    return classifiedFailure(kind, status, kind !== "request" && kind !== "region", kind === "server");
   }
   // The network failure keeps its own name: "the host does not resolve" is a
   // different problem from "the connection broke", and the two are handled
@@ -293,6 +294,32 @@ export function describeUpstreamError(error: unknown): string {
     ? `${failure.kind}${said}`
     : `${failure.kind} HTTP ${failure.status}${said}`;
 }
+/**
+ * Status + body → kind, with no error object in sight.
+ *
+ * The active path and the tests read the same table from here: a 403 whose
+ * body names the region ("RegionError", "not available in your country") is a
+ * region block, not a refused credential — the account is fine, another one
+ * in the same region would fail the same way. Everything else keeps the
+ * status-only answer it always gave.
+ */
+export function upstreamErrorKind(status: number, message: string): UpstreamFailureKind {
+  if (status === 403) {
+    const text = message.toLowerCase();
+    if (REGION_BODY_MARKERS.some((marker) => text.includes(marker))) return "region";
+    return "credential";
+  }
+  if (status === 401) return "credential";
+  if (status === 402) return "no-balance";
+  if (status === 429) return "rate-limit";
+  if (status === 408) return "timeout";
+  if (status >= 500) return "server";
+  // 400, 404, 413 and the rest: the request itself.
+  return "request";
+}
+
+/** The body words that say the region, not the key, is the problem. */
+const REGION_BODY_MARKERS = ["regionerror", "not available in your country"];
 
 /** What the platform's own code means. */
 function classifyBusinessCode(code: number | string): { degradable: boolean; kind: UpstreamFailureKind } | null {

@@ -11,6 +11,7 @@ import { recordUsage } from "../../store/usage.ts";
 import type { AggregateEntry } from "../catalog.ts";
 import type { Route } from "../../route/routes.ts";
 import type { UpstreamContext } from "../upstreams/index.ts";
+import { upstreamAnswerOf } from "../../upstream/forward/policy/failure.ts";
 import { clientStatusOf } from "./failures.ts";
 import { isAllThinking, effectiveMaxTokens, budgetUsed, emptyAnswerDetail } from "./limits.ts";
 /**
@@ -70,8 +71,12 @@ function recordRequestUsage(
   started: number,
   error: string,
   client: string,
+  upstreamError?: unknown,
 ): void {
   const totals = uctx.lastUsage ?? { promptTokens: 0, completionTokens: 0, reasoningTokens: 0 };
+  // 上游自己的事实（状态码与正文）跟在这一行上：排查时正文比状态码有用。
+  // 没打到上游（upstreamAnswerOf 拿不到）就什么都不带，两格都空着。
+  const upstreamFacts = upstreamUsageFactsOf(upstreamError);
   const upstreamModel = route.model.includes("/")
     ? route.model.slice(route.model.indexOf("/") + 1)
     : route.model;
@@ -106,6 +111,27 @@ function recordRequestUsage(
     reasoningTokens: totals.reasoningTokens,
     latencyMs: Date.now() - started,
     error,
+    // 上游的事实跟着这行走：没打到上游时 upstreamFacts 是 null，两格都空着。
+    upstreamStatus: upstreamFacts?.upstreamStatus,
+    upstreamMessage: upstreamFacts?.upstreamMessage,
   });
+}
+
+/**
+ * 上游自己的答复转成用量记录的两个字段；没有就是 null。
+ *
+ * 正文截到 400 字符：排查要的是上游说了什么，不是它的整篇答复。
+ */
+export function upstreamUsageFactsOf(upstreamError: unknown): {
+  upstreamStatus: number;
+  upstreamMessage: string;
+} | null {
+  if (upstreamError === undefined) return null;
+  const answered = upstreamAnswerOf(upstreamError);
+  if (!answered) return null;
+  return {
+    upstreamStatus: answered.status,
+    upstreamMessage: answered.body.slice(0, 400),
+  };
 }
 export { recordUnroutedUsage, recordRequestUsage };

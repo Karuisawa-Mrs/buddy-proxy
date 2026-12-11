@@ -71,6 +71,7 @@ const {
   isDegradableUpstreamError,
   isNoBalanceFailure,
   selectProvider,
+  upstreamErrorKind,
 } = await import("../../lib/route/provider-selection.ts");
 const { withBusinessCode, withCooldownUntil, withUpstreamStatus, upstreamStatusOf } = await import("../../lib/upstream/status.ts");
 
@@ -602,6 +603,45 @@ section("七牛云：模型不在这个 key 的分组里");
     cooldownForFailure("acct-plain-403", plain) !== null,
     "没写冷却",
   );
+}
+
+section("地区不可用：403 的正文说 Region，不是 key 坏了");
+
+{
+  const { cooldownForFailure } = await import("../../lib/route/account-cooldown.ts");
+  const regionBody = JSON.stringify({
+    type: "error",
+    error: { type: "RegionError", message: "This model is not available in your country" },
+  });
+  // 纯函数自己也要对：判据住在 upstreamErrorKind，分类那一层只是用它。
+  check("upstreamErrorKind：403 + RegionError 正文 → region", upstreamErrorKind(403, regionBody) === "region");
+  check("upstreamErrorKind：403 + 普通正文 → credential", upstreamErrorKind(403, "forbidden") === "credential");
+  check("upstreamErrorKind：401 → credential", upstreamErrorKind(401, regionBody) === "credential");
+  check("upstreamErrorKind：措辞大小写不敏感", upstreamErrorKind(403, "NOT AVAILABLE IN YOUR COUNTRY") === "region");
+  check("upstreamErrorKind：402 → no-balance", upstreamErrorKind(402, "") === "no-balance");
+  check("upstreamErrorKind：500 → server", upstreamErrorKind(500, "") === "server");
+  check("upstreamErrorKind：400 → request", upstreamErrorKind(400, "") === "request");
+
+  const region = withUpstreamStatus(
+    new AuthError(`upstream HTTP 403：${regionBody}`, `上游返回 403：${regionBody}`, 502),
+    403,
+  );
+  const failure = classifyUpstreamError(region);
+  check("地区不可用 → region", failure.kind === "region", failure.kind);
+  check("地区不可用 → 不降级（换账号也是同一个地区）", failure.degradable === false, failure.kind);
+  check("地区不可用 → 状态是上游那个", failure.status === 403, String(failure.status));
+  check("地区不可用 → 日志写得出 region HTTP 403", describeUpstreamError(region) === "region HTTP 403", describeUpstreamError(region));
+  check(
+    "地区不可用 → 不写冷却（账号没坏，它别的模型、别的地区都能用）",
+    cooldownForFailure("acct-region", region) === null,
+    "写了冷却",
+  );
+
+  // 控制组：同一个 403，正文不含地区措辞 —— 还是凭据被拒，照旧降级与冷却。
+  const plain = withUpstreamStatus(new AuthError("upstream HTTP 403", "forbidden", 502), 403);
+  const plainFailure = classifyUpstreamError(plain);
+  check("403 非地区措辞 → 仍是 credential", plainFailure.kind === "credential", plainFailure.kind);
+  check("403 非地区措辞 → 照旧降级", plainFailure.degradable === true, plainFailure.kind);
 }
 
 section("七牛云：免费模型被限流");

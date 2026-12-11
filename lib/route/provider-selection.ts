@@ -20,6 +20,7 @@ export {
   isNoBalanceFailure,
   isSameUpstreamResend,
   networkDetailOf,
+  upstreamErrorKind,
   type UpstreamFailure,
   type UpstreamFailureKind,
 } from "./provider-selection/failure.ts";

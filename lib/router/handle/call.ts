@@ -111,6 +111,7 @@ async function callUpstream(
       started,
       err?.message ?? String(reason),
       kind?.label ?? route.platform,
+      reason,
     );
     // 失败分类（queued / rate-limit / …）就是判定要的那一格，不再自己判一遍。
     // 分类的对象是原因：壳不是上游的任何一类失败。

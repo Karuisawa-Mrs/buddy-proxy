@@ -171,6 +171,19 @@ check("这条没记成成功", usageRow?.ok === 0, String(usageRow?.ok));
 check("状态是 504（超时），不是 500", usageRow?.status === 504, String(usageRow?.status));
 check("原因说清了是流中途静默", String(usageRow?.error).includes("sent nothing"), String(usageRow?.error));
 check("原因不是选路停下来的壳", !String(usageRow?.error).includes("the selection stopped"), String(usageRow?.error));
+{
+  const factDb = new DatabaseSync(path.join(tmp, "agentfacade.db"), { readOnly: true });
+  const factRows = factDb
+    .prepare("SELECT upstream_status, upstream_message FROM usage_event WHERE upstream_id = ? AND agent_model = ?")
+    .all("idle-open", idleModel) as Array<{ upstream_status: number; upstream_message: string }>;
+  factDb.close();
+  const factRow = factRows[0];
+  check(
+    "没打到上游的行：upstream_status 是 0、upstream_message 是空串",
+    factRow?.upstream_status === 0 && factRow?.upstream_message === "",
+    JSON.stringify(factRow),
+  );
+}
 
 // 同一条链上的另一种失败：工具帧已经到客户端，之后又静默。
 // 记账那一行必须是「失败 + 504」：可重试的超时，不是「上游挂了」。
@@ -207,4 +220,36 @@ idleUpstream.closeAllConnections?.();
 idleUpstream.close();
 closeStore();
 fs.rmSync(tmp, { recursive: true, force: true });
+
+section("用量记录带上游的事实：状态码与正文");
+
+{
+  // 上游的事实取自 upstreamAnswerOf：传输层留在错误上的状态与正文。
+  // store 那侧建列之前，字段由 upstreamUsageFactsOf 算好交给 recordUsage。
+  const { upstreamUsageFactsOf } = await import("../../../lib/router/handle/usage.ts");
+  const { withUpstreamStatus, withUpstreamBody } = await import("../../../lib/upstream/status.ts");
+  const { AuthError } = await import("../../../lib/core/auth-error.ts");
+
+  const body = JSON.stringify({
+    type: "error",
+    error: { type: "RegionError", message: "This model is not available in your country" },
+  });
+  const answered = withUpstreamBody(withUpstreamStatus(new AuthError("upstream HTTP 403", body, 503), 403), body);
+  const facts = upstreamUsageFactsOf(answered);
+  check("上游回了 403 + 正文 → upstreamStatus=403", facts?.upstreamStatus === 403, JSON.stringify(facts));
+  check("上游回了 403 + 正文 → upstreamMessage 是正文", facts?.upstreamMessage === body, JSON.stringify(facts));
+
+  // 正文超过 400 字符要截断：排查要的是上游说了什么，不是整篇答复。
+  const longBody = "x".repeat(1000);
+  const longFacts = upstreamUsageFactsOf(
+    withUpstreamBody(withUpstreamStatus(new AuthError("upstream HTTP 403", longBody, 503), 403), longBody),
+  );
+  check("正文超长 → 截到 400 字符", longFacts?.upstreamMessage.length === 400, String(longFacts?.upstreamMessage.length));
+  check("正文超长 → 截断的是开头那段", longFacts?.upstreamMessage === "x".repeat(400), String(longFacts?.upstreamMessage.length));
+
+  // 没打到上游（没有上游说过的状态）：两个字段都不带。
+  check("没打到上游 → null（两格都不写）", upstreamUsageFactsOf(new AuthError("no upstream", "没打到", 503)) === null);
+  check("没有错误对象 → null", upstreamUsageFactsOf(undefined) === null);
+}
+
 finish();
