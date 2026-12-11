@@ -40,8 +40,12 @@ export function migrateUsageUpstreamError(db: DatabaseSync): void {
     .get() as { name?: string } | undefined;
   if (table) {
     const columns = db.prepare("PRAGMA table_info(usage_event)").all() as { name?: string }[];
-    if (!columns.some((column) => column.name === "upstream_status")) {
+    // 两列各补各的：只探测一列会在「半补过」的库上静默漏掉另一列。
+    const existing = new Set(columns.map((column) => column.name));
+    if (!existing.has("upstream_status")) {
       db.exec("ALTER TABLE usage_event ADD COLUMN upstream_status INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!existing.has("upstream_message")) {
       db.exec("ALTER TABLE usage_event ADD COLUMN upstream_message TEXT NOT NULL DEFAULT ''");
     }
   }

@@ -111,6 +111,54 @@ check("第二次 store() 之后老行还在", listUsage().length === 1, String(l
 closeStore();
 fs.rmSync(OLD_DIR, { recursive: true, force: true });
 
+section("半补过的库：只加了一列");
+
+// 迁移跑到一半被打断的库：upstream_status 有、upstream_message 没有。
+// 断言的是结果（打开后两列都在），不断言由哪段代码补 —— 迁移与
+// ensureTable 的补列都能做这件事，钉住结果才是我们要的保证。
+const HALF_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "usage-upstream-error-half-"));
+closeStore();
+process.env.FACADE_DATA_DIR = HALF_DIR;
+recordUsage({
+  upstreamId: "qoder",
+  upstreamModel: "half-model",
+  agentModel: "half-model",
+  agent: "pi",
+  sessionId: "",
+  parentSessionId: "",
+  agentName: "",
+  client: "qoder",
+  ok: false,
+  status: 403,
+  promptTokens: 0,
+  completionTokens: 0,
+  reasoningTokens: 0,
+  latencyMs: 1,
+  error: "upstream HTTP 403",
+  upstreamStatus: 403,
+  upstreamMessage: "RegionError",
+});
+closeStore();
+{
+  const half = new DatabaseSync(path.join(HALF_DIR, "agentfacade.db"));
+  half.exec("ALTER TABLE usage_event DROP COLUMN upstream_message");
+  half.exec("PRAGMA user_version = 6");
+  half.close();
+}
+const halfway = (new DatabaseSync(path.join(HALF_DIR, "agentfacade.db"), { readOnly: true })
+  .prepare("PRAGMA table_info(usage_event)")
+  .all() as { name?: string }[]).map((column) => column.name ?? "");
+check("造出来的库确实只有一列", halfway.includes("upstream_status") && !halfway.includes("upstream_message"), halfway.join(","));
+closeStore();
+store();
+const healed = (store().prepare("PRAGMA table_info(usage_event)").all() as { name?: string }[]).map(
+  (column) => column.name ?? "",
+);
+check("缺的那一列被补回来了", healed.includes("upstream_message"), healed.join(","));
+check("已有的那一列没有被重复加", healed.filter((name) => name === "upstream_status").length === 1, healed.join(","));
+closeStore();
+fs.rmSync(HALF_DIR, { recursive: true, force: true });
+
 section("记上游拒绝");
 
 // Fresh database for the aggregation cases.
