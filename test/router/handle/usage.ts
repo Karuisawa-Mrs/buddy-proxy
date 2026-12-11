@@ -214,6 +214,138 @@ check("原因不是选路停下来的壳", !String(usageRow?.error).includes("th
   check("工具帧之后静默的原因也是流中途静默", String(toolRow?.error).includes("sent nothing"), String(toolRow?.error));
 }
 
+// 同一条链上的第三种失败：上游直接回了 403，正文说地区不可用。
+// 用量表要带上上游自己的状态码与正文；地区不可用不写冷却 —— 账号没有坏。
+// 平台挂两个账号：只有一个账号时「没有别人可换就不记冷却」对谁都不记，
+// 「地区不冷却」这条断言就钉不住分类（换成凭据也不写）。
+{
+  const regionRequests: number[] = [];
+  const regionUpstream = http.createServer((req, res) => {
+    if (!req.url?.endsWith("/chat/completions")) {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    req.resume();
+    req.on("end", () => {
+      regionRequests.push(Date.now());
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "RegionError", message: "This model is not available in your country" },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => regionUpstream.listen(0, "127.0.0.1", resolve));
+  const regionPort = (regionUpstream.address() as { port: number }).port;
+
+  const regionModel = "region-open-model";
+  const madeRegionPlatform = createOpenPlatform({
+    id: "region-open",
+    label: "Region Fake",
+    baseUrl: `http://127.0.0.1:${regionPort}/v1`,
+  });
+  check("地区假平台建好了", madeRegionPlatform.ok === true, madeRegionPlatform.message);
+  syncPlatformModels("region-open", [regionModel]);
+  // 策略要挑 fallback：single 永远不换人，「换不换人」这条断言就钉不住分类。
+  const { setPlatformPolicy } = await import("../../../lib/platform/platforms.ts");
+  setPlatformPolicy("region-open", "fallback");
+  // 两个账号：分类要说「账号没坏」，得先有得换才看得出来。
+  const madeFirst = addAccount({ platform: "region-open" });
+  const madeSecond = addAccount({ platform: "region-open" });
+  check("地区假平台的两个账号建好了", madeFirst.ok === true && madeSecond.ok === true, madeFirst.message);
+  if (madeFirst.ok && madeFirst.id) writeOpenPlatformKey(madeFirst.id, "sk-region-one"); // privacy:allow — 编造的样例
+  if (madeSecond.ok && madeSecond.id) writeOpenPlatformKey(madeSecond.id, "sk-region-two"); // privacy:allow — 编造的样例
+  const regionAccountIds = [madeFirst.ok ? madeFirst.id : "", madeSecond.ok ? madeSecond.id : ""].filter(Boolean);
+
+  const regionServer = http.createServer(async (_req, res) => {
+    const ctx = fakeCtx(res) as Parameters<typeof handle>[0];
+    ctx.request = {
+      body: {
+        model: regionModel,
+        stream: false,
+        messages: [{ role: "user", content: "hello" }],
+      },
+      headers: {},
+    } as Parameters<typeof handle>[0]["request"];
+    await handle(ctx, "openai", "region-open");
+  });
+  await new Promise<void>((resolve) => regionServer.listen(0, "127.0.0.1", resolve));
+  const regionRoutePort = (regionServer.address() as { port: number }).port;
+
+  // 客户端把答复整段收下来：状态码与正文都要看。
+  const clientAnswer = await new Promise<{ status: number; body: string }>((resolve) => {
+    const req = http.request(
+      { port: regionRoutePort, host: "127.0.0.1", path: "/", method: "POST" },
+      (r) => {
+        let text = "";
+        r.on("data", (chunk: Buffer) => {
+          text += chunk.toString();
+        });
+        r.on("end", () => resolve({ status: r.statusCode ?? 0, body: text }));
+        r.on("error", () => resolve({ status: r.statusCode ?? 0, body: text }));
+      },
+    );
+    req.on("error", () => resolve({ status: 0, body: "" }));
+    req.end("{}");
+  });
+
+  regionServer.closeAllConnections?.();
+  regionServer.close();
+  regionUpstream.closeAllConnections?.();
+  regionUpstream.close();
+
+  // 两个账号都被打到了（第一个被拒后降级换第二个）：这条链真的走完了。
+  // 地区不可降级：第一个账号被拒后不换人，第二个账号一次都不该被打到。
+  check("只打到一个账号（地区不降级，不换人）", regionRequests.length === 1, JSON.stringify(regionRequests));
+
+  const regionDb = new DatabaseSync(path.join(tmp, "agentfacade.db"), { readOnly: true });
+  type RegionUsageRow = {
+    ok: number;
+    status: number;
+    upstream_status: number;
+    upstream_message: string;
+  };
+  const regionRows = regionDb
+    .prepare("SELECT ok, status, upstream_status, upstream_message FROM usage_event WHERE upstream_id = ? AND agent_model = ?")
+    .all("region-open", regionModel) as RegionUsageRow[];
+  // 冷却表：账号没坏，一个都不该记。
+  const cooldownRows = regionDb
+    .prepare(`SELECT provider_id FROM cooldown WHERE provider_id IN (${regionAccountIds.map(() => "?").join(", ")})`)
+    .all(...regionAccountIds) as Array<{ provider_id: string }>;
+  regionDb.close();
+
+  check("用量表里有这次请求的记录", regionRows.length === 1, JSON.stringify(regionRows));
+  for (const row of regionRows) {
+    check("上游 403 的记录没记成成功", row.ok === 0, String(row.ok));
+    check("用量表带上上游的状态码 403", row.upstream_status === 403, String(row.upstream_status));
+    check(
+      "用量表带上上游的正文（RegionError 原文在里头）",
+      row.upstream_message.includes("RegionError") && row.upstream_message.includes("not available in your country"),
+      String(row.upstream_message),
+    );
+  }
+  check(
+    "地区不可用不写冷却：两个账号在冷却表里都没有记录",
+    cooldownRows.length === 0,
+    JSON.stringify(cooldownRows),
+  );
+
+  check("客户端拿到的是错误状态，不是 200", clientAnswer.status >= 400, String(clientAnswer.status));
+  check(
+    "客户端的答复里看得出地区不可用",
+    clientAnswer.body.includes("not available in your country"),
+    clientAnswer.body,
+  );
+  check(
+    "客户端的答复没把它说成凭据问题",
+    !clientAnswer.body.includes("凭据被拒"),
+    clientAnswer.body,
+  );
+}
+
 routeServer.closeAllConnections?.();
 routeServer.close();
 idleUpstream.closeAllConnections?.();
