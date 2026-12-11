@@ -277,10 +277,10 @@ export function listUsage(filter: UsageFilter = {}): UsageEvent[] {
 /** 一个时间窗换成的起点：undefined 表示全部。
  *
  * 「今天」从本地零点算起，不是过去 24 小时 —— 早上八点看「今天」，要的是
- * 零点到现在。其余窗口是往回数固定的一段。口径与 lib/admin/usage.ts 的
- * windowMs 一致；那边改口径时这里要跟着改。
+ * 零点到现在。其余窗口是往回数固定的一段。**全仓只有这一份窗口换算**：
+ * 面板与管理接口都用这里（lib/admin/usage.ts 曾有一份 windowMs，已删）。
  */
-function windowSince(window: string, now: number): number | undefined {
+export function windowSince(window: string, now: number): number | undefined {
   const key = String(window ?? "").trim().toLowerCase();
   if (!key || key === "all" || key === "total") return undefined;
   const hour = 60 * 60 * 1000;
