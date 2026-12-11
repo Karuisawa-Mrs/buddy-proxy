@@ -418,6 +418,10 @@ run = "node --experimental-strip-types test/store/schema.ts"
 description = "Check the usage log: totals, the local-day window, paging, pruning and clearing"
 run = "node --experimental-strip-types test/store/usage.ts"
 
+[tasks."test:store:usage-upstream-error"]
+description = "Check the upstream-refusal columns on the usage log: the upgrade, the grouped reader, half-migrated databases"
+run = "node --experimental-strip-types test/store/usage-upstream-error.ts"
+
 [tasks."test:store:migrate-usage"]
 description = "Check the usage log's upgrade: an old database gains the session_name column"
 run = "node --experimental-strip-types test/store/migrate-usage.ts"
@@ -893,7 +897,7 @@ run = "node --experimental-strip-types tools/verify-image.ts"
 
 [tasks."check:admin"]
 description = "Admin backend and account/credential/platform/model catalogues (lib/admin, lib/credential, lib/platforms, lib/model-catalog)"
-depends = ["test:admin:service", "test:admin:upstreams:views", "test:admin:platform-state", "test:admin:upstreams", "test:admin:platform-headers", "test:admin:dispatch", "test:e2e:admin-transport", "test:admin:login:sessions", "test:admin:accounts:manage", "test:admin:config", "test:e2e:proxy-endpoints", "test:admin:credentials", "test:upstream:platform-catalog", "test:e2e:open-platform-catalog", "test:platform:open-platforms", "test:route:routes", "test:admin:accounts:views", "test:route:availability", "test:store:migrate-platforms", "test:store:migrate-accounts", "test:admin:login", "test:e2e:config-restart", "test:core:quota-plugins", "test:core:quota-state", "test:catalog:catalog-billing", "test:catalog:catalog-cache", "test:catalog:model-catalog", "test:admin:service:models", "test:catalog:common-model-traits", "test:tools:model-traits", "test:admin:models:published", "test:e2e:model-visibility", "test:store:schema", "test:store:usage", "test:store:migrate-usage", "test:system:config", "test:catalog:model-overrides", "test:platform:platforms", "test:platform:providers", "test:upstream:gateway-page", "test:platform:platform-templates", "test:admin:policy", "test:admin:service:platforms", "test:runtime:benefits", "test:admin:accounts", "test:sensenova:quota-plugin", "test:tokenrhythm:quota-plugin", "test:e2e:usage-recording"]
+depends = ["test:admin:service", "test:admin:upstreams:views", "test:admin:platform-state", "test:admin:upstreams", "test:admin:platform-headers", "test:admin:dispatch", "test:e2e:admin-transport", "test:admin:login:sessions", "test:admin:accounts:manage", "test:admin:config", "test:e2e:proxy-endpoints", "test:admin:credentials", "test:upstream:platform-catalog", "test:e2e:open-platform-catalog", "test:platform:open-platforms", "test:route:routes", "test:admin:accounts:views", "test:route:availability", "test:store:migrate-platforms", "test:store:migrate-accounts", "test:admin:login", "test:e2e:config-restart", "test:core:quota-plugins", "test:core:quota-state", "test:catalog:catalog-billing", "test:catalog:catalog-cache", "test:catalog:model-catalog", "test:admin:service:models", "test:catalog:common-model-traits", "test:tools:model-traits", "test:admin:models:published", "test:e2e:model-visibility", "test:store:schema", "test:store:usage", "test:store:usage-upstream-error", "test:store:migrate-usage", "test:system:config", "test:catalog:model-overrides", "test:platform:platforms", "test:platform:providers", "test:upstream:gateway-page", "test:platform:platform-templates", "test:admin:policy", "test:admin:service:platforms", "test:runtime:benefits", "test:admin:accounts", "test:sensenova:quota-plugin", "test:tokenrhythm:quota-plugin", "test:e2e:usage-recording"]
 
 [tasks."check:routing"]
 description = "Account selection, fallback, cooldown, health, usage and the timer jobs (lib/router, lib/cooldown, lib/session, lib/periodic)"
