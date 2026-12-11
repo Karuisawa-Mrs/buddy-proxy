@@ -27,6 +27,8 @@ extend:
       # 管理接口的契约：改字段就要改 proto，跑 `mise run proto` 生成两份（lib/gen 与 web/.gen，
       # 生成物不许手写）。全仓只有这个岗持有 proto 的写权。
       - proto/**
+      # 生成物本身也归这个岗：改了 proto 就要提交网关侧那份（web/.gen 已在 .gitignore）。
+      - lib/gen/**
       - lib/admin/config.ts
       - lib/admin/log.ts
       - lib/admin/usage.ts
