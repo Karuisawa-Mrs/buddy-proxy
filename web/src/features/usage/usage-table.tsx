@@ -372,14 +372,8 @@ export function UsageTable({
   // 拖动过程里读的是最新的一份（监听器挂在 window 上，别闭包住旧的）。
   // 写的时候两处一起写：不在 render 期改 ref，也就不会有一帧旧值。
   const dragRef = useRef<{ id: string; overId: string } | null>(null)
-  const dragging = drag !== null
-  const setDragState = useCallback(
-    (next: { id: string; overId: string } | null) => {
-      dragRef.current = next
-      setDrag(next)
-    },
-    []
-  )
+  // 拖动期间挂在 window 上的那些监听器：结束时摘掉。
+  const detachRef = useRef<(() => void) | null>(null)
 
   /** 指针落在哪一列上。 */
   const columnAt = useCallback((clientX: number, clientY: number): string | null => {
@@ -398,41 +392,64 @@ export function UsageTable({
     [columnOrder]
   )
 
-  // 拖动过程中的移动与松手挂在 window 上：指针移出表格、移出窗口，事件
-  // 照样收得到（指针捕获只是额外的保险）。
-  useEffect(() => {
-    if (!dragging) return
-    const onMove = (event: PointerEvent) => {
-      const current = dragRef.current
-      if (!current) return
-      const over = columnAt(event.clientX, event.clientY)
-      if (!over || over === current.overId) return
-      setDragState({ id: current.id, overId: over })
-    }
-    const onUp = () => {
-      const current = dragRef.current
-      setDragState(null)
-      if (!current) return
-      const from = columnOrder.indexOf(current.id)
-      const to = columnOrder.indexOf(current.overId)
-      if (from < 0 || to < 0 || from === to) return
-      const next = moveColumn(columnOrder, from, to)
-      setColumnOrder(next)
-      writeColumnOrder(next)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-    // 指针在窗口外松开（切到别的窗口）：浏览器收不到 pointerup，拖拽态
-    // 得自己收掉，否则高亮与监听器会一直留着。
-    window.addEventListener('blur', onUp)
-    return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      window.removeEventListener('blur', onUp)
-    }
-  }, [dragging, columnAt, columnOrder, setDragState])
+  /** 拖到一半结束：摘监听、清拖拽态，落位就落位。 */
+  const endDrag = useCallback(() => {
+    detachRef.current?.()
+    detachRef.current = null
+    const current = dragRef.current
+    dragRef.current = null
+    setDrag(null)
+    if (!current) return
+    const from = columnOrder.indexOf(current.id)
+    const to = columnOrder.indexOf(current.overId)
+    if (from < 0 || to < 0 || from === to) return
+    const next = moveColumn(columnOrder, from, to)
+    setColumnOrder(next)
+    writeColumnOrder(next)
+  }, [columnOrder])
+
+  /**
+   * 开始拖：把监听器**当场**挂到 window 上。
+   *
+   * 不放在 effect 里：effect 是被动触发的，而 pointermove 紧跟在 pointerdown
+   * 后面（人手一按就动），effect 还没跑，那一帧移动就丢了 —— 表现是「拖了
+   * 没反应」。当场挂上就没有这个空档。
+   */
+  const startDrag = useCallback(
+    (columnId: string) => {
+      const current = { id: columnId, overId: columnId }
+      dragRef.current = current
+      setDrag(current)
+      const onMove = (event: PointerEvent) => {
+        const now = dragRef.current
+        if (!now) return
+        const over = columnAt(event.clientX, event.clientY)
+        if (!over || over === now.overId) return
+        dragRef.current = { id: now.id, overId: over }
+        setDrag(dragRef.current)
+      }
+      const onUp = () => endDrag()
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+      // 不监听 window 的 blur：页面失焦在很多场合都会来（点别处、切窗口），
+      // 它会把正在进行的拖拽直接收掉。指针在窗口外松开由 pointercancel 兜。
+      detachRef.current = () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+      }
+    },
+    [columnAt, endDrag]
+  )
+
+  // 页面在拖到一半被换掉：把监听器摘了，别让它一直挂着。
+  useEffect(
+    () => () => {
+      detachRef.current?.()
+    },
+    []
+  )
 
   return (
     <div className='flex flex-col gap-4'>
@@ -521,7 +538,7 @@ export function UsageTable({
                               className='shrink-0 cursor-grab touch-none rounded p-0.5 text-muted-foreground/60 hover:text-muted-foreground active:cursor-grabbing'
                               onPointerDown={(event) => {
                                 if (event.button !== 0 || !event.isPrimary) return
-                                setDragState({ id: columnId, overId: columnId })
+                                startDrag(columnId)
                                 event.currentTarget.setPointerCapture?.(event.pointerId)
                               }}
                               onKeyDown={(event) => {
