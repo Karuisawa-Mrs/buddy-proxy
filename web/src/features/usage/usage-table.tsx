@@ -230,8 +230,9 @@ export function UsageTable({
               })}
             >
               {formatCompact(cached)}
+              {/* 括号隔开：不然「952」和「0%」连在一起看着像「9520%」。 */}
               <span className='ms-1 text-muted-foreground'>
-                {Math.round(cacheHitRate(row.original) * 100)}%
+                ({Math.round(cacheHitRate(row.original) * 100)}%)
               </span>
             </span>
           )
