@@ -86,7 +86,6 @@ export const zh = {
   'usage.headerParentSession': '上级会话',
   'usage.headerAgentName': 'agent 名',
   'usage.headerClient': '模拟客户端',
-  'usage.headerTokens': 'token（入 / 出）',
   'usage.headerInput': '输入',
   'usage.headerCached': '缓存命中',
   'usage.headerOutput': '输出',

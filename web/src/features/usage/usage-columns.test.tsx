@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { create } from '@bufbuild/protobuf'
 import { UsageEventSchema } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { UsageTable } from '@/features/usage/usage-table'
@@ -67,9 +67,36 @@ describe('用量明细的新列', () => {
 
   it('没量到首字时间就显示破折号，不拿总耗时顶替', () => {
     renderTable([event({ ttftMs: 0n })])
-    const head = screen.getByText('首字')
-    expect(head).toBeInTheDocument()
-    expect(screen.queryByText(/49\.7 tok\/s/)).toBeInTheDocument()
+    // 首字那一格：按表头的位置找，不用「—」这种到处都是的文本去猜。
+    const heads = screen.getAllByRole('columnheader')
+    const index = heads.findIndex((head) => head.textContent?.trim() === '首字')
+    expect(index).toBeGreaterThan(-1)
+    const cells = screen.getAllByRole('cell')
+    expect(cells[index]?.textContent?.trim()).toBe('—')
+    // 同一行的耗时还是照实显示（没被首字那一格顶掉）。
+    const latencyIndex = heads.findIndex(
+      (head) => head.textContent?.trim() === '耗时'
+    )
+    expect(cells[latencyIndex]?.textContent?.trim()).not.toBe('—')
+  })
+
+  it('键盘也能换列：Alt + ← 把这一列往前挪一格', () => {
+    renderTable([event()])
+    const heads = screen.getAllByRole('columnheader')
+    const grips = heads.map((head) => head.querySelector('button'))
+    const modelIndex = heads.findIndex(
+      (head) => head.textContent?.trim() === '模型'
+    )
+    expect(modelIndex).toBeGreaterThan(-1)
+    fireEvent.keyDown(grips[modelIndex]!, {
+      key: 'ArrowLeft',
+      altKey: true,
+    })
+    const after = screen
+      .getAllByRole('columnheader')
+      .map((head) => head.textContent?.trim())
+    expect(after.indexOf('模型')).toBe(modelIndex - 1)
+    expect(after.indexOf('平台')).toBe(modelIndex)
   })
 
   it('口径混着报导致比例超过 100% 时钳到 100%', () => {

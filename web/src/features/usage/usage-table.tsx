@@ -47,30 +47,6 @@ import {
 // Radix 的 Select 不让用空字符串当值，用一个哨兵表示「不筛」。
 const ALL = '__all__'
 
-/**
- * 列的默认顺序。
- *
- * 这份顺序同时是「已知有哪些列」的名单：存下来的顺序只在这份名单里认，
- * 名单之外的丢掉，名单里缺的补在后面（面板加列、减列都对得上）。
- */
-const COLUMN_IDS = [
-  'ts',
-  'upstream',
-  'model',
-  'agent',
-  'session',
-  'parentSession',
-  'agentName',
-  'client',
-  'input',
-  'cached',
-  'output',
-  'speed',
-  'ttft',
-  'latency',
-  'status',
-] as const
-
 type UsageTableProps = {
   data: UsageEvent[]
   /** 明细还在取。 */
@@ -130,10 +106,6 @@ export function UsageTable({
   const { t } = useTranslation()
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
-  // 列顺序：上次拖出来的排法（在本地存着），没有就用默认的。
-  const [columnOrder, setColumnOrder] = useState<string[]>(() =>
-    normalizeColumnOrder(readColumnOrder(), COLUMN_IDS)
-  )
 
   const {
     columnFilters,
@@ -336,6 +308,23 @@ export function UsageTable({
     [t]
   )
 
+  // 已知有哪些列：直接从列定义里取，不另抄一份名单（抄两份迟早会漏）。
+  const knownColumnIds = useMemo(
+    () => columns.map((column) => column.id ?? '').filter(Boolean),
+    [columns]
+  )
+  // 列顺序：上次拖出来的排法（在本地存着），没有就用默认的。
+  const [columnOrder, setColumnOrder] = useState<string[]>(() =>
+    normalizeColumnOrder(readColumnOrder(), knownColumnIds)
+  )
+  // 面板加了新列（本地存的那份顺序里没有）：补到后面，别把新列弄丢。
+  useEffect(() => {
+    setColumnOrder((prev) => {
+      const next = normalizeColumnOrder(prev, knownColumnIds)
+      return next.join(',') === prev.join(',') ? prev : next
+    })
+  }, [knownColumnIds])
+
   const table = useReactTable({
     data,
     columns,
@@ -381,8 +370,16 @@ export function UsageTable({
   // —— 那样表头一重排就可能对不上。
   const [drag, setDrag] = useState<{ id: string; overId: string } | null>(null)
   // 拖动过程里读的是最新的一份（监听器挂在 window 上，别闭包住旧的）。
+  // 写的时候两处一起写：不在 render 期改 ref，也就不会有一帧旧值。
   const dragRef = useRef<{ id: string; overId: string } | null>(null)
-  dragRef.current = drag
+  const dragging = drag !== null
+  const setDragState = useCallback(
+    (next: { id: string; overId: string } | null) => {
+      dragRef.current = next
+      setDrag(next)
+    },
+    []
+  )
 
   /** 指针落在哪一列上。 */
   const columnAt = useCallback((clientX: number, clientY: number): string | null => {
@@ -404,17 +401,17 @@ export function UsageTable({
   // 拖动过程中的移动与松手挂在 window 上：指针移出表格、移出窗口，事件
   // 照样收得到（指针捕获只是额外的保险）。
   useEffect(() => {
-    if (!drag) return
+    if (!dragging) return
     const onMove = (event: PointerEvent) => {
+      const current = dragRef.current
+      if (!current) return
       const over = columnAt(event.clientX, event.clientY)
-      if (!over) return
-      setDrag((prev) =>
-        prev && prev.overId !== over ? { ...prev, overId: over } : prev
-      )
+      if (!over || over === current.overId) return
+      setDragState({ id: current.id, overId: over })
     }
     const onUp = () => {
       const current = dragRef.current
-      setDrag(null)
+      setDragState(null)
       if (!current) return
       const from = columnOrder.indexOf(current.id)
       const to = columnOrder.indexOf(current.overId)
@@ -426,12 +423,16 @@ export function UsageTable({
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
+    // 指针在窗口外松开（切到别的窗口）：浏览器收不到 pointerup，拖拽态
+    // 得自己收掉，否则高亮与监听器会一直留着。
+    window.addEventListener('blur', onUp)
     return () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('blur', onUp)
     }
-  }, [drag, columnAt, columnOrder])
+  }, [dragging, columnAt, columnOrder, setDragState])
 
   return (
     <div className='flex flex-col gap-4'>
@@ -520,21 +521,25 @@ export function UsageTable({
                               className='shrink-0 cursor-grab touch-none rounded p-0.5 text-muted-foreground/60 hover:text-muted-foreground active:cursor-grabbing'
                               onPointerDown={(event) => {
                                 if (event.button !== 0 || !event.isPrimary) return
-                                setDrag({ id: columnId, overId: columnId })
+                                setDragState({ id: columnId, overId: columnId })
                                 event.currentTarget.setPointerCapture?.(event.pointerId)
                               }}
                               onKeyDown={(event) => {
                                 if (!event.altKey) return
+                                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+                                  return
+                                }
+                                // 方向键一律先拦下来：Alt + ← 是浏览器的后退，
+                                // 到头也不该把这一页带回去。
+                                event.preventDefault()
                                 const from = columnOrder.indexOf(columnId)
                                 if (event.key === 'ArrowLeft' && from > 0) {
-                                  event.preventDefault()
                                   commitOrder(from, from - 1)
                                 }
                                 if (
                                   event.key === 'ArrowRight' &&
                                   from < columnOrder.length - 1
                                 ) {
-                                  event.preventDefault()
                                   commitOrder(from, from + 1)
                                 }
                               }}

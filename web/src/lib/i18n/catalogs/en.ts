@@ -88,7 +88,6 @@ export const en: Record<keyof typeof zh, string> = {
   'usage.headerParentSession': 'Parent session',
   'usage.headerAgentName': 'Agent name',
   'usage.headerClient': 'Simulated client',
-  'usage.headerTokens': 'tokens (in / out)',
   'usage.headerInput': 'Input',
   'usage.headerCached': 'Cache hit',
   'usage.headerOutput': 'Output',
