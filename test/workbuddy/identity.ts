@@ -1,4 +1,4 @@
-// test/workbuddy/identity.ts — WorkBuddy 模拟端的身份：官方那句开头，以及把别的客户端那句抹掉。
+﻿// test/workbuddy/identity.ts — WorkBuddy 模拟端的身份：官方那句开头，以及把别的客户端那句抹掉。
 //
 //   node --experimental-strip-types test/workbuddy/identity.ts
 //
@@ -204,6 +204,28 @@ console.log("the two recorded channel checks");
     rewriteSystemContent(firstLineOf(rejectedBody)) === firstLineOf(acceptedBody),
     String(rewriteSystemContent(firstLineOf(rejectedBody))),
   );
+}
+
+// developer 角色：上游的渠道校验也拒它（同一个 11128），官方客户端只发 system。
+// 同一件事的新名字，所以改成 system 发出去；原数组不动（同一个 body 会依次交给
+// 好几个上游）。
+{
+  const input: Json = {
+    messages: [
+      { role: "system", content: "You are CodeBuddy Code." },
+      { role: "developer", content: "Be concise." },
+      { role: "user", content: "hi" },
+    ],
+  };
+  const out = buildChatBody(input, model);
+  const roles = (out.messages as Json[]).map((m) => m.role);
+  check("developer 改成 system 发出去", roles.join(",") === "system,system,user", roles.join(","));
+  check("developer 的内容原样保留", (out.messages as Json[])[1].content === "Be concise.", String((out.messages as Json[])[1].content));
+  check("调用方的原数组没被改", (input.messages as Json[])[1].role === "developer", String((input.messages as Json[])[1].role));
+
+  const first = buildChatBody({ messages: [{ role: "developer", content: "Be concise." }, { role: "user", content: "hi" }] }, model);
+  const firstRoles = (first.messages as Json[]).map((m) => m.role);
+  check("developer 在最前面时也不会留下 developer", !firstRoles.includes("developer"), firstRoles.join(","));
 }
 
 finish();
