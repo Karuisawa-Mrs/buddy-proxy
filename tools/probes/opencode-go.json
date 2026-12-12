@@ -1,0 +1,16 @@
+{
+  "platform": "opencode-go",
+  "headers": "openaiPlatformCredentials",
+  "base": "OPEN_PLATFORM_BASE",
+  "requests": [
+    {
+      "name": "chat-with-session",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "oracle/body.json",
+      "write": true,
+      "notes": "直连 opencode zen：与 oracle 转发同一份正文与同一个会话头，用来分开「转发器丢头」与「上游自己的门槛」"
+    }
+  ]
+}

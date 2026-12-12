@@ -1,0 +1,6 @@
+{
+  "model": "iceman-contributor-free",
+  "messages": [{ "role": "user", "content": "say ok" }],
+  "max_tokens": 8,
+  "stream": false
+}

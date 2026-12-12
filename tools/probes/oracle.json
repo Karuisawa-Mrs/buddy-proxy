@@ -1,0 +1,24 @@
+{
+  "platform": "oracle",
+  "headers": "openaiPlatformCredentials",
+  "base": "OPEN_PLATFORM_BASE",
+  "requests": [
+    {
+      "name": "chat-with-session",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "oracle/body.json",
+      "write": true,
+      "notes": "带 x-opencode-session：转发器收到了却仍报 MissingSessionID，就是转发器丢了这条头"
+    },
+    {
+      "name": "chat-no-session",
+      "method": "POST",
+      "path": "/chat/completions",
+      "bodyFile": "oracle/body.json",
+      "write": true,
+      "notes": "不带这条头（控制组）：应当同样报 MissingSessionID"
+    }
+  ]
+}
