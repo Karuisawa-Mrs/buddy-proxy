@@ -55,6 +55,10 @@ export const usageMethods: Partial<ServiceImpl<typeof AdminService>> = {
           completionTokens: BigInt(event.completionTokens),
           reasoningTokens: BigInt(event.reasoningTokens),
           latencyMs: BigInt(event.latencyMs),
+          // 命中缓存的输入令牌数（上游报的那个口径）。
+          cachedTokens: BigInt(event.cachedTokens),
+          // 首字时间：请求发出到客户端收到第一个字，毫秒。0 = 没量到。
+          ttftMs: BigInt(event.ttftMs),
           // The status is the HTTP code the agent got: 200 for a good answer,
           // the upstream's own code for a failure.
           status: String(event.status),

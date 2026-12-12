@@ -15,7 +15,7 @@ import { recordAggregateUsage } from "../../catalog/aggregate.ts";
 import { noteUpstreamFailure } from "../../core/upstream-failures.ts";
 import { noteBreakerOutcome, type BreakerVerdict } from "../upstream-breaker.ts";
 import { cooldownStamp } from "../../route/account-cooldown.ts";
-import { ClientGoneError, markTerminalError, withRetryAfter } from "../../upstream/forward/index.ts";
+import { ClientGoneError, markTerminalError, withRetryAfter, firstTokenMs } from "../../upstream/forward/index.ts";
 import { SelectionStop } from "../../route/selection.ts";
 import type { AggregateEntry } from "../catalog.ts";
 import type { Route } from "../../route/routes.ts";
@@ -72,7 +72,19 @@ async function callUpstream(
     await resendSameUpstream(`${route.platform}/${route.model}`, () =>
       dispatchUpstream(uctx, body, route, dialect, stream, ctx, kind),
     );
-    recordRequestUsage(body, route, agent, session, uctx, ctx.status || 200, started, "", kind?.label ?? route.platform);
+    recordRequestUsage(
+      body,
+      route,
+      agent,
+      session,
+      uctx,
+      ctx.status || 200,
+      started,
+      "",
+      kind?.label ?? route.platform,
+      // 首字时间：从这次请求发出到客户端收到第一个字。
+      firstTokenMs(ctx, started),
+    );
     // 这次到底怎么结束的，留一条给判定（lib/platform/platform-state.ts）：上游排队
     // 不冷却账号，别的证据一个都不动，只有「最近几次请求的结果」能看出一个平台
     // 压根发不出去。成功也记，否则「每次都在排队」没有可比的基线。
@@ -111,6 +123,8 @@ async function callUpstream(
       started,
       err?.message ?? String(reason),
       kind?.label ?? route.platform,
+      // 失败也有首字：流到一半断了的话，客户端已经拿到过字。
+      firstTokenMs(ctx, started),
     );
     // 失败分类（queued / rate-limit / …）就是判定要的那一格，不再自己判一遍。
     // 分类的对象是原因：壳不是上游的任何一类失败。

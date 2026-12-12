@@ -149,10 +149,12 @@ type IdleUsageRow = {
   error: string;
   upstream_id: string;
   agent_model: string;
+  cached_tokens: number;
+  ttft_ms: number;
 };
 const usageRows = usageDb
   .prepare(
-    "SELECT ok, status, error, upstream_id, agent_model FROM usage_event " +
+    "SELECT ok, status, error, upstream_id, agent_model, cached_tokens, ttft_ms FROM usage_event " +
       "WHERE upstream_id = ? AND agent_model = ? ORDER BY id DESC",
   )
   .all("idle-open", idleModel) as IdleUsageRow[];
@@ -171,6 +173,10 @@ check("这条没记成成功", usageRow?.ok === 0, String(usageRow?.ok));
 check("状态是 504（超时），不是 500", usageRow?.status === 504, String(usageRow?.status));
 check("原因说清了是流中途静默", String(usageRow?.error).includes("sent nothing"), String(usageRow?.error));
 check("原因不是选路停下来的壳", !String(usageRow?.error).includes("the selection stopped"), String(usageRow?.error));
+// 上游在静默之前吐过一帧正文（"hello"）：客户端已经拿到过字，首字时间有值。
+check("首字时间有值（那一帧正文已经到了客户端）", Number(usageRow?.ttft_ms) > 0, String(usageRow?.ttft_ms));
+// 假上游没报缓存命中：这一列是 0，不是 null。
+check("命中缓存那列是 0", Number(usageRow?.cached_tokens) === 0, String(usageRow?.cached_tokens));
 
 // 同一条链上的另一种失败：工具帧已经到客户端，之后又静默。
 // 记账那一行必须是「失败 + 504」：可重试的超时，不是「上游挂了」。

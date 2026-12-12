@@ -50,6 +50,9 @@ function recordUnroutedUsage(
     promptTokens: 0,
     completionTokens: 0,
     reasoningTokens: 0,
+    cachedTokens: 0,
+    // 连发都没发出去，没有首字可言。
+    ttftMs: 0,
     latencyMs: Date.now() - started,
     error: String(err?.message ?? error).slice(0, 200),
   });
@@ -70,8 +73,14 @@ function recordRequestUsage(
   started: number,
   error: string,
   client: string,
+  ttftMs: number,
 ): void {
-  const totals = uctx.lastUsage ?? { promptTokens: 0, completionTokens: 0, reasoningTokens: 0 };
+  const totals = uctx.lastUsage ?? {
+    promptTokens: 0,
+    completionTokens: 0,
+    reasoningTokens: 0,
+    cachedTokens: 0,
+  };
   const upstreamModel = route.model.includes("/")
     ? route.model.slice(route.model.indexOf("/") + 1)
     : route.model;
@@ -104,6 +113,10 @@ function recordRequestUsage(
     promptTokens: totals.promptTokens,
     completionTokens: totals.completionTokens,
     reasoningTokens: totals.reasoningTokens,
+    // 命中缓存的那部分输入：上游报的那个口径。
+    cachedTokens: totals.cachedTokens,
+    // 首字时间：请求发出到客户端收到第一个字。量不到就是 0。
+    ttftMs,
     latencyMs: Date.now() - started,
     error,
   });

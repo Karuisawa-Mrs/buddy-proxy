@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { PageShell } from '@/components/layout/page-shell'
@@ -24,6 +25,8 @@ import { useUpstreams } from '@/features/upstreams/api'
 import { useUsageEvents } from '@/features/usage/api'
 import { USAGE_TOP_LIMIT, topBuckets } from '@/features/usage/top-buckets'
 import { UsageTable } from '@/features/usage/usage-table'
+import { readLiveRefresh, writeLiveRefresh } from '@/features/usage/prefs'
+import { usePageVisible } from '@/hooks/use-page-visible'
 import { type NavigateFn } from '@/hooks/use-table-url-state'
 import { formatCompact, formatCount } from '@/lib/format'
 
@@ -32,6 +35,13 @@ const route = getRouteApi('/_authenticated/usage')
 // 契约里的 ListUsageEvents 只有 limit 和 before_id 游标，所以一次拉一段，
 // 翻页在这一段里切。
 const EVENTS_LIMIT = 500
+
+// 实时刷新：明细每 5 秒刷一次，合计（要在库里聚合一遍）每 15 秒一次。
+//
+// 只在标签页看得见、而且用户没把开关关掉的时候才轮询 —— 看不见的页面还在
+// 问，网关在答，电在烧。回到前台时 react-query 自己会补一次刷新。
+const EVENTS_REFRESH_MS = 5_000
+const SUMMARY_REFRESH_MS = 15_000
 
 // 时间窗。契约里的取值：hour / day / week / month，空表示全部。
 // today 是从本地零点算起的一段 —— 早上八点看「今天」，要的是零点到现在。
@@ -50,6 +60,13 @@ export function UsagePage() {
   const search = route.useSearch()
   const navigate = route.useNavigate()
 
+  // 标签页看得见吗：看不见就不轮询。
+  const visible = usePageVisible()
+  // 实时刷新开不开（记在本地：这个偏好跟着这台机器走）。
+  const [live, setLive] = useState(() => readLiveRefresh())
+  const liveRefreshMs = live && visible ? EVENTS_REFRESH_MS : 0
+  const summaryRefreshMs = live && visible ? SUMMARY_REFRESH_MS : 0
+
   const upstreamFilter = search.upstream ?? ''
   const modelFilter = search.model ?? ''
   // 默认看最近一周：按天那张表在「今天」这一档下永远只有一行。
@@ -59,6 +76,7 @@ export function UsagePage() {
   const summary = useUsageSummary({
     upstreamId: upstreamFilter,
     window: windowFilter,
+    refetchMs: summaryRefreshMs,
   })
   const upstreams = useUpstreams()
   const events = useUsageEvents({
@@ -66,6 +84,7 @@ export function UsagePage() {
     model: modelFilter,
     limit: EVENTS_LIMIT,
     window: windowFilter,
+    refetchMs: liveRefreshMs,
   })
 
   const total = summary.data?.total
@@ -219,6 +238,11 @@ export function UsagePage() {
             navigate={navigate as unknown as NavigateFn}
             upstreamOptions={upstreamOptions}
             modelOptions={modelOptions}
+            live={live}
+            onLiveChange={(value) => {
+              setLive(value)
+              writeLiveRefresh(value)
+            }}
           />
         </CardContent>
       </Card>

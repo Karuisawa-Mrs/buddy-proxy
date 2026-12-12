@@ -75,7 +75,13 @@ export interface UpstreamContext {
    * pieces (the input in message_start, the output in message_delta), so
    * each piece is counted on its own.
    */
-  lastUsage?: { promptTokens: number; completionTokens: number; reasoningTokens: number };
+  lastUsage?: {
+    promptTokens: number;
+    completionTokens: number;
+    reasoningTokens: number;
+    /** 命中缓存的输入令牌数。 */
+    cachedTokens: number;
+  };
   /** 上游自己报告的结束原因与片段结构，用于空答复诊断；没有任何正文内容 */
   lastFinish?: import("../index.ts").AnswerFinish;
   /**
