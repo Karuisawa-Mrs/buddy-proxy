@@ -336,19 +336,40 @@ function frameCarriesContent(chunk: string | Uint8Array): boolean {
     if (!obj || typeof obj !== "object") continue;
     const type = String(obj.type ?? "");
     if (type === "content_block_delta") {
-      const delta = obj.delta as { text?: unknown; thinking?: unknown } | undefined;
+      const delta = obj.delta as
+        | { text?: unknown; thinking?: unknown; partial_json?: unknown }
+        | undefined;
       if (typeof delta?.text === "string" && delta.text.length > 0) return true;
       if (typeof delta?.thinking === "string" && delta.thinking.length > 0) return true;
+      // 工具调用的参数也是模型吐出来的东西：客户端收到的第一份内容就是它。
+      if (typeof delta?.partial_json === "string" && delta.partial_json.length > 0) {
+        return true
+      }
+      continue;
+    }
+    if (type === "content_block_start") {
+      // 工具调用在 Anthropic 方言里从 content_block_start 就开始了。
+      const block = obj.content_block as { type?: unknown } | undefined
+      if (block?.type === "tool_use") return true
       continue;
     }
     const choices = obj.choices as
-      | { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown } }[]
+      | {
+          delta?: {
+            content?: unknown;
+            reasoning_content?: unknown;
+            reasoning?: unknown;
+            tool_calls?: unknown;
+          };
+        }[]
       | undefined;
     const delta = choices?.[0]?.delta;
     if (delta) {
       for (const value of [delta.content, delta.reasoning_content, delta.reasoning]) {
         if (typeof value === "string" && value.length > 0) return true;
       }
+      // 工具调用：名字与参数也是模型吐出来的（OpenAI 方言的 tool_calls）。
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
     }
     // 有的上游直接给 delta / content 字段，不走 choices。
     const flat = obj.delta as { content?: unknown } | undefined;

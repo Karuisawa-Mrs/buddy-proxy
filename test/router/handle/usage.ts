@@ -61,13 +61,16 @@ const idleUpstream = http.createServer((req, res) => {
     // 第二次请求走另一种剧本：正文之后再来一个工具开局帧，参数一个字节都不来。
     idleRequests++;
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.write(
-      `data: ${JSON.stringify({
-        id: "chatcmpl-idle",
-        object: "chat.completion.chunk",
-        choices: [{ index: 0, delta: { role: "assistant", content: "hello" } }],
-      })}\n\n`,
-    );
+    // 第三次请求只有工具调用，一个正文都没有：客户端收到的第一份内容就是它。
+    if (idleRequests <= 2) {
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chatcmpl-idle",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: { role: "assistant", content: "hello" } }],
+        })}\n\n`,
+      );
+    }
     if (idleRequests > 1) {
       res.write(
         `data: ${JSON.stringify({
@@ -205,6 +208,37 @@ check("命中缓存那列是 0", Number(usageRow?.cached_tokens) === 0, String(u
   check("工具在途静默没记成成功", toolRow?.ok === 0, String(toolRow?.ok));
   check("工具在途静默记的是 504（超时），不是 500", toolRow?.status === 504, String(toolRow?.status));
   check("工具帧之后静默的原因也是流中途静默", String(toolRow?.error).includes("sent nothing"), String(toolRow?.error));
+}
+
+// 只有工具调用、没有正文的那一种：客户端收到的第一份内容就是工具调用，
+// 首字时间要算上（不然这类请求在面板上永远是「—」）。
+{
+  const thirdRouteDone = new Promise<void>((resolve) => routeWaiters.push(resolve));
+  const thirdClientDone = new Promise<void>((resolve) => {
+    const req = http.request({ port: routePort, host: "127.0.0.1", path: "/", method: "POST" }, (r) => {
+      r.resume();
+      r.on("end", resolve);
+      r.on("close", resolve);
+      r.on("error", resolve);
+    });
+    req.on("error", resolve);
+    req.end("{}");
+  });
+  await Promise.race([thirdRouteDone, new Promise<void>((resolve) => setTimeout(resolve, 5_000))]);
+  await Promise.race([thirdClientDone, new Promise<void>((resolve) => setTimeout(resolve, 1_000))]);
+
+  const toolOnlyDb = new DatabaseSync(path.join(tmp, "agentfacade.db"), { readOnly: true });
+  const toolOnlyRows = toolOnlyDb
+    .prepare("SELECT ok, status, ttft_ms, cached_tokens FROM usage_event WHERE upstream_id = ? AND agent_model = ? ORDER BY id DESC")
+    .all("idle-open", idleModel) as (IdleUsageRow & { ttft_ms: number })[];
+  toolOnlyDb.close();
+  const toolOnlyRow = toolOnlyRows[0];
+  check("只有工具调用的那一条也记上了", toolOnlyRows.length === 3, `${toolOnlyRows.length} 条`);
+  check(
+    "只有工具调用也算首字：首字时间有值",
+    Number(toolOnlyRow?.ttft_ms) > 0,
+    String(toolOnlyRow?.ttft_ms),
+  );
 }
 
 routeServer.closeAllConnections?.();
