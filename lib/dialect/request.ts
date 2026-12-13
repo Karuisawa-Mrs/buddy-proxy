@@ -213,10 +213,13 @@ export function thinkingFields(body: Json, dialect: "openai" | "anthropic"): Jso
  * off intent in the OpenAI dialect.
  *
  * The catalogue is the only knowledge about what the target accepts. When it
- * says nothing (`undefined`), the field is left untouched: guessing a level
- * would change what the client asked for, and guessing "drop" would break the
- * targets that only understand `none`. An empty list is an explicit "no tiers"
- * answer from the upstream, and any effort value would be refused.
+ * says nothing (`undefined`), `none` is still dropped: `none` is not a value
+ * any OpenAI-dialect upstream declared as standard — measured 2026-12,
+ * opencode-go accepts it while muse-ember-1.1-free answers 400 — so sending
+ * it without positive evidence is a bet that loses as a whole-request 400.
+ * Any other value is the client's real intent (a concrete tier), passed
+ * through untouched to let its own upstream judge. An empty list is an
+ * explicit "no tiers" answer from the upstream, and any effort value would
  *
  * Pure: reads `body`, returns a new object when it drops the field, and reports
  * the removed value so the caller can log the why without reading the body.
@@ -226,8 +229,19 @@ export function keepSupportedEffort(
   supportedEfforts: readonly string[] | undefined,
 ): { body: Json; removed?: string } {
   const current = body.reasoning_effort;
-  if (supportedEfforts === undefined) return { body };
   if (typeof current !== "string" || !current) return { body };
+  if (supportedEfforts === undefined) {
+    // `none` is our own off-translation, not a value any upstream declared
+    // standard (opencode-go takes it, muse-ember-1.1-free 400s it). Sending
+    // it without positive catalogue evidence is a bet the request loses
+    // whole. A concrete tier is the client's real intent — pass it through
+    // and let its own upstream judge.
+    if (current.toLowerCase() === "none") {
+      const { reasoning_effort: _removed, ...rest } = body as Record<string, unknown>;
+      return { body: rest as Json, removed: current };
+    }
+    return { body };
+  }
   if (supportedEfforts.map((e) => String(e).toLowerCase()).includes(current.toLowerCase())) return { body };
   const { reasoning_effort: _removed, ...rest } = body as Record<string, unknown>;
   return { body: rest as Json, removed: current };

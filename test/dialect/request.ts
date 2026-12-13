@@ -200,15 +200,17 @@ section("keepSupportedEffort：目标档位把关 reasoning_effort");
 
 // `none` 不是通用枚举值：实测 opencode-go/deepseek-v4.1-flash 收 `none` 回
 // 200（reasoning_tokens 0，真关掉），muse-ember-1.1-free 收 `none` 回 400。
-// 所以「关」翻译出的 none 不能无条件发，也不能无条件删 —— 只有目录说目标
-// 不认这个档时才删，目录不知道时一字不动。
+// 所以「关」翻译出的 none 没有目录背书时不发（赌输就是整条 400）；其它档位
+// 是客户端真实意图，目录不知道时照样透传，让目标上游自己裁决。
 {
-  const kept = keepSupportedEffort({ model: "m", reasoning_effort: "none" }, undefined);
-  check("档位未知：一字不动", kept.removed === undefined && kept.body.reasoning_effort === "none", JSON.stringify(kept));
+  const dropped = keepSupportedEffort({ model: "m", reasoning_effort: "none" }, undefined);
+  check("档位未知 + none：删掉字段并报出删的值", dropped.removed === "none" && !("reasoning_effort" in dropped.body), JSON.stringify(dropped));
+  const keptHigh = keepSupportedEffort({ model: "m", reasoning_effort: "high" }, undefined);
+  check("档位未知 + high：透传", keptHigh.removed === undefined && keptHigh.body.reasoning_effort === "high", JSON.stringify(keptHigh));
   const supported = keepSupportedEffort({ model: "m", reasoning_effort: "low" }, ["minimal", "low", "high"]);
   check("档位已知且支持：不动", supported.removed === undefined && supported.body.reasoning_effort === "low", JSON.stringify(supported));
-  const dropped = keepSupportedEffort({ model: "m", reasoning_effort: "none" }, ["minimal", "low", "high"]);
-  check("档位已知且不支持：删掉字段并报出删的值", dropped.removed === "none" && !("reasoning_effort" in dropped.body), JSON.stringify(dropped));
+  const droppedKnown = keepSupportedEffort({ model: "m", reasoning_effort: "none" }, ["minimal", "low", "high"]);
+  check("档位已知且不支持：删掉字段并报出删的值", droppedKnown.removed === "none" && !("reasoning_effort" in droppedKnown.body), JSON.stringify(droppedKnown));
   const empty = keepSupportedEffort({ model: "m", reasoning_effort: "high" }, []);
   check("档位已知但为空：删掉", empty.removed === "high" && !("reasoning_effort" in empty.body), JSON.stringify(empty));
   const other = keepSupportedEffort({ model: "m", messages: [] }, ["low"]);

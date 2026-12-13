@@ -50,14 +50,15 @@ if (!created.ok) throw new Error(`platform row not created: ${created.message}`)
 function setEfforts(model: string, efforts: string[] | undefined): void {
   syncPlatformModels("effort-demo", [model], efforts === undefined ? {} : { [model]: { efforts } });
 }
-
-/** 客户端带「关」意图的 Anthropic 方言请求。 */
-const CLIENT_BODY = {
-  model: "effort-demo/muse-ember-1.1-free",
-  max_tokens: 64,
-  messages: [{ role: "user", content: "hi" }],
-  thinking: { type: "disabled" },
-};
+/** 客户端的 Anthropic 方言请求骨架，thinking 由各用例自定。 */
+function clientBody(thinking: Record<string, unknown>): Record<string, unknown> {
+  return {
+    model: "effort-demo/muse-ember-1.1-free",
+    max_tokens: 64,
+    messages: [{ role: "user", content: "hi" }],
+    thinking,
+  };
+}
 
 function ctx(): UpstreamContext {
   return {
@@ -106,13 +107,16 @@ function availability(): unknown {
   };
 }
 
-async function run(model: string): Promise<{ status: "ok" | "thrown"; upstreamBody: Record<string, unknown>; detail?: string }> {
+async function run(
+  model: string,
+  thinking: Record<string, unknown> = { type: "disabled" },
+): Promise<{ status: "ok" | "thrown"; upstreamBody: Record<string, unknown>; detail?: string }> {
   const koa = out();
   const uctx = ctx();
   try {
     await toOpenAiPlatform(
       uctx,
-      CLIENT_BODY,
+      clientBody(thinking),
       { platform: "effort-demo", model },
       "anthropic",
       false,
@@ -137,7 +141,6 @@ async function run(model: string): Promise<{ status: "ok" | "thrown"; upstreamBo
 
 section("目录不认 none：字段不发，请求成功");
 
-section("目录不认 none：字段不发，请求成功");
 
 {
   setEfforts("muse-ember-1.1-free", ["minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -157,14 +160,17 @@ section("控制组：目录认 none 时字段必须还在");
   check("字段还在：发的是 none", r.upstreamBody.reasoning_effort === "none", JSON.stringify(r.upstreamBody.reasoning_effort));
 }
 
-section("目录里没有这个模型的档位：一字不动");
+section("目录里没有这个模型的档位：none 删掉，具体档位透传");
 
 {
   setEfforts("effort-unknown", ["low", "high"]);
   syncPlatformModels("effort-demo", ["effort-unknown", "effort-nopos"], {});
-  const r = await run("effort-nopos");
-  check("请求成功", r.status === "ok", JSON.stringify(r));
-  check("未知档位不动：字段还在", r.upstreamBody.reasoning_effort === "none", JSON.stringify(r.upstreamBody.reasoning_effort));
+  const rNone = await run("effort-nopos");
+  check("未知档位 + 客户端关：请求成功（不再 400）", rNone.status === "ok", JSON.stringify(rNone));
+  check("未知档位 + none：发出去的 body 没有 reasoning_effort", !("reasoning_effort" in rNone.upstreamBody), JSON.stringify(rNone.upstreamBody));
+  const rHigh = await run("effort-nopos", { type: "enabled", budget_tokens: 16384 });
+  check("未知档位 + high：请求成功", rHigh.status === "ok", JSON.stringify(rHigh));
+  check("未知档位 + high：字段还在", rHigh.upstreamBody.reasoning_effort === "high", JSON.stringify(rHigh.upstreamBody.reasoning_effort));
 }
 
 await fake.close();
