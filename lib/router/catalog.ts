@@ -188,29 +188,35 @@ function findModel(groups: CatalogGroup[], group: UpstreamGroup, id: string): Ca
 /**
  * The thinking tiers a published model advertises.
  *
- * `reasoning: false` means the model does not think, or has no tier to pick: it
- * has no tiers at all, so publishing none is the honest answer. Publishing
- * `["off"]` there would claim the opposite of what the switch says — that it has
- * a thinking knob one can turn off.
+ * Only publish the knob when the tiers are known: knowing nothing about the
+ * tiers is not knowing that it has an off switch. Publishing `["off"]` there
+ * claims a thinking knob we cannot express, and a client that can only pick
+ * from the published list then sends a value neither the gateway nor the
+ * upstream accepts. A model with no known tiers publishes
+ * `reasoning.supported` only, no `effort` key — "nobody said", not "off only".
  *
- * Every model that can think gets `off` for free, in front. `off` is the
- * shallowest tier, not a boolean, and the clients read the selectable levels out
- * of this list: pi keeps `off` in its own `THINKING_LEVEL_OPTIONS`, opencode
- * names its variants after what we publish. A list without `off` therefore takes
- * "think less" away from the caller — magic-context's local configuration can
- * only choose a level that was published. The column is user-written tiers and
- * the targets' common tiers are inherited ones; `off` is neither, it comes with
- * being able to think.
- *
- * Only the published value is overridden: the column keeps its tiers, so the
- * list is still there if reasoning is switched off and back on.
+ * Every model with known tiers gets `off` for free, in front. `off` is the
+ * shallowest tier, not a boolean, and the clients read the selectable levels
+ * out of this list: pi keeps `off` in its own `THINKING_LEVEL_OPTIONS`,
+ * opencode names its variants after what we publish. A list without `off`
+ * therefore takes "think less" away from the caller — magic-context's local
+ * configuration can only choose a level that was published. The column is
+ * user-written tiers and the targets' common tiers are inherited ones; `off`
+ * is neither, it comes with the tiers being known.
  *
  * `reasoning` NULL is not "off": NULL is "nobody said", and "not known to be
  * incapable" is not "incapable", so it is treated like `true`.
  */
 function publishedEfforts(model: AggregateModel, commonEfforts: string[] | undefined): string[] | undefined {
   if (model.reasoning === false) return undefined;
-  const tiers = model.effortOptions ?? (commonEfforts?.length ? commonEfforts : undefined) ?? [];
+  // 空列表与「没填」同义（契约：空表示继承目标支持的档位），所以按长度回落，
+  // 不能只判 `??`——`[]` 不是 null，会让继承被一个空数组吃掉。
+  const tiers = model.effortOptions?.length
+    ? model.effortOptions
+    : commonEfforts?.length
+      ? commonEfforts
+      : [];
+  if (!tiers.length) return undefined;
   // `off` first, and only once: the column may already carry it in the middle
   // of the list, where a client reading the levels in order would not see it as
   // the default.

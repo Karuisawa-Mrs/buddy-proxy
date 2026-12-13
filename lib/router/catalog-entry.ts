@@ -127,7 +127,8 @@ export function openAIEntry(
   if (facts.reasoning !== undefined) {
     capabilities.reasoning = {
       supported: facts.reasoning,
-      ...(facts.effortOptions ? { effort: [...facts.effortOptions] } : {}),
+      // 空数组不等于「知道档位」：`[]` 是真值，按有 nothing known 处理，不发 effort。
+      ...(facts.effortOptions?.length ? { effort: [...facts.effortOptions] } : {}),
     };
   }
   const cost = costOf(facts.billing);

@@ -519,6 +519,10 @@ run = "node --experimental-strip-types test/router/catalog-routes.ts"
 description = "Check the router's model catalogue rows built from the published models (limits, traits, dialect)"
 run = "node --experimental-strip-types test/router/catalog.ts"
 
+[tasks."test:router:catalog-efforts"]
+description = "Check publishedEfforts: no tiers known, no knob published"
+run = "node --experimental-strip-types test/router/catalog-efforts.ts"
+
 [tasks."test:router:upstreams:open-platform"]
 description = "Check the open-platform upstream hop: the headers it forwards and the URL it builds"
 run = "node --experimental-strip-types test/router/upstreams/open-platform.ts"
