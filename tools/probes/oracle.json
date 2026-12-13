@@ -13,6 +13,15 @@
       "notes": "带 x-opencode-session：转发器收到了却仍报 MissingSessionID，就是转发器丢了这条头"
     },
     {
+      "name": "chat-session-caps",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session-caps.json",
+      "bodyFile": "oracle/body.json",
+      "write": true,
+      "notes": "同一个值、换头名大小写（X-Opencode-Session）：判据是转发器或上游是否按大小写区分"
+    },
+    {
       "name": "chat-no-session",
       "method": "POST",
       "path": "/chat/completions",
