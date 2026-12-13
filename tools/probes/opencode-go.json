@@ -38,6 +38,15 @@
       "bodyFile": "opencode-go/body-reasoning.json",
       "write": true,
       "notes": "单变量：只加 reasoning_effort:high，看 reject 的是 thinking 这个名字还是整个推理档位"
+    },
+    {
+      "name": "reasoning-none",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "opencode-go/body-none.json",
+      "write": true,
+      "notes": "单变量：reasoning_effort=none，看「关」这个值是不是只有 muse-ember 拒、还是这个后端普遍不认"
     }
   ]
 }
