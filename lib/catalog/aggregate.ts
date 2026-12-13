@@ -142,6 +142,10 @@ function parseEffortOptions(raw: string | null): string[] | null {
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
+    // An empty array is the same "inherit" as NULL: the panel used to store
+    // "[]" for a blank column, and reading it back as [] turned "inherit" into
+    // "no tiers" — the route then published nothing but `off`.
+    if (parsed.length === 0) return null;
     return parsed.map((v) => String(v));
   } catch {
     return null;
@@ -363,7 +367,9 @@ export function saveAggregateModel(input: AggregateModelInput): AggregateModel {
     input.maxOutputTokens ?? null,
     input.reasoning === null || input.reasoning === undefined ? null : input.reasoning ? 1 : 0,
     input.toolCall === null || input.toolCall === undefined ? null : input.toolCall ? 1 : 0,
-    input.effortOptions ? JSON.stringify(input.effortOptions) : null,
+    // Length, not truthiness: an empty array means "inherit" (NULL) — storing
+    // "[]" would freeze it as "no tiers" and the column could never inherit again.
+    input.effortOptions?.length ? JSON.stringify(input.effortOptions) : null,
     existing?.created_at ?? now,
     now,
   );

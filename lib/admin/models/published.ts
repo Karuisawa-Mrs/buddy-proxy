@@ -55,6 +55,11 @@ export interface PublishedModelView {
   maxOutputTokens?: number;
   reasoning?: boolean;
   toolCall?: boolean;
+  /**
+   * 没填的档位。空数组就是「继承」（proto 的 effort_options 契约：空 = 目标
+   * 支持的档位）—— NULL 与 `[]` 在库与内存里同义，别把 `[]` 读成「没有档位」。
+   * 目标的档位在 `effective` 里，两个是不同的东西。
+   */
   effortOptions: string[];
   /**
    * 继承之后的值：现算的，算法跟根路由公布的是同一套（几个目标不一致时
@@ -173,7 +178,9 @@ export function publishedModels(): PublishedModelView[] {
         maxOutputTokens: model.maxOutputTokens ?? inherited?.maxOutputTokens,
         reasoning: model.reasoning ?? inherited?.reasoning,
         toolCall: model.toolCall ?? inherited?.toolCall,
-        effortOptions: model.effortOptions ?? inherited?.effortOptions ?? [],
+        // 空数组与 NULL 同义（都是继承）：`??` 对 `[]` 不回落，得用长度判据，
+        // 否则面板上「继承的值」会显示成空 —— 路由那边发布的档位却好好的。
+        effortOptions: model.effortOptions?.length ? model.effortOptions : inherited?.effortOptions ?? [],
       },
       updatedAt: model.updatedAt,
       targets: model.targets.map((target) => {
