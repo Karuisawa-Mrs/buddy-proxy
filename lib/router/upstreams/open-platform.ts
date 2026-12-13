@@ -8,7 +8,8 @@ import { log } from "../../core/log.ts";
 import type Koa from "koa";
 import { randomUUID } from "node:crypto";
 import { AuthError } from "../../core/auth-error.ts";
-import { anthropicToOpenAI, openaiToAnthropic } from "../../dialect/request.ts";
+import { anthropicToOpenAI, keepSupportedEffort, openaiToAnthropic } from "../../dialect/request.ts";
+import { catalogModelsFromRow } from "../../upstream/catalog-models.ts";
 import type { Json } from "../../core/json.ts";
 import { ClientGoneError, deliverAnthropicStream, deliverJson, deliverOpenAIStream, type Dialect } from "../../upstream/forward/index.ts";
 import { upstreamModel, type Route } from "../../route/routes.ts";
@@ -99,10 +100,23 @@ export async function toOpenAiPlatform(
     ) => Promise<Response>;
   },
 ): Promise<void> {
-  const openaiBody = dialect === "openai" ? { ...body } : anthropicToOpenAI(body);
+
+  // 目录说目标不认的档不发：`none` 不是通用枚举值（实测两个上游一个认一个拒，
+  // 见 lib/dialect/request.ts 的 keepSupportedEffort）。目录里没有这个模型就不动。
+  const openaiBody = keepSupportedEffort(
+    dialect === "openai" ? { ...body } : anthropicToOpenAI(body),
+    catalogModelsFromRow({ platform: route.platform }, () => []).find((m) => m.id === upstreamModel(route))
+      ?.effortOptions,
+  );
+  if (openaiBody.removed !== undefined) {
+    log.info(
+      `[DIALECT] platform ${route.platform} model ${upstreamModel(route)} does not accept reasoning_effort=${openaiBody.removed}, not sent`,
+    );
+  }
+  const bodyOut = openaiBody.body as Record<string, unknown>;
   const model = upstreamModel(route);
-  openaiBody.model = model;
-  openaiBody.stream = stream;
+  bodyOut.model = model;
+  bodyOut.stream = stream;
   if (upstreamDebugEnabled()) {
     // 调试抓取要能回答「这一条到底打给了谁」：body 一样、端点不同，结论就反过来
     // 了。地址是平台那一行的事（账号只是登录身份），与 kinds/openai.ts 的
@@ -111,7 +125,7 @@ export async function toOpenAiPlatform(
       baseUrl: openPlatformOf(route.platform)?.baseUrl ?? "",
       // 与 lib/router/openai-platform.ts 里 fetch 的那个地址一致
       path: "/chat/completions",
-      body: openaiBody,
+      body: bodyOut,
     });
   }
   if (ctx.logRoute) {
@@ -134,7 +148,7 @@ export async function toOpenAiPlatform(
         let res: Response;
         try {
           res = await opts.chat(
-            openaiBody,
+            bodyOut,
             attributionHeaders(ctx.forwardedHeaders, requestId, account.id),
             account.id,
             guard.signal,

@@ -202,6 +202,38 @@ export function thinkingFields(body: Json, dialect: "openai" | "anthropic"): Jso
 }
 
 /**
+ * Drop a `reasoning_effort` the target does not accept.
+ *
+ * `none` is not a universal enum value: measured 2026-12, the opencode-go
+ * backend answers 200 to `reasoning_effort: "none"` (reasoning_tokens 0, the
+ * off intent really honoured), while muse-ember-1.1-free rejects the whole
+ * request with 400 for the same value. So the "off" translation must not be
+ * sent blindly to every target — but it must not be dropped blindly either,
+ * because for the targets that accept it, `none` is the only spelling of the
+ * off intent in the OpenAI dialect.
+ *
+ * The catalogue is the only knowledge about what the target accepts. When it
+ * says nothing (`undefined`), the field is left untouched: guessing a level
+ * would change what the client asked for, and guessing "drop" would break the
+ * targets that only understand `none`. An empty list is an explicit "no tiers"
+ * answer from the upstream, and any effort value would be refused.
+ *
+ * Pure: reads `body`, returns a new object when it drops the field, and reports
+ * the removed value so the caller can log the why without reading the body.
+ */
+export function keepSupportedEffort(
+  body: Json,
+  supportedEfforts: readonly string[] | undefined,
+): { body: Json; removed?: string } {
+  const current = body.reasoning_effort;
+  if (supportedEfforts === undefined) return { body };
+  if (typeof current !== "string" || !current) return { body };
+  if (supportedEfforts.map((e) => String(e).toLowerCase()).includes(current.toLowerCase())) return { body };
+  const { reasoning_effort: _removed, ...rest } = body as Record<string, unknown>;
+  return { body: rest as Json, removed: current };
+}
+
+/**
  * The thinking level a request asks for.
  *
  * Several spellings reach the proxy, depending on the agent and the dialect:

@@ -15,6 +15,7 @@ import {
   anthropicToOpenAI,
   openaiToAnthropic,
   thinkingFields,
+  keepSupportedEffort,
   thinkingIntentOf,
 } from "../../lib/dialect/request.ts";
 import { check, finish, section } from "../shared/harness.ts";
@@ -193,5 +194,25 @@ check(
   thinkingFields({ thinking: { type: "disabled" } }, "openai").reasoning_effort === "none" &&
     !("thinking" in thinkingFields({ thinking: { type: "disabled" } }, "openai")),
 );
+
+
+section("keepSupportedEffort：目标档位把关 reasoning_effort");
+
+// `none` 不是通用枚举值：实测 opencode-go/deepseek-v4.1-flash 收 `none` 回
+// 200（reasoning_tokens 0，真关掉），muse-ember-1.1-free 收 `none` 回 400。
+// 所以「关」翻译出的 none 不能无条件发，也不能无条件删 —— 只有目录说目标
+// 不认这个档时才删，目录不知道时一字不动。
+{
+  const kept = keepSupportedEffort({ model: "m", reasoning_effort: "none" }, undefined);
+  check("档位未知：一字不动", kept.removed === undefined && kept.body.reasoning_effort === "none", JSON.stringify(kept));
+  const supported = keepSupportedEffort({ model: "m", reasoning_effort: "low" }, ["minimal", "low", "high"]);
+  check("档位已知且支持：不动", supported.removed === undefined && supported.body.reasoning_effort === "low", JSON.stringify(supported));
+  const dropped = keepSupportedEffort({ model: "m", reasoning_effort: "none" }, ["minimal", "low", "high"]);
+  check("档位已知且不支持：删掉字段并报出删的值", dropped.removed === "none" && !("reasoning_effort" in dropped.body), JSON.stringify(dropped));
+  const empty = keepSupportedEffort({ model: "m", reasoning_effort: "high" }, []);
+  check("档位已知但为空：删掉", empty.removed === "high" && !("reasoning_effort" in empty.body), JSON.stringify(empty));
+  const other = keepSupportedEffort({ model: "m", messages: [] }, ["low"]);
+  check("没有 reasoning_effort 时啥也不删", other.removed === undefined && !("reasoning_effort" in other.body), JSON.stringify(other));
+}
 
 finish();
