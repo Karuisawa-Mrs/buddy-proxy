@@ -14,6 +14,7 @@ extend:
     write:
       - test/router/**
       - lib/dialect/**
+      - test/dialect/**
       - lib/router/deliver.ts
       - lib/router/deliver/**
       - lib/router/stream-limits.ts
