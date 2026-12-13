@@ -174,15 +174,17 @@ export function thinkingIntentOf(body: Json): ThinkingIntent | undefined {
 /**
  * The thinking fields to send upstream for one target dialect.
  *
- * Both spellings go out on the OpenAI side — `reasoning_effort` and `thinking`:
- * an upstream reads fields by name and the gateway does not know which name it
- * reads, so both are sent. That duplicate is deliberate and it is the whole
- * point of this function: `reasoning_effort: "none"` alone is what an
- * OpenAI-native upstream (xinghuo's spark) needs to stop thinking, while
- * `thinking: {type: "disabled"}` is what an Anthropic-shaped body says. The
- * cost is that a strictly validating server would reject the field it does not
- * know about — the upstream's own body is in the log when that happens, so it is
- * diagnosable rather than mysterious.
+ * The OpenAI side sends only `reasoning_effort`; it never sends `thinking`.
+ * `thinking` is Anthropic's native spelling, and the OpenAI dialect has no
+ * equivalent for it — `reasoning_effort` alone expresses the level, and its
+ * `"none"` value is what an OpenAI-native upstream (xinghuo's spark) needs to
+ * stop thinking. Sending `thinking` in an OpenAI-shaped body is not merely
+ * ignored: a strictly validating server rejects the whole request for it.
+ * Measured against opencode.ai's responses backend (2026-12): no reasoning
+ * fields → 200, `reasoning_effort` alone → 200,
+ * `thinking: {type: "enabled"}` alone → 400 with
+ * "thinking: cannot be represented by openai-responses; use scoped
+ * provider_options when the destination has an equivalent option".
  *
  * The Anthropic side gets only its own spelling: it has no `none` effort level,
  * and sending one is a rejection rather than a hint.
@@ -196,7 +198,6 @@ export function thinkingFields(body: Json, dialect: "openai" | "anthropic"): Jso
   }
   return {
     reasoning_effort: intent.off ? "none" : intent.effort,
-    thinking: { type: intent.off ? "disabled" : "enabled" },
   };
 }
 

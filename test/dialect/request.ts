@@ -136,8 +136,8 @@ for (const [field, value] of [
   const body: Json = field === "output_config.effort" ? { output_config: { effort: value } } : { [field]: value };
   const sent = thinkingFields(body, "openai");
   check(
-    `${field}="${value}" 是关，且 OpenAI 方言两种字段一起发`,
-    thinkingIntentOf(body)?.off === true && sent.reasoning_effort === "none" && sent.thinking?.type === "disabled",
+    `${field}="${value}" 是关，且 OpenAI 方言只发 reasoning_effort、不带 thinking 键`,
+    thinkingIntentOf(body)?.off === true && sent.reasoning_effort === "none" && !("thinking" in sent),
     JSON.stringify(sent),
   );
 }
@@ -152,7 +152,7 @@ section("兼容层：Anthropic → OpenAI 方言");
 
 const offToOpenAI = anthropicToOpenAI({ model: "m", messages: [], thinking: { type: "disabled" } });
 check("关：发 reasoning_effort=none", offToOpenAI.reasoning_effort === "none", String(offToOpenAI.reasoning_effort));
-check("关：同时发 thinking disabled", offToOpenAI.thinking?.type === "disabled", JSON.stringify(offToOpenAI.thinking));
+check("关：不发 thinking（键不存在）", !("thinking" in offToOpenAI), JSON.stringify(offToOpenAI));
 
 const levelToOpenAI = anthropicToOpenAI({
   model: "m",
@@ -161,7 +161,7 @@ const levelToOpenAI = anthropicToOpenAI({
   output_config: { effort: "high" },
 });
 check("分级：档位原样", levelToOpenAI.reasoning_effort === "high", String(levelToOpenAI.reasoning_effort));
-check("分级：同时发 thinking enabled", levelToOpenAI.thinking?.type === "enabled", JSON.stringify(levelToOpenAI.thinking));
+check("分级：不发 thinking（键不存在）", !("thinking" in levelToOpenAI), JSON.stringify(levelToOpenAI));
 
 const bareToOpenAI = anthropicToOpenAI({ model: "m", messages: [] });
 check("没写：不强加 reasoning_effort", !("reasoning_effort" in bareToOpenAI), JSON.stringify(bareToOpenAI));
@@ -189,10 +189,9 @@ section("兼容层本身");
 
 check("没意图时两个方向都是空", JSON.stringify(thinkingFields({}, "openai")) === "{}" && JSON.stringify(thinkingFields({}, "anthropic")) === "{}");
 check(
-  "关：OpenAI 那边两个字段一起",
+  "关：OpenAI 那边只发 reasoning_effort，不带 thinking 键",
   thinkingFields({ thinking: { type: "disabled" } }, "openai").reasoning_effort === "none" &&
-    thinkingFields({ thinking: { type: "disabled" } }, "openai").thinking?.type === "disabled",
-  JSON.stringify(thinkingFields({ thinking: { type: "disabled" } }, "openai")),
+    !("thinking" in thinkingFields({ thinking: { type: "disabled" } }, "openai")),
 );
 
 finish();
