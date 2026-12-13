@@ -303,12 +303,26 @@ check(
   JSON.stringify(inherited.effort_options),
 );
 
-// 目标也没有档位：仍然给 off —— 能思考的模型可以被告知别想了。
+// 哪儿都没有档位（库里没写、目标也没报）：不公布 effort 键。
+//
+// 以前这里是「只剩 off」，那是在替模型宣称「有个能关的旋钮」——而 `off` 译成
+// OpenAI 方言是 `reasoning_effort:"none"`，不是每个上游都认（muse-ember 直接
+// 400）。客户端从公布的列表里只能挑到 off，我们却送不出去，等于把客户端引到
+// 一个必败的值上。三处来源都没说话时就如实说「没说过」，客户端按上游默认走。
 const noTiersAnywhere = publishOne({ reasoning: true, effortOptions: null }, true, []);
 check(
-  "开着推理、哪儿都没有档位：只剩 off",
-  JSON.stringify(noTiersAnywhere.effort_options) === '["off"]',
+  "开着推理、哪儿都没有档位：不公布 effort 键",
+  noTiersAnywhere.effort_options === undefined,
   JSON.stringify(noTiersAnywhere.effort_options),
+);
+
+// 库里的空列表与 NULL 同义（契约：空 = 继承目标支持的档位）—— 不能把 `[]`
+// 读成「明确没有档位」，那会让继承被一个空数组吃掉。
+const emptyListInherits = publishOne({ reasoning: true, effortOptions: [] });
+check(
+  "库里是空列表：按继承处理，拿到目标那几档",
+  JSON.stringify(emptyListInherits.effort_options) === '["off","low","high","max"]',
+  JSON.stringify(emptyListInherits.effort_options),
 );
 
 // 第 4 条：没写 reasoning 不等于关，也不是「不发」，off 不重复。
