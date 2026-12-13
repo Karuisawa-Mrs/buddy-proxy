@@ -16,6 +16,7 @@ extend:
       - test/router/**
       - lib/route/**
       - lib/router/**
+      - lib/system/session-id.ts
       - router-proxy.ts
       - tests/**
       - .e2e
