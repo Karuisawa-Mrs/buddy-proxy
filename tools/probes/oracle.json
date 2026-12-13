@@ -28,6 +28,33 @@
       "bodyFile": "oracle/body.json",
       "write": true,
       "notes": "不带这条头（控制组）：应当同样报 MissingSessionID"
+    },
+    {
+      "name": "muse-plain",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "oracle/body-muse-plain.json",
+      "write": true,
+      "notes": "对照组：muse-ember-1.1-free，正文里没有任何推理字段"
+    },
+    {
+      "name": "muse-thinking",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "oracle/body-muse-thinking.json",
+      "write": true,
+      "notes": "单变量：只加 thinking:{type:enabled}，复现那句 cannot be represented by openai-responses 就说明这个字段是触发点"
+    },
+    {
+      "name": "muse-reasoning",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "oracle/body-muse-reasoning.json",
+      "write": true,
+      "notes": "单变量：只加 reasoning_effort:high，用来判断能不能只保留这一种写法、不发票 thinking"
     }
   ]
 }

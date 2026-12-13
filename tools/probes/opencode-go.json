@@ -11,6 +11,33 @@
       "bodyFile": "oracle/body.json",
       "write": true,
       "notes": "直连 opencode zen：与 oracle 转发同一份正文与同一个会话头，用来分开「转发器丢头」与「上游自己的门槛」"
+    },
+    {
+      "name": "thinking-plain",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "opencode-go/body-plain.json",
+      "write": true,
+      "notes": "对照组：muse-ember-1.1-free，正文里没有任何推理字段"
+    },
+    {
+      "name": "thinking-field",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "opencode-go/body-thinking.json",
+      "write": true,
+      "notes": "单变量：只加 thinking:{type:enabled}，复现不了就说明这一跳能吃这个字段"
+    },
+    {
+      "name": "reasoning-effort",
+      "method": "POST",
+      "path": "/chat/completions",
+      "headerFile": "oracle/session.json",
+      "bodyFile": "opencode-go/body-reasoning.json",
+      "write": true,
+      "notes": "单变量：只加 reasoning_effort:high，看 reject 的是 thinking 这个名字还是整个推理档位"
     }
   ]
 }
