@@ -41,6 +41,9 @@ const shapes: [string, string, string][] = [
   ["x-session-id", "xs-003", "header:x-session-id"],
   ["x-session-affinity", "aff-004", "header:x-session-affinity"],
   ["x-client-request-id", "req-005", "header:x-client-request-id"],
+  ["x-opencode-session-id", "ses_abc123", "header:x-opencode-session-id"],
+  ["x-opencode-session", "ses_oc_plain", "header:x-opencode-session"],
+  ["x-pi-session-id", "ses_pi_child", "header:x-pi-session-id"],
 ];
 for (const [name, value, source] of shapes) {
   const got = extract({ [name]: value });
@@ -55,6 +58,24 @@ for (const [name, value, source] of shapes) {
     "x-claude-code-session-id": "cc-highest",
   });
   check("多条并存时按优先级命中第一个", got?.source === "header:x-claude-code-session-id", JSON.stringify(got));
+}
+
+{
+  // pi 子代理：x-session-affinity 被改写成父会话 id，子会话 id 必须先从
+  // x-pi-session-id 取，否则子代理的会话被记成父会话。
+  const got = extract({ "x-session-affinity": "ses_parent", "x-pi-session-id": "ses_child" });
+  check("pi 子会话优先于 x-session-affinity（父）", got?.source === "header:x-pi-session-id" && got.id === "ses_child", JSON.stringify(got));
+}
+{
+  // 链的顺序：x-pi-session-id 排在 x-session-affinity 之前（理由同上），三条
+  // opencode / pi 的拼法都在内置表里。
+  const at = (name: string) => SESSION_HEADERS.indexOf(name);
+  check(
+    "内置表里有 opencode 与 pi 的拼法",
+    at("x-opencode-session-id") >= 0 && at("x-opencode-session") >= 0 && at("x-pi-session-id") >= 0,
+    SESSION_HEADERS.join(","),
+  );
+  check("x-pi-session-id 排在 x-session-affinity 之前", at("x-pi-session-id") < at("x-session-affinity"), SESSION_HEADERS.join(","));
 }
 
 /* ------------------------------------------------------------------ *

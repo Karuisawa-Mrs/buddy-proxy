@@ -15,6 +15,7 @@
 // 请求头这个形状归 lib/system/forward-headers.ts —— 转发层（头模板注入）也要用，
 // 放在这里的话那条路径就反过来引 route 了。
 import type { HeaderBag } from "../system/forward-headers.ts";
+import { SESSION_HEADERS } from "../system/session-id.ts";
 
 /** 认出来的 agent。 */
 export interface AgentInfo {
@@ -120,14 +121,14 @@ export interface SessionInfo {
  * 先从 `x-pi-session-id` 取，否则子代理的会话会被记成父会话。
  */
 export function detectSession(headers: HeaderBag): SessionInfo {
-  const sessionId =
-    header(headers, "x-opencode-session-id") ||
-    header(headers, "x-pi-session-id") ||
-    header(headers, "x-session-id") ||
-    header(headers, "x-session-affinity") ||
-    header(headers, "session_id") ||
-    header(headers, "agentfacade_session_id") ||
-    "";
+  // 与 lib/system/session-id.ts 的 SESSION_HEADERS 同源：提取与归因认同一批
+  // 头、按同一个顺序，否则会出现「选路认了这个会话、用量记成另一个」。
+  let sessionId = "";
+  for (const name of SESSION_HEADERS) {
+    sessionId = header(headers, name);
+    if (sessionId) break;
+  }
+  sessionId = sessionId || "";
   const parentSessionId =
     header(headers, "x-parent-session-id") ||
     header(headers, "x-opencode-parent-session-id") ||

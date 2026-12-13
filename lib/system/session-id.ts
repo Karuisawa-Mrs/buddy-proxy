@@ -28,12 +28,29 @@ export interface SessionKey {
   source: string;
 }
 
-/** The built-in headers, most specific first; the gateway's own prefix header is last, a fallback only. */
+/**
+ * The built-in headers, most specific first; the gateway's own prefix header is
+ * last, a fallback only. This is the one list: usage attribution
+ * (lib/route/agent.ts) and the balance route read the same order, so a request
+ * cannot be attributed to one session and routed as another.
+ */
 export const SESSION_HEADERS: readonly string[] = [
   "x-claude-code-session-id",
+  // opencode: its own session header, and the bare spelling the upstream
+  // itself demands (header templates render {session-id} into it).
+  "x-opencode-session-id",
+  "x-opencode-session",
+  // pi: the extension's own namespace. It must stay before x-session-affinity
+  // — pi-subagents rewrites that header to the PARENT session id so the request
+  // keeps hitting the parent's prompt cache, and a chain that reads affinity
+  // first would file the subagent's session under the parent.
+  "x-pi-session-id",
+  // 客户端命名空间专有的 x-session-id 排在裸通用名（session-id / session_id）
+  // 之前：test/route/agent.ts 钉死了「session_id 不许插队到 x-session-id 前面」，
+  // 而且专有头比裸名更能代表客户端意图。
+  "x-session-id",
   "session-id",
   "session_id",
-  "x-session-id",
   "x-session-affinity",
   "x-client-request-id",
   "agentfacade_session_id",

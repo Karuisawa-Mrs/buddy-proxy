@@ -192,6 +192,13 @@ const oc = lower({
 check("认出会话", detectSession(oc).sessionId === "ses_abc123", detectSession(oc).sessionId);
 check("认出父会话", detectSession(oc).parentSessionId === "ses_parent", detectSession(oc).parentSessionId);
 
+// 两条链收敛后，detectSession 也要认出内置表里的其余拼法（之前它自己写死一份，
+// 只认其中一部分）。
+const ocPlain = lower({ "x-opencode-session": "ses_oc_plain" });
+check("上游强制的 x-opencode-session 也认", detectSession(ocPlain).sessionId === "ses_oc_plain", detectSession(ocPlain).sessionId);
+const cc = lower({ "x-claude-code-session-id": "ses_cc" });
+check("claude code 的拼法也认（与提取链同源）", detectSession(cc).sessionId === "ses_cc", detectSession(cc).sessionId);
+
 console.log("");
 console.log("pi 的子代理（扩展写的头）");
 
