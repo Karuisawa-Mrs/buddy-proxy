@@ -179,7 +179,11 @@ export class ToolCallTracker {
     this.toolArgsCompleted = false;
     // 不再看工具帧的时候，这一帧什么也不参与判定。
     if (this.stopped) return false;
-    return this.dialect === "anthropic" ? this.observeAnthropic(json) : this.observeOpenAI(json);
+    return this.dialect === "anthropic"
+      ? this.observeAnthropic(json)
+      : this.dialect === "responses"
+        ? this.observeResponses(json)
+        : this.observeOpenAI(json);
   }
 
   /** 最近一帧带的是不是工具（开局帧或参数碎片）。 */
@@ -293,6 +297,73 @@ export class ToolCallTracker {
       return true;
     }
     return false;
+  }
+  private observeResponses(json: Json): boolean {
+    const type = jsonAt(json, "type");
+    if (type === "response.output_text.delta") {
+      return isNonEmptyContent(jsonAt(json, "delta"));
+    }
+    if (type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") {
+      return isNonEmptyContent(jsonAt(json, "delta"));
+    }
+    if (type === "response.function_call_arguments.delta") {
+      this.toolFrameSeen = true;
+      const fragment = typeof jsonAt(json, "delta") === "string" ? (jsonAt(json, "delta") as string) : "";
+      const key = this.responsesIndex(json);
+      const { merged } = this.ledger.push(key, fragment);
+      if (isCompleteJsonArgs(merged)) {
+        this.pending.delete(key);
+        this.toolArgsCompleted = true;
+        return true;
+      }
+      this.pending.add(key);
+      return false;
+    }
+    if (type === "response.function_call_arguments.done") {
+      this.toolArgsCompleted = true;
+      this.pending.delete(this.responsesIndex(json));
+      return true;
+    }
+    if (type === "response.output_item.added") {
+      const item = jsonObjectOf(jsonAt(json, "item"));
+      if (!item || item.type !== "function_call") return false;
+      const args = typeof item.arguments === "string" ? item.arguments : "";
+      if (args && isCompleteJsonArgs(args)) {
+        this.toolArgsCompleted = true;
+        return true;
+      }
+      this.toolFrameSeen = true;
+      this.pending.add(this.responsesIndex(json));
+      return false;
+    }
+    if (type === "response.output_item.done") {
+      const item = jsonObjectOf(jsonAt(json, "item"));
+      if (!item || item.type !== "function_call") return false;
+      // 调用结束了：参数就是它能给的那个样子（与 anthropic content_block_stop 同口径）。
+      this.pending.delete(this.responsesIndex(json));
+      return true;
+    }
+    return false;
+  }
+
+  /** responses 事件里工具调用的下标：output_index 优先，没有就用 item_id 的哈希。 */
+  private responsesIndex(json: Json): number {
+    const index = jsonAt(json, "output_index");
+    if (typeof index === "number") return index;
+    const itemId = jsonAt(json, "item_id");
+    if (typeof itemId === "string" && itemId) {
+      let hash = 0;
+      for (let i = 0; i < itemId.length; i++) hash = (hash * 31 + itemId.charCodeAt(i)) | 0;
+      return hash;
+    }
+    const item = jsonObjectOf(jsonAt(json, "item"));
+    const id = item?.id;
+    if (typeof id === "string" && id) {
+      let hash = 0;
+      for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
+      return hash;
+    }
+    return 0;
   }
 
   /** 内容块的下标：没有就是 0。 */
