@@ -116,7 +116,7 @@ export function groupCatalog(
   const models = found?.models ?? [];
   const createdFor = createdMemo();
   const created = createdFor(group);
-  if (dialect === "openai") {
+  if (dialect !== "anthropic") {
     const listing: OpenAICatalogListing = {
       object: "list",
       data: models.map((m) => openAIEntry(m.id, m.displayName, group, created, factsOf(m))),

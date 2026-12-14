@@ -188,7 +188,7 @@ export function publishedModel(id: string): AggregateModel | null {
 function dialectOf(ctx: Koa.Context): CatalogDialect | null {
   const asked = String(ctx.query.dialect ?? "").trim().toLowerCase();
   if (asked) {
-    if (asked === "openai" || asked === "anthropic") return asked;
+    if (asked === "openai" || asked === "anthropic" || asked === "responses") return asked;
     return null;
   }
   const headers = ctx.headers ?? {};
@@ -212,9 +212,9 @@ export function serveModels(ctx: Koa.Context): void {
     ctx.body = {
       error: {
         type: "invalid_request_error",
-        message: `unknown dialect "${asked}"; /v1/models speaks openai and anthropic`,
+        message: `unknown dialect "${asked}"; /v1/models speaks openai, anthropic and responses`,
       },
-      hint: "用 ?dialect=openai 或 ?dialect=anthropic 指定形状；不带参数时看请求头。",
+      hint: "用 ?dialect=openai 或 ?dialect=anthropic 或 ?dialect=responses 指定形状；不带参数时看请求头。",
     };
     return;
   }
@@ -241,5 +241,5 @@ export function serveModels(ctx: Koa.Context): void {
     };
     return;
   }
-  ctx.body = dialect === "openai" ? aggregateOpenAICatalog(entries) : aggregateAnthropicCatalog(entries);
+  ctx.body = dialect === "anthropic" ? aggregateAnthropicCatalog(entries) : aggregateOpenAICatalog(entries);
 }

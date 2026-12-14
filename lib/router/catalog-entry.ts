@@ -13,7 +13,7 @@ import type { CatalogModel } from "../catalog/catalog-models.ts";
 import { openPlatformOf } from "../platform/open-platforms.ts";
 
 /** The two shapes the model list is served in. */
-export type CatalogDialect = "openai" | "anthropic";
+export type CatalogDialect = "openai" | "anthropic" | "responses";
 
 /** What we know about one model, in the fields the shapes carry. */
 export interface ModelFacts {

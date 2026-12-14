@@ -133,7 +133,7 @@ router.get("/health", async (ctx) => {
   }
   ctx.body = {
     status: "ok",
-    dialects: ["anthropic", "openai"],
+    dialects: ["anthropic", "openai", "responses"],
     // 平台与开关：客户端脚本与面板用得上的是「这个平台现在服务不服务」。
     // state 是为什么：没账号、账号都关着、没凭据、额度用尽、冷却 —— 运维要
     // 看得见是哪一件。
@@ -217,6 +217,10 @@ for (const base of ["", "/:platform"]) {
 
   router.post(`${base}/v1/chat/completions`, requireKey, parseBody, async (ctx) => {
     await handle(ctx, "openai", String(ctx.params.platform ?? "") || undefined);
+  });
+
+  router.post(`${base}/v1/responses`, requireKey, parseBody, async (ctx) => {
+    await handle(ctx, "responses", String(ctx.params.platform ?? "") || undefined);
   });
 
   router.get(`${base}/v1/models`, serveModels);

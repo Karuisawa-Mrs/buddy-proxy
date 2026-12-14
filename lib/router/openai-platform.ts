@@ -19,6 +19,8 @@ interface OpenAiPlatform {
   label: string;
   /** 推理端点的地址（`/chat/completions` 接在后面）。 */
   base: string;
+  /** 推理路径。缺省 `/chat/completions`；Responses 平台给 `/responses`。 */
+  path?: string;
   /** 账号上的推理 key。没有就是空的。 */
   key: string;
 }
@@ -53,7 +55,7 @@ export async function openAiPlatformChat(
   headers.set("authorization", `Bearer ${platform.key}`);
   headers.set("accept", body.stream ? "text/event-stream" : "application/json");
   // pi-lens-ignore: ssrf -- the host is the platform's configured base URL (an operator setting, same trust level as the account), so an allowlist here would only restate that config
-  const response = await fetch(`${platform.base}/chat/completions`, {
+  const response = await fetch(`${platform.base}${platform.path ?? "/chat/completions"}`, {
     method: "POST",
     headers,
     body: JSON.stringify(body),

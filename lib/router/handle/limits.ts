@@ -69,6 +69,8 @@ export function effectiveMaxTokens(
     fromBody = body.max_tokens;
   } else if (typeof body.max_completion_tokens === "number") {
     fromBody = body.max_completion_tokens;
+  } else if (typeof body.max_output_tokens === "number") {
+    fromBody = body.max_output_tokens;
   }
   return uctx.upstreamMaxTokens ?? fromBody;
 }

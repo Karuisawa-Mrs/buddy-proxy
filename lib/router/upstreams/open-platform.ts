@@ -26,6 +26,11 @@ import type { CompatiblePlatform } from "../../kinds/compatible-platform.ts";
 import type { PlatformDeliver } from "../../upstream/platform-plugin.ts";
 import { provider as providerRow, type ProviderRow } from "../../platform/providers.ts";
 import { openAiPlatformChat } from "../openai-platform.ts";
+import { convertRequest, convertResponse } from "../../dialect/convert.ts";
+import { responsesStreamToOpenAI } from "../../dialect/responses-stream.ts";
+import { openaiStreamToAnthropic } from "../../dialect/stream.ts";
+import { readSseEvents, sseEvent as sseEventFrame } from "../../core/sse-stream.ts";
+import { takeOver, sseHead, writeFrame } from "../../upstream/forward/context.ts";
 /**
  * 归因头：这条上游请求是哪个账号发出的。
  *
@@ -104,7 +109,7 @@ export async function toOpenAiPlatform(
   // 目录说目标不认的档不发：`none` 不是通用枚举值（实测两个上游一个认一个拒，
   // 见 lib/dialect/request.ts 的 keepSupportedEffort）。目录里没有这个模型就不动。
   const openaiBody = keepSupportedEffort(
-    dialect === "openai" ? { ...body } : anthropicToOpenAI(body),
+    dialect === "responses" ? (convertRequest(body as Json, "responses", "openai") as Record<string, unknown>) : dialect === "openai" ? { ...body } : anthropicToOpenAI(body),
     catalogModelsFromRow({ platform: route.platform }, () => []).find((m) => m.id === upstreamModel(route))
       ?.effortOptions,
   );
@@ -190,7 +195,14 @@ export async function toOpenAiPlatform(
         }
         throw e;
       }
-      deliverJson(out, dialect, "openai", json, route.label ?? model, ctx.onUsage);
+      if (dialect === "responses") {
+        const payload = convertResponse(json, "openai", "responses", route.label ?? model);
+        if (payload && typeof payload === "object") payload.model = route.label ?? model;
+        ctx.onUsage?.(payload?.usage as never);
+        out.body = payload;
+      } else {
+        deliverJson(out, dialect, "openai", json, route.label ?? model, ctx.onUsage);
+      }
       settle.success();
       return;
     }
@@ -199,15 +211,35 @@ export async function toOpenAiPlatform(
     guard.done();
 
     try {
-      await deliverOpenAIStream(
-        out,
-        response.body!,
-        dialect,
-        route.label ?? model,
-        ctx.onFinish,
-        ctx.onUsage,
-        (e) => settle.failure(e),
-      );
+      if (dialect === "responses") {
+        takeOver(out);
+        sseHead(out);
+        const { openAIStreamToResponses } = await import("../../dialect/responses-stream.ts");
+        const chunks = (async function* () {
+          for await (const frame of readSseEvents(response.body!, guard.signal)) {
+            if (!frame.data || frame.data === "[DONE]") continue;
+            try {
+              yield JSON.parse(frame.data) as Json;
+            } catch {
+              continue;
+            }
+          }
+        })();
+        for await (const ev of openAIStreamToResponses(chunks, route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
+          if (!(await writeFrame(out, sseEventFrame(String(ev.type), ev)))) break;
+        }
+        out.res.end();
+      } else {
+        await deliverOpenAIStream(
+          out,
+          response.body!,
+          dialect,
+          route.label ?? model,
+          ctx.onFinish,
+          ctx.onUsage,
+          (e) => settle.failure(e),
+        );
+      }
       settle.success();
     } catch (e) {
       settle.failure(e);
@@ -358,9 +390,11 @@ export async function toAnthropicPlatform(
   },
 ): Promise<void> {
   const anthropicBody: Record<string, unknown> =
-    dialect === "anthropic"
-      ? { ...body }
-      : (openaiToAnthropic(body, ANTHROPIC_PLATFORM_DEFAULT_MAX_TOKENS) as Record<string, unknown>);
+    dialect === "responses"
+      ? (convertRequest(body as Json, "responses", "anthropic", { defaultMaxTokens: ANTHROPIC_PLATFORM_DEFAULT_MAX_TOKENS }) as Record<string, unknown>)
+      : dialect === "anthropic"
+        ? { ...body }
+        : (openaiToAnthropic(body, ANTHROPIC_PLATFORM_DEFAULT_MAX_TOKENS) as Record<string, unknown>);
   const model = upstreamModel(route);
   anthropicBody.model = model;
   anthropicBody.stream = stream;
@@ -422,7 +456,14 @@ export async function toAnthropicPlatform(
         }
         throw e;
       }
-      deliverJson(out, dialect, "anthropic", json, route.label ?? model, ctx.onUsage);
+      if (dialect === "responses") {
+        const payload = convertResponse(json, "anthropic", "responses", route.label ?? model);
+        if (payload && typeof payload === "object") payload.model = route.label ?? model;
+        ctx.onUsage?.(payload?.usage as never);
+        out.body = payload;
+      } else {
+        deliverJson(out, dialect, "anthropic", json, route.label ?? model, ctx.onUsage);
+      }
       settle.success();
       return;
     }
@@ -431,22 +472,190 @@ export async function toAnthropicPlatform(
     guard.done();
 
     try {
-      await deliverAnthropicStream(
-        out,
-        response.body!,
-        dialect,
-        route.label ?? model,
-        PING_MS,
-        ctx.onUsage,
-        (e) => settle.failure(e),
-        ctx.onFinish,
-      );
+      if (dialect === "responses") {
+        takeOver(out);
+        sseHead(out);
+        const { anthropicStreamToOpenAI } = await import("../../dialect/stream.ts");
+        const { openAIStreamToResponses } = await import("../../dialect/responses-stream.ts");
+        const chatChunks = (async function* () {
+          for await (const frame of anthropicStreamToOpenAI(response.body!, route.label ?? model)) {
+            const line = frame.startsWith("data: ") ? frame.slice(6) : frame;
+            const trimmed = line.trim();
+            if (!trimmed || trimmed === "[DONE]") continue;
+            try {
+              yield JSON.parse(trimmed) as Json;
+            } catch {
+              continue;
+            }
+          }
+        })();
+        for await (const ev of openAIStreamToResponses(chatChunks, route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
+          if (!(await writeFrame(out, sseEventFrame(String(ev.type), ev)))) break;
+        }
+        out.res.end();
+      } else {
+        await deliverAnthropicStream(
+          out,
+          response.body!,
+          dialect,
+          route.label ?? model,
+          PING_MS,
+          ctx.onUsage,
+          (e) => settle.failure(e),
+          ctx.onFinish,
+        );
+      }
       settle.success();
     } catch (e) {
       // 中途断的流：那个账号要记冷却，而且原来那行冷却不能被清掉。
       settle.failure(e);
       throw e;
     }
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * 上游讲 Responses 的开放平台（wire: "responses"）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 开放平台的推理（Responses 方言）。
+ *
+ * 与 toOpenAiPlatform 是一对：那边上游讲 chat，这边上游讲 Responses。
+ * 请求经 convertRequest 转成 Responses 形状，回答经 convertResponse /
+ * convertStream 转回客户端方言。冷却、降级、限流等待、结算走同一套。
+ */
+export async function toResponsesPlatform(
+  ctx: UpstreamContext,
+  body: Record<string, unknown>,
+  route: Route,
+  dialect: Dialect,
+  stream: boolean,
+  out: Koa.Context,
+  opts: {
+    log: string;
+    what: string;
+    chat: (
+      responsesBody: Record<string, unknown>,
+      headers: Record<string, string>,
+      accountId: string,
+      signal?: AbortSignal,
+    ) => Promise<Response>;
+  },
+): Promise<void> {
+  const responsesBody = convertRequest(body as Json, dialect, "responses") as Record<string, unknown>;
+  const model = upstreamModel(route);
+  responsesBody.model = model;
+  responsesBody.stream = stream;
+  if (ctx.logRoute) {
+    log.info(`[ROUTE] ${opts.log} model=${route.model} stream=${stream}`);
+  }
+  const settle = settlement();
+  await runUnderClientGone(out, async (guard) => {
+    const response = await underPolicy(
+      route.platform,
+      opts.log,
+      async (account) => {
+        const requestId = randomUUID();
+        if (ctx.logRoute) logAttempt(opts.log, account.id, requestId, route.model);
+        let res: Response;
+        try {
+          res = await opts.chat(
+            responsesBody,
+            attributionHeaders(ctx.forwardedHeaders, requestId, account.id),
+            account.id,
+            guard.signal,
+          );
+        } catch (e) {
+          throw guard.fail(e) ?? e;
+        }
+        if (res.ok) return res;
+        const text = await res.text().catch(() => "");
+        if (guard.gone()) throw new ClientGoneError();
+        throw upstreamStatusError(res.status, text, opts.what, retryAfterMs(res, text) ?? undefined);
+      },
+      settle,
+      ctx.availability,
+    );
+    if (!stream) {
+      let json: Json;
+      try {
+        json = (await response.json()) as Json;
+      } catch (e) {
+        const gone = guard.fail(e);
+        if (gone) {
+          settle.failure(gone);
+          throw gone;
+        }
+        throw e;
+      }
+      if (json?.error) {
+        const detail = json.error as Json;
+        settle.failure(new Error(String(detail.message ?? "upstream error")));
+        throw new AuthError(
+          `upstream error (${String(detail.code ?? detail.type ?? "unknown")})`,
+          String(detail.message ?? "upstream error"),
+          502,
+        );
+      }
+      const payload = convertResponse(json, "responses", dialect, route.label ?? model);
+      if (payload && typeof payload === "object") payload.model = route.label ?? model;
+      ctx.onUsage?.(payload?.usage as never);
+      out.body = payload;
+      settle.success();
+      return;
+    }
+    guard.done();
+    try {
+      takeOver(out);
+      sseHead(out);
+      const events = (async function* () {
+        for await (const ev of readSseEvents(response.body!, guard.signal)) {
+          if (!ev.data || ev.data === "[DONE]") continue;
+          try {
+            yield JSON.parse(ev.data) as Json;
+          } catch {
+            continue;
+          }
+        }
+      })();
+      if (dialect === "responses") {
+        for await (const ev of events) {
+          if (ev.type === "response.completed" || ev.type === "response.incomplete") {
+            const usage = (ev.response as Json | undefined)?.usage as Json | undefined;
+            if (usage) {
+              ctx.onUsage?.({
+                prompt_tokens: usage.input_tokens,
+                completion_tokens: usage.output_tokens,
+                total_tokens: usage.total_tokens,
+                ...(usage.input_tokens_details?.cached_tokens ? { prompt_tokens_details: { cached_tokens: usage.input_tokens_details.cached_tokens } } : {}),
+                ...(usage.output_tokens_details?.reasoning_tokens ? { completion_tokens_details: { reasoning_tokens: usage.output_tokens_details.reasoning_tokens } } : {}),
+              } as never);
+            }
+          }
+          if (ev.type === "response.failed") {
+            const detail = (ev.response as Json | undefined)?.error ?? {};
+            throw new Error(`upstream stream error: ${String((detail as Json).message ?? "upstream failed")}`);
+          }
+          if (!(await writeFrame(out, sseEventFrame(String(ev.type ?? "message"), ev)))) break;
+        }
+      } else if (dialect === "openai") {
+        for await (const chunk of responsesStreamToOpenAI(events, route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
+          if (!(await writeFrame(out, `data: ${JSON.stringify(chunk)}\n\n`))) break;
+        }
+        await writeFrame(out, "data: [DONE]\n\n");
+      } else {
+        // anthropic 客户端：responses 事件 → chat chunk → anthropic 事件，经 openai 枢轴。
+        for await (const chunk of openaiStreamToAnthropic(responsesStreamToOpenAI(events, route.label ?? model), route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
+          if (!(await writeFrame(out, chunk))) break;
+        }
+      }
+      settle.success();
+    } catch (e) {
+      settle.failure(e);
+      throw e;
+    }
+    out.res.end();
   });
 }
 
@@ -464,9 +673,31 @@ export async function toAnthropicPlatform(
 // 的 deliver 上 —— 与四家模拟客户端同一个写法。
 
 /** 开放平台（OpenAI 方言）的转发：请求原样过去，答案原样回来。 */
+/** 开放平台（OpenAI 方言）的转发：请求原样过去，答案原样回来。wire 为 responses 时走 Responses 那条。 */
 export function openAiPlatformDeliver(platform: CompatiblePlatform): PlatformDeliver {
-  return ({ uctx: ctx, body, route, dialect, stream, ctx: out }) =>
-    toOpenAiPlatform(ctx, body, route, dialect, stream, out, {
+  return ({ uctx: ctx, body, route, dialect, stream, ctx: out }) => {
+    if (platform.wire === "responses") {
+      return toResponsesPlatform(ctx, body, route, dialect, stream, out, {
+        log: platform.kind,
+        what: platform.what ?? platform.label,
+        chat: (responsesBody, headers, accountId, signal) => {
+          const row = rowOf(accountId, platform.kind, route.platform);
+          return openAiPlatformChat(
+            {
+              id: platform.kind,
+              label: platform.what ?? platform.label,
+              base: platform.baseUrl(row),
+              path: "/responses",
+              key: platform.keyOf(row, accountId),
+            },
+            responsesBody,
+            headers,
+            signal,
+          );
+        },
+      });
+    }
+    return toOpenAiPlatform(ctx, body, route, dialect, stream, out, {
       log: platform.kind,
       what: platform.what ?? platform.label,
       chat: (openaiBody, headers, accountId, signal) => {
@@ -484,6 +715,7 @@ export function openAiPlatformDeliver(platform: CompatiblePlatform): PlatformDel
         );
       },
     });
+  };
 }
 
 /** 开放平台（Anthropic 方言）的转发：报文在这里转，冷却与降级走同一套策略。 */
