@@ -527,6 +527,10 @@ run = "node --experimental-strip-types test/dialect/responses-stream.ts"
 [tasks."test:dialect:convert-unknown"]
 description = "Check the dialect pivot throws on an unknown dialect instead of silently treating it as Responses"
 run = "node --experimental-strip-types test/dialect/convert-unknown.ts"
+
+[tasks."test:dialect:convert-stream"]
+description = "Check convertStream combos: byte-stream in, SSE frames out, usage reported once at the end of the whole conversion"
+run = "node --experimental-strip-types test/dialect/convert-stream.ts"
 [tasks."test:router:responses-dialect"]
 description = "Check all six client-dialect x target-format combinations through a real gateway (a fake upstream)"
 run = "node --experimental-strip-types test/router/responses-dialect.ts"

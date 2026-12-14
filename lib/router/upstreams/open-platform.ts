@@ -26,9 +26,7 @@ import type { CompatiblePlatform } from "../../kinds/compatible-platform.ts";
 import type { PlatformDeliver } from "../../upstream/platform-plugin.ts";
 import { provider as providerRow, type ProviderRow } from "../../platform/providers.ts";
 import { openAiPlatformChat } from "../openai-platform.ts";
-import { convertRequest, convertResponse } from "../../dialect/convert.ts";
-import { responsesStreamToOpenAI } from "../../dialect/responses-stream.ts";
-import { openaiStreamToAnthropic } from "../../dialect/stream.ts";
+import { convertRequest, convertResponse, convertStream } from "../../dialect/convert.ts";
 import { readSseEvents, sseEvent as sseEventFrame } from "../../core/sse-stream.ts";
 import { takeOver, sseHead, writeFrame } from "../../upstream/forward/context.ts";
 /**
@@ -214,19 +212,11 @@ export async function toOpenAiPlatform(
       if (dialect === "responses") {
         takeOver(out);
         sseHead(out);
-        const { openAIStreamToResponses } = await import("../../dialect/responses-stream.ts");
-        const chunks = (async function* () {
-          for await (const frame of readSseEvents(response.body!, guard.signal)) {
-            if (!frame.data || frame.data === "[DONE]") continue;
-            try {
-              yield JSON.parse(frame.data) as Json;
-            } catch {
-              continue;
-            }
-          }
-        })();
-        for await (const ev of openAIStreamToResponses(chunks, route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
-          if (!(await writeFrame(out, sseEventFrame(String(ev.type), ev)))) break;
+        for await (const frame of convertStream(response.body!, "openai", "responses", route.label ?? model, {
+          onUsage: (u) => ctx.onUsage?.(u as never),
+          signal: guard.signal,
+        })) {
+          if (!(await writeFrame(out, frame))) break;
         }
         out.res.end();
       } else {
@@ -475,22 +465,11 @@ export async function toAnthropicPlatform(
       if (dialect === "responses") {
         takeOver(out);
         sseHead(out);
-        const { anthropicStreamToOpenAI } = await import("../../dialect/stream.ts");
-        const { openAIStreamToResponses } = await import("../../dialect/responses-stream.ts");
-        const chatChunks = (async function* () {
-          for await (const frame of anthropicStreamToOpenAI(response.body!, route.label ?? model)) {
-            const line = frame.startsWith("data: ") ? frame.slice(6) : frame;
-            const trimmed = line.trim();
-            if (!trimmed || trimmed === "[DONE]") continue;
-            try {
-              yield JSON.parse(trimmed) as Json;
-            } catch {
-              continue;
-            }
-          }
-        })();
-        for await (const ev of openAIStreamToResponses(chatChunks, route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
-          if (!(await writeFrame(out, sseEventFrame(String(ev.type), ev)))) break;
+        for await (const frame of convertStream(response.body!, "anthropic", "responses", route.label ?? model, {
+          onUsage: (u) => ctx.onUsage?.(u as never),
+          signal: guard.signal,
+        })) {
+          if (!(await writeFrame(out, frame))) break;
         }
         out.res.end();
       } else {
@@ -639,15 +618,11 @@ export async function toResponsesPlatform(
           }
           if (!(await writeFrame(out, sseEventFrame(String(ev.type ?? "message"), ev)))) break;
         }
-      } else if (dialect === "openai") {
-        for await (const chunk of responsesStreamToOpenAI(events, route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
-          if (!(await writeFrame(out, `data: ${JSON.stringify(chunk)}\n\n`))) break;
-        }
-        await writeFrame(out, "data: [DONE]\n\n");
       } else {
-        // anthropic 客户端：responses 事件 → chat chunk → anthropic 事件，经 openai 枢轴。
-        for await (const chunk of openaiStreamToAnthropic(responsesStreamToOpenAI(events, route.label ?? model), route.label ?? model, (u) => ctx.onUsage?.(u as never))) {
-          if (!(await writeFrame(out, chunk))) break;
+        for await (const frame of convertStream(events, "responses", dialect, route.label ?? model, {
+          onUsage: (u) => ctx.onUsage?.(u as never),
+        })) {
+          if (!(await writeFrame(out, frame))) break;
         }
       }
       settle.success();
