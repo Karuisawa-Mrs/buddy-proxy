@@ -48,7 +48,7 @@ section("种类：六个，顺序与今天一致");
 equal(
   "allKinds() 逐项相同",
   allKinds().map((kind) => kind.kind),
-  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"],
+  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic", "responses"],
 );
 
 section("登录链：恰好七条");
@@ -66,7 +66,7 @@ equal(
 // 启动校验读的就是这一条：种类都在，登录链也在，没有哪个平台只会回「没有这个方法」。
 check(
   "每个种类都有登录链（或显式声明没有）",
-  allKinds().every((kind) => loginFlowOf(kind.kind) !== null || kind.kind === "openai" || kind.kind === "anthropic"),
+  allKinds().every((kind) => loginFlowOf(kind.kind) !== null || kind.kind === "openai" || kind.kind === "anthropic" || kind.kind === "responses"),
 );
 
 section("额度插件：恰好四个");
@@ -97,6 +97,7 @@ equal(
     "zcode",
     "openai",
     "anthropic",
+    "responses",
     "qiniu",
     "xinghuo",
     "sensenova",
@@ -312,8 +313,8 @@ section("能力位：从登记表里读，不另起清单");
 
 equal(
   "会转发的是六家：四家模拟客户端 + 两家开放平台",
-  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"].filter((kind) => forwardOf(kind) !== undefined),
-  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"],
+  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic", "responses"].filter((kind) => forwardOf(kind) !== undefined),
+  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic", "responses"],
 );
 equal(
   "会写健康快照的也是这四家",
@@ -495,7 +496,7 @@ for (const target of DECLARING_FIRST) {
     parsed = {};
   }
   check(`${target} 先求值，登记照样齐全`, parsed.ok === true, line ?? out.trim().slice(0, 300));
-  equal(`${target} 先求值，种类顺序不变`, parsed.kinds ?? [], ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"]);
+  equal(`${target} 先求值，种类顺序不变`, parsed.kinds ?? [], ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic", "responses"]);
   equal(
     `${target} 先求值，登录链不变`,
     parsed.logins ?? [],

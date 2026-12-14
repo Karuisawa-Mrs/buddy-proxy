@@ -2,6 +2,7 @@
 //
 //   node --experimental-strip-types test/dialect/responses-request.ts
 
+import "../shared/data-dir-setup.ts";
 import { responsesToOpenAI, openAIToResponses } from "../../lib/dialect/responses-request.ts";
 import { check, finish, section } from "../shared/harness.ts";
 import type { Json } from "../../lib/core/json.ts";

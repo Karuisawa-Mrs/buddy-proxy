@@ -1859,10 +1859,10 @@ check(
 );
 
 // 方言那两条：与原来一样（id 由用户填，所以要占位地址，且能自己拉目录）。
-const pureDialects = dialectKinds.filter((k) => k.kind === "openai" || k.kind === "anthropic");
+const pureDialects = dialectKinds.filter((k) => k.kind === "openai" || k.kind === "anthropic" || k.kind === "responses");
 check(
   "方言那两条就是 openai 与 anthropic",
-  pureDialects.map((k) => k.kind).join(",") === "openai,anthropic",
+  pureDialects.map((k) => k.kind).join(",") === "openai,anthropic,responses",
   show(pureDialects.map((k) => k.kind)),
 );
 check(
@@ -2734,7 +2734,7 @@ check(
   kindsListed
     .filter((k) => k.category === "dialect")
     .map((k) => k.kind)
-    .join(",") === "openai,anthropic",
+    .join(",") === "openai,anthropic,responses",
   kindsListed.map((k) => `${k.category}:${k.kind}`).join(","),
 );
 // 并排的一条：接口也不接 —— 「不提供」不是只在界面上藏起来，能建的白名单里

@@ -539,7 +539,7 @@ check(
 // 那张表本身：两种方言（向上游讲 OpenAI 格式，还是讲 Anthropic Messages）加
 // 厂商五家 —— 模板表没了，厂商那几行也由用户在面板上自己建。
 const VENDOR_KINDS = ["qiniu", "xinghuo", "sensenova", "intern-ai", "tokenrhythm"];
-check("能建的只剩两种方言", PLATFORM_KIND_OPTIONS.length === 2, String(PLATFORM_KIND_OPTIONS.length));
+check("能建的只剩两种方言", PLATFORM_KIND_OPTIONS.length === 3, String(PLATFORM_KIND_OPTIONS.length));
 check(
   "两种方言在前，openai 在最前",
   PLATFORM_KIND_OPTIONS.slice(0, 2).map((o) => o.kind).join(",") === "openai,anthropic",

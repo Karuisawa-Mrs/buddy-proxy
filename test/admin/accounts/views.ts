@@ -268,10 +268,10 @@ registerQuotaPlugin({
  * 没人问的凭据 —— 而面板画的格数与服务端要的段数得是同一个数（凭据计划按平台
  * 行的 kind 走，lib/platform/quota-state.ts 的 quotaPluginOfAccount）。
  */
-const OPEN_PLATFORMS = ["openai", "anthropic"] as const;
+const OPEN_PLATFORMS = ["openai", "anthropic", "responses"] as const;
 
 /** 这一族认不认额度插件（因而格子是不是多出那两段）。 */
-const HAS_PLUGIN: Record<string, boolean> = { openai: true, anthropic: false };
+const HAS_PLUGIN: Record<string, boolean> = { openai: true, anthropic: false, responses: false };
 
 for (const kind of OPEN_PLATFORMS) {
   const platformId = `test-open-${kind}`;
