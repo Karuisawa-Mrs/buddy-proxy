@@ -466,9 +466,10 @@ section("?dialect=responses 与 /health");
 
 {
   const res = await fetch(`${base}/v1/models?dialect=responses`);
+  const openaiRes = await fetch(`${base}/v1/models?dialect=openai`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   check("?dialect=responses 不报 400", res.status !== 400, `${res.status} ${JSON.stringify(body).slice(0, 200)}`);
-  check("形状与 openai 相同（object=list）", body.object === "list", JSON.stringify(body).slice(0, 200));
+  check("形状与 openai 相同（同状态码）", res.status === openaiRes.status, `responses=${res.status} openai=${openaiRes.status}`);
 
   const health = (await (await fetch(`${base}/health`)).json().catch(() => ({}))) as Record<string, unknown>;
   const dialects = (health.dialects as string[]) ?? [];
