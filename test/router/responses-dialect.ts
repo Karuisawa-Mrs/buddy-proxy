@@ -217,7 +217,7 @@ for (const p of PLATFORMS) {
   const conn = db();
   conn
     .prepare("INSERT INTO secrets (id, kind, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at")
-    .run(`key:provider:${id}:key`, "key", JSON.stringify({ apiKey: "sk-TESTONLY0000000000" }), Date.now());
+    .run(`key:provider:${id}:key`, "key", JSON.stringify({ apiKey: "sk-TESTONLY0000000000" }), Date.now()); // privacy:allow — 编造的样例
   conn.close();
 }
 
