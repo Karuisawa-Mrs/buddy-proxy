@@ -4,7 +4,7 @@ import { log } from "../core/log.ts";
 import type { Json } from "../core/json.ts";
 import type { ForwardRequest } from "../upstream/platform-plugin.ts";
 import { AuthError } from "../core/auth-error.ts";
-import { anthropicToOpenAI } from "../dialect/request.ts";
+import { convertRequest } from "../dialect/convert.ts";
 import { workbuddyChat, aggregateStream, conversationIdFor } from "./transport.ts";
 import type { WorkBuddyModel } from "./models.ts";
 import { deliverJson, deliverOpenAIStream } from "../upstream/forward/index.ts";
@@ -24,7 +24,7 @@ import { settlement, underPolicy } from "../upstream/forward/policy.ts";
  */
 export async function toWorkBuddy(req: ForwardRequest): Promise<void> {
   const { uctx: ctx, body, route, dialect, stream, ctx: out } = req;
-  const openaiBody = dialect === "openai" ? { ...body } : anthropicToOpenAI(body);
+  const openaiBody = { ...convertRequest(body, dialect, "openai") } as Record<string, unknown>;
   const model = upstreamModel(route);
   openaiBody.model = model;
   // The desktop client sends the limit its session asks for, and that is the

@@ -26,7 +26,8 @@ export function convertRequest(body: Json, from: Dialect, to: Dialect, ctx?: Con
   let pivot: Json;
   if (from === "openai") pivot = body;
   else if (from === "anthropic") pivot = anthropicToOpenAI(body);
-  else pivot = responsesToOpenAI(body);
+  else if (from === "responses") pivot = responsesToOpenAI(body);
+  else throw new Error(`convertRequest: unknown dialect ${String(from)}`);
 
   if (to === "openai") return pivot;
   if (to === "anthropic") {
@@ -35,7 +36,8 @@ export function convertRequest(body: Json, from: Dialect, to: Dialect, ctx?: Con
     }
     return openaiToAnthropic(pivot, ctx.defaultMaxTokens);
   }
-  return openAIToResponses(pivot);
+  if (to === "responses") return openAIToResponses(pivot);
+  throw new Error(`convertRequest: unknown target dialect ${String(to)}`);
 }
 
 /** 非流响应：from（上游）→ to（客户端）。 */
@@ -44,11 +46,13 @@ export function convertResponse(json: Json, from: Dialect, to: Dialect, model: s
   let pivot: Json;
   if (from === "openai") pivot = json;
   else if (from === "anthropic") pivot = anthropicToOpenAIResponse(json, model);
-  else pivot = responsesToOpenAIResponse(json, model);
+  else if (from === "responses") pivot = responsesToOpenAIResponse(json, model);
+  else throw new Error(`convertResponse: unknown dialect ${String(from)}`);
 
   if (to === "openai") return pivot;
   if (to === "anthropic") return openaiToAnthropicResponse(pivot, model);
-  return openAIToResponsesResponse(pivot, model);
+  if (to === "responses") return openAIToResponsesResponse(pivot, model);
+  throw new Error(`convertResponse: unknown target dialect ${String(to)}`);
 }
 
 /**
@@ -140,8 +144,12 @@ export async function* convertStream(
         }
       }
     })();
-  } else {
+  } else if (from === "openai") {
     pivot = items;
+  } else if (from === "responses") {
+    pivot = responsesStreamToOpenAI(items, model);
+  } else {
+    throw new Error(`convertStream: unknown dialect ${String(from)}`);
   }
 
   if (to === "responses") {
@@ -154,7 +162,11 @@ export async function* convertStream(
     yield* openaiStreamToAnthropic(pivot, model);
     return;
   }
-  for await (const chunk of pivot) {
-    yield `data: ${JSON.stringify(chunk)}\n\n`;
+  if (to === "openai") {
+    for await (const chunk of pivot) {
+      yield `data: ${JSON.stringify(chunk)}\n\n`;
+    }
+    return;
   }
+  throw new Error(`convertStream: unknown target dialect ${String(to)}`);
 }

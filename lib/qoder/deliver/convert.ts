@@ -11,7 +11,8 @@ import type { ForwardRequest } from "../../upstream/platform-plugin.ts";
 import { AuthError } from "../../core/auth-error.ts";
 import { businessCodeOfPayload, isBusinessErrorEnvelope, withBusinessCode } from "../../upstream/status.ts";
 import { scrubForClient } from "../../core/log-scrub.ts";
-import { anthropicToOpenAI, effortOf } from "../../dialect/request.ts";
+import { effortOf } from "../../dialect/request.ts";
+import { convertRequest } from "../../dialect/convert.ts";
 import {
   resolveModelRoute,
   QODER_CLIENT_MAX_TOKENS,
@@ -47,7 +48,7 @@ export async function toQoder(req: ForwardRequest): Promise<void> {
   const { uctx: ctx, body, route, dialect, stream, ctx: out } = req;
   // Qoder speaks OpenAI natively, so the request is either already OpenAI or is
   // converted once.
-  const openaiBody = dialect === "openai" ? { ...body } : anthropicToOpenAI(body);
+  const openaiBody = { ...convertRequest(body, dialect, "openai") } as Record<string, unknown>;
   openaiBody.stream = stream;
 
   // Read the effort from the original request: the dialect conversion drops the

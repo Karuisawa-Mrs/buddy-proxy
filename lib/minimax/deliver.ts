@@ -5,7 +5,7 @@
 import type { Json } from "../core/json.ts";
 import type { ForwardRequest } from "../upstream/platform-plugin.ts";
 import { AuthError } from "../core/auth-error.ts";
-import { openaiToAnthropic } from "../dialect/request.ts";
+import { convertRequest } from "../dialect/convert.ts";
 import { MINIMAX_MODELS } from "./models.ts";
 import { jsonAt, jsonObjectOf, type JsonObject } from "../dialect/json-value.ts";
 import { gatewayErrorMessage, minimaxChat, PING_MS } from "./transport.ts";
@@ -29,8 +29,16 @@ export async function toMinimax(req: ForwardRequest): Promise<void> {
   const { uctx: ctx, body, route, dialect, stream, ctx: out } = req;
   // MiniMax speaks Anthropic natively. The Anthropic dialect insists on a
   // limit, so when the client did not name one the model's own is used.
-  const anthropicBody =
-    dialect === "anthropic" ? { ...body } : openaiToAnthropic(body, minimaxMaxOutput(upstreamModel(route)));
+  // anthropic 客户端直通时枢轴不看 defaultMaxTokens（from===to 直接返回），
+  // 那时也不能为了一个用不上的默认值去查目录、把未知模型提前拒掉。
+  const anthropicBody = {
+    ...convertRequest(
+      body,
+      dialect,
+      "anthropic",
+      dialect === "anthropic" ? {} : { defaultMaxTokens: minimaxMaxOutput(upstreamModel(route)) },
+    ),
+  } as Record<string, unknown>;
   anthropicBody.model = upstreamModel(route);
   anthropicBody.stream = stream;
 

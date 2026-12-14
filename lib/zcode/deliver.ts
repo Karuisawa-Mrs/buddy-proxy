@@ -1,7 +1,8 @@
 // lib/zcode/deliver.ts — ZCode.
 
 import type { ForwardRequest } from "../upstream/platform-plugin.ts";
-import { effortOf, openaiToAnthropic } from "../dialect/request.ts";
+import { effortOf } from "../dialect/request.ts";
+import { convertRequest } from "../dialect/convert.ts";
 import { upstreamSessionId } from "../upstream/upstream-session.ts";
 import { zcodeChat } from "./transport.ts";
 import { zcodeMaxOutput } from "./models.ts";
@@ -20,8 +21,11 @@ import { settlement, upstreamStatusError, underPolicy } from "../upstream/forwar
 export async function toZcode(req: ForwardRequest): Promise<void> {
   const { uctx: ctx, body, route, dialect, stream, ctx: out } = req;
   const model = upstreamModel(route);
-  const anthropicBody =
-    dialect === "anthropic" ? { ...body } : openaiToAnthropic(body, zcodeMaxOutput(model));
+  // anthropic 客户端直通时枢轴不看 defaultMaxTokens（from===to 直接返回），
+  // 那时也不能为了一个用不上的默认值去查目录。
+  const anthropicBody = {
+    ...convertRequest(body, dialect, "anthropic", dialect === "anthropic" ? {} : { defaultMaxTokens: zcodeMaxOutput(model) }),
+  } as Record<string, unknown>;
   // 上游只认小写的模型名：发 `GLM-5.3` 会被当成「不认识的请求」落到风控账上，
   // 回的是 405 + code 3012（`glm-5.3` 才是正常的 3009 并发限流那类回答）。
   // 对外公布的 id 不变，只在发上游时转小写。
