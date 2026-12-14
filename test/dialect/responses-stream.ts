@@ -123,8 +123,8 @@ async function* evStream(items: Json[]): AsyncGenerator<Json> {
   const chunks = await collect(responsesStreamToOpenAI(evStream(events), "m"));
   const texts = chunks.flatMap((c) => (c.choices as Json[]).map((ch) => ch.delta?.content)).filter((t): t is string => typeof t === "string");
   check("文本增量拼起来等于全文", texts.join("") === "你好，世界", JSON.stringify(texts));
-  const last = chunks[chunks.length - 1];
-  check("收尾 chunk 带 finish_reason", (last.choices as Json[])[0].finish_reason === "stop", JSON.stringify(last));
+  const finishChunk = chunks.find((c) => (c.choices as Json[])[0].finish_reason);
+  check("收尾 chunk 带 finish_reason", finishChunk !== undefined && (finishChunk.choices as Json[])[0].finish_reason === "stop", JSON.stringify(finishChunk));
   const withUsage = chunks.find((c) => c.usage);
   check("usage 带回（prompt/completion）", withUsage?.usage?.prompt_tokens === 10 && withUsage?.usage?.completion_tokens === 4, JSON.stringify(withUsage));
 

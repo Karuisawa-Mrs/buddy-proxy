@@ -68,7 +68,7 @@ export function within<T>(work: Promise<T>, ms: number, onTimeout: () => Error):
   });
 }
 
-export type Dialect = "anthropic" | "openai";
+export type Dialect = "anthropic" | "openai" | "responses";
 
 /** The dialect an upstream answers in. */
 export type UpstreamDialect = Dialect;

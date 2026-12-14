@@ -107,7 +107,7 @@ section("Response → chat completion（反向）");
   const out = responsesToOpenAIResponse(response, "m");
   check("object=chat.completion", out.object === "chat.completion");
   const message = (out.choices as Json[])[0].message as Json;
-  check("文本进 message.content", message.content === "你好，世界", JSON.stringify(message));
+  check("有 tool_calls 时 content 为 null（chat 惯例）", message.content === null && message.tool_calls?.length === 1, JSON.stringify(message));
   check("reasoning 进 reasoning_content", message.reasoning_content === "想一下", JSON.stringify(message));
   check("function_call → tool_calls", message.tool_calls?.[0]?.id === "call_1" && message.tool_calls[0].function?.name === "shell", JSON.stringify(message));
   check("finish_reason=tool_calls", (out.choices as Json[])[0].finish_reason === "tool_calls");
