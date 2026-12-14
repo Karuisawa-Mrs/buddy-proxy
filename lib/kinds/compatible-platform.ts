@@ -55,9 +55,7 @@ export interface CompatiblePlatform {
   defaultBaseUrl?: string;
   /** 支持的生效策略。默认 ["single", "fallback"]。 */
   policies?: ProviderKind["policies"];
-  /** 推理端点的基础地址（`/chat/completions` 由转发层接上）。 */
-  /** 上游的在线报文格式。默认 "chat"。 */
-  wire?: "chat" | "responses";
+  /** 推理端点的基础地址（路径由转发层接上）。 */
   baseUrl(provider: ProviderRow): string;
   /**
    * 这个账号推理用的 key。空字符串表示没有。

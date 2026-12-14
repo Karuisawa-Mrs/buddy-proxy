@@ -44,7 +44,7 @@ export function openPlatformOfAccount(accountId: string): OpenPlatformRow | null
  * 拖进来，反过来引它就成了环 —— 组合根（lib/runtime/platform-modules.ts）也会在
  * open-platforms 求值中途把本模块拉进依赖图，那时那个常量还没初始化。
  */
-const GENERIC_OPEN_PLATFORM_KINDS: ReadonlySet<string> = new Set(["openai", "anthropic"]);
+const GENERIC_OPEN_PLATFORM_KINDS: ReadonlySet<string> = new Set(["openai", "anthropic", "responses"]);
 
 /**
  * 这个账号（或那个平台）属于哪一类上游。

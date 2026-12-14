@@ -160,6 +160,14 @@ export const PLATFORM_KIND_OPTIONS: readonly PlatformKindOption[] = [
     region: "",
     defaultBaseUrl: "",
   },
+  {
+    kind: "responses",
+    label: "Responses 兼容",
+    category: "dialect",
+    presetId: "",
+    region: "",
+    defaultBaseUrl: "",
+  },
 ];
 
 /** 能建的这一类平台。认不出就是 null（不能建的那种）。 */

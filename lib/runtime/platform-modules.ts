@@ -35,6 +35,7 @@ import { internAiPlugin } from "../intern-ai/index.ts";
 import { tokenRhythmPlugin } from "../tokenrhythm/index.ts";
 import { anthropicPlugin, anthropicPlatformDeclaration } from "../kinds/anthropic.ts";
 import { openAiPlugin, openAiPlatformDeclaration } from "../kinds/openai.ts";
+import { responsesPlugin, responsesPlatformDeclaration } from "../kinds/responses.ts";
 
 // What this file plugs in above a platform: the work that follows a fresh
 // session (it reads the router's catalogue cache), and — for the two open
@@ -44,7 +45,7 @@ import { openAiPlugin, openAiPlatformDeclaration } from "../kinds/openai.ts";
 // 两个开放平台方言的转发住在 router 那一层（lib/router/upstreams/open-platform.ts，
 // 与两个方言自己的请求实现同一个文件）：声明在这里，怎么把请求发出去在那里，挂上来
 // 是这一行。
-import { anthropicPlatformDeliver, openAiPlatformDeliver } from "../router/upstreams/open-platform.ts";
+import { anthropicPlatformDeliver, openAiPlatformDeliver, responsesPlatformDeliver } from "../router/upstreams/open-platform.ts";
 
 /**
  * Queue one plugin and every capability it declares.
@@ -158,10 +159,11 @@ register(() => xinghuoPlugin);
 register(() => sensenovaPlugin);
 register(() => internAiPlugin);
 register(() => tokenRhythmPlugin);
-// The two open platforms close the list. They are kinds only — a platform row the
+// The open platforms close the list. They are kinds only — a platform row the
 // user adds carries its own address, key and catalog — but they still go through
 // `register` like everyone else: one line per platform, and what this file plugs
-// in is the dialect's forwarding adapter (see PlatformExtras above). Two dialects,
-// two adapters.
+// in is the dialect's forwarding adapter (see PlatformExtras above). Three dialects,
+// three adapters.
 register(() => openAiPlugin, { dialectForward: () => openAiPlatformDeliver(openAiPlatformDeclaration) });
 register(() => anthropicPlugin, { dialectForward: () => anthropicPlatformDeliver(anthropicPlatformDeclaration) });
+register(() => responsesPlugin, { dialectForward: () => responsesPlatformDeliver(responsesPlatformDeclaration) });

@@ -515,7 +515,7 @@ export async function toAnthropicPlatform(
 }
 
 /* ------------------------------------------------------------------ *
- * 上游讲 Responses 的开放平台（wire: "responses"）
+ * 上游讲 Responses 的开放平台
  * ------------------------------------------------------------------ */
 
 /**
@@ -673,31 +673,9 @@ export async function toResponsesPlatform(
 // 的 deliver 上 —— 与四家模拟客户端同一个写法。
 
 /** 开放平台（OpenAI 方言）的转发：请求原样过去，答案原样回来。 */
-/** 开放平台（OpenAI 方言）的转发：请求原样过去，答案原样回来。wire 为 responses 时走 Responses 那条。 */
 export function openAiPlatformDeliver(platform: CompatiblePlatform): PlatformDeliver {
-  return ({ uctx: ctx, body, route, dialect, stream, ctx: out }) => {
-    if (platform.wire === "responses") {
-      return toResponsesPlatform(ctx, body, route, dialect, stream, out, {
-        log: platform.kind,
-        what: platform.what ?? platform.label,
-        chat: (responsesBody, headers, accountId, signal) => {
-          const row = rowOf(accountId, platform.kind, route.platform);
-          return openAiPlatformChat(
-            {
-              id: platform.kind,
-              label: platform.what ?? platform.label,
-              base: platform.baseUrl(row),
-              path: "/responses",
-              key: platform.keyOf(row, accountId),
-            },
-            responsesBody,
-            headers,
-            signal,
-          );
-        },
-      });
-    }
-    return toOpenAiPlatform(ctx, body, route, dialect, stream, out, {
+  return ({ uctx: ctx, body, route, dialect, stream, ctx: out }) =>
+    toOpenAiPlatform(ctx, body, route, dialect, stream, out, {
       log: platform.kind,
       what: platform.what ?? platform.label,
       chat: (openaiBody, headers, accountId, signal) => {
@@ -715,7 +693,30 @@ export function openAiPlatformDeliver(platform: CompatiblePlatform): PlatformDel
         );
       },
     });
-  };
+}
+
+/** 开放平台（Responses 方言）的转发：报文在这里转，冷却与降级走同一套策略。 */
+export function responsesPlatformDeliver(platform: CompatiblePlatform): PlatformDeliver {
+  return ({ uctx: ctx, body, route, dialect, stream, ctx: out }) =>
+    toResponsesPlatform(ctx, body, route, dialect, stream, out, {
+      log: platform.kind,
+      what: platform.what ?? platform.label,
+      chat: (responsesBody, headers, accountId, signal) => {
+        const row = rowOf(accountId, platform.kind, route.platform);
+        return openAiPlatformChat(
+          {
+            id: platform.kind,
+            label: platform.what ?? platform.label,
+            base: platform.baseUrl(row),
+            path: "/responses",
+            key: platform.keyOf(row, accountId),
+          },
+          responsesBody,
+          headers,
+          signal,
+        );
+      },
+    });
 }
 
 /** 开放平台（Anthropic 方言）的转发：报文在这里转，冷却与降级走同一套策略。 */

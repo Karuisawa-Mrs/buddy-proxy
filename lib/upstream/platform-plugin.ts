@@ -188,7 +188,7 @@ export type PlatformCapability =
  * through a platform plugin. Without this table the list would depend on which
  * registry a caller happened to ask first.
  */
-export const PLATFORM_ORDER: readonly string[] = ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"];
+export const PLATFORM_ORDER: readonly string[] = ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic", "responses"];
 
 /** Where an id sits in PLATFORM_ORDER; ids nobody listed sort after the listed ones. */
 export function platformOrderIndex(id: string): number {

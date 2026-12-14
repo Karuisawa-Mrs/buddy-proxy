@@ -182,7 +182,7 @@ interface PlatformSpec {
 const PLATFORMS: PlatformSpec[] = [
   { id: "resp-chat", kind: "openai", path: "chat", rowBase: `${fake.url}/chat/v1` },
   { id: "resp-anth", kind: "anthropic", path: "anth", rowBase: `${fake.url}/anth` },
-  { id: "resp-resp", kind: "openai", path: "resp", rowBase: `${fake.url}/resp/v1` },
+  { id: "resp-resp", kind: "responses", path: "resp", rowBase: `${fake.url}/resp/v1` },
 ];
 
 {
