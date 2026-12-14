@@ -465,15 +465,39 @@ section("错误：上游 500 → responses 客户端拿到失败而不是 200");
 section("?dialect=responses 与 /health");
 
 {
-  const res = await fetch(`${base}/v1/models?dialect=responses`);
-  const openaiRes = await fetch(`${base}/v1/models?dialect=openai`);
+  // 带平台前缀：根路由只发布库里配过的模型（没配就 404），分组路径走
+  // groupCatalog，正好钉分组 entry 的形状。
+  const res = await fetch(`${base}/resp-resp/v1/models?dialect=responses`);
+  const openaiRes = await fetch(`${base}/resp-resp/v1/models?dialect=openai`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const openaiBody = (await openaiRes.json().catch(() => ({}))) as Record<string, unknown>;
   check("?dialect=responses 不报 400", res.status !== 400, `${res.status} ${JSON.stringify(body).slice(0, 200)}`);
   check("形状与 openai 相同（同状态码）", res.status === openaiRes.status, `responses=${res.status} openai=${openaiRes.status}`);
+  // 钉形状（B2 期望行为，不是空转）：responses 目录 = openai 形状
+  // （lib/router/catalog.ts 的 groupCatalog 注）。2026-12-14 前只断言「不报 400 +
+  // 同状态码」，分流被改成别种形状也全绿；现在 responses 与 openai 整个响应体
+  // 深等（字段集合、entry 每个键、值），且 entry 字段集合恰等于 OpenAI 形状。
+  check("responses 目录与 openai 目录整个响应体深等（B2 同形状）", JSON.stringify(body) === JSON.stringify(openaiBody), `responses=${JSON.stringify(body).slice(0, 300)} openai=${JSON.stringify(openaiBody).slice(0, 300)}`);
+  const data = (body.data as Record<string, unknown>[]) ?? [];
+  check("responses 目录至少一条 entry", data.length > 0, JSON.stringify(body).slice(0, 300));
+  const entry = data[0] ?? {};
+  const entryKeys = Object.keys(entry).sort().join(",");
+  check("entry 字段集合恰等于 OpenAI 形状六字段", entryKeys === "capabilities,created,id,name,object,owned_by", entryKeys);
+  check("entry.object 是 model", entry.object === "model", JSON.stringify(entry));
+  check("entry.created 是 epoch 秒数", typeof entry.created === "number", JSON.stringify(entry));
+  check("entry.id 是行里的模型名", entry.id === "fake-model", JSON.stringify(entry));
+  const caps = (entry.capabilities ?? {}) as Record<string, unknown>;
+  const tools = (caps.tools ?? {}) as Record<string, unknown>;
+  const reasoning = (caps.reasoning ?? {}) as Record<string, unknown>;
+  check("capabilities.tools.supported 如行里写的", tools.supported === true, JSON.stringify(entry));
+  check("capabilities.reasoning.supported 如行里写的", reasoning.supported === true, JSON.stringify(entry));
+  check("capabilities 不带 effort（行里没写档位）", !("effort" in reasoning), JSON.stringify(entry));
+  check("entry 不带 limit/modalities/cost（行里没报那些）", !("limit" in entry) && !("modalities" in entry) && !("cost" in entry), JSON.stringify(entry));
 
   const health = (await (await fetch(`${base}/health`)).json().catch(() => ({}))) as Record<string, unknown>;
   const dialects = (health.dialects as string[]) ?? [];
   check("/health dialects 含 responses", dialects.includes("responses"), JSON.stringify(dialects));
+  check("/health dialects 与 CATALOG_DIALECTS 同源（顺序一致）", JSON.stringify(dialects) === JSON.stringify(["anthropic", "openai", "responses"]), JSON.stringify(dialects));
 }
 
 await gw.stopAndWait();

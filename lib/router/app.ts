@@ -20,12 +20,12 @@ import { CONNECT_PREFIX, connectMiddleware, hasWebDist, staticMiddleware, webDis
 import { BENEFITS_INTERVAL_MS, benefitUpstreams, benefits } from "../runtime/benefits.ts";
 import { outOfCredits, snapshotEntry } from "../runtime/quota-rows.ts";
 import { HEALTH_CACHE_MS, healthRefreshing, healthSnapshot } from "../runtime/health.ts";
+import { CATALOG_DIALECTS } from "../upstream/forward/context.ts";
 import { markTerminalError, sendError } from "../upstream/forward/index.ts";
 import { handle } from "./handle.ts";
 import { listCooldowns, type CooldownRow } from "../route/cooldown.ts";
 import { serveModels } from "./catalog-routes.ts";
 import { platformAvailabilities } from "../route/availability.ts";
-
 const keys = loadKeys();
 export const app = new Koa();
 const router = new Router();
@@ -133,7 +133,7 @@ router.get("/health", async (ctx) => {
   }
   ctx.body = {
     status: "ok",
-    dialects: ["anthropic", "openai", "responses"],
+    dialects: [...CATALOG_DIALECTS],
     // 平台与开关：客户端脚本与面板用得上的是「这个平台现在服务不服务」。
     // state 是为什么：没账号、账号都关着、没凭据、额度用尽、冷却 —— 运维要
     // 看得见是哪一件。

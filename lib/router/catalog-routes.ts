@@ -241,5 +241,7 @@ export function serveModels(ctx: Koa.Context): void {
     };
     return;
   }
+  // responses 与 openai 同形状（B2，见 catalog.ts 的 groupCatalog 注）：根目录
+  // 同走 OpenAI listing；只有 anthropic 需要独立分支。
   ctx.body = dialect === "anthropic" ? aggregateAnthropicCatalog(entries) : aggregateOpenAICatalog(entries);
 }

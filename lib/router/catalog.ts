@@ -107,6 +107,13 @@ export function groupCatalog(
   groups: CatalogGroup[],
   dialect: CatalogDialect,
 ): OpenAICatalogListing | AnthropicCatalogListing;
+/**
+ * responses 目录 = openai 形状（B2）：`?dialect=responses` 返回的就是 OpenAI
+ * listings（见 lib/upstream/forward/context.ts 的 Dialect 注——Responses 客户端
+ * 读的 `/v1/models` 本就是 OpenAI 的 Model 形状，无独立条目形状）。
+ * 下面的 `dialect !== "anthropic"` 是有意的分流，不是漏判：responses 与 openai
+ * 在目录层同形状，分流点只有 anthropic 一支。
+ */
 export function groupCatalog(
   group: UpstreamGroup,
   groups: CatalogGroup[],

@@ -68,7 +68,21 @@ export function within<T>(work: Promise<T>, ms: number, onTimeout: () => Error):
   });
 }
 
+/**
+ * 方言枚举（全仓唯一定义）：转发层（UpstreamDialect）与目录层（CatalogDialect，
+ * lib/router/catalog-entry.ts 转引本类型）共用这一个值集。增值要在
+ * `dialectOf`（catalog-routes.ts）与根路由分流同步处理，否则目录参数会与
+ * 转发方言漂移。
+ *
+ * responses 目录 = openai 形状（B2，见 lib/router/catalog.ts 的 groupCatalog 注）：
+ * Responses 客户端读的 `/v1/models` 用的就是 OpenAI 的 Model 形状
+ * （`{id, object, created, owned_by}`），官方文档没有 responses 专属的目录条目
+ * 形状——不存在可发明的那种独立形状。
+ */
 export type Dialect = "anthropic" | "openai" | "responses";
+
+/** 目录与 /health 用的方言清单（与 Dialect 同源，顺序与历史输出一致）。 */
+export const CATALOG_DIALECTS: readonly Dialect[] = ["anthropic", "openai", "responses"];
 
 /** The dialect an upstream answers in. */
 export type UpstreamDialect = Dialect;

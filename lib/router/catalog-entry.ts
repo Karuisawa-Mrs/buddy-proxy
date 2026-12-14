@@ -12,8 +12,12 @@ import type { ModelBilling } from "../catalog/catalog-billing.ts";
 import type { CatalogModel } from "../catalog/catalog-models.ts";
 import { openPlatformOf } from "../platform/open-platforms.ts";
 
-/** The two shapes the model list is served in. */
-export type CatalogDialect = "openai" | "anthropic" | "responses";
+/**
+ * 目录能用的方言：`?dialect=` 三个值，与转发层 `Dialect`（lib/upstream/forward/context.ts）
+ * 同源——`CatalogDialect` 直接引用那边的一个子集（值域一致：三者都含 responses），
+ * 不再在本文件独立枚举一份。顺序同 `/health` 输出（dialects 数组由这份生成）。
+ */
+export type { Dialect as CatalogDialect } from "../upstream/forward/context.ts";
 
 /** What we know about one model, in the fields the shapes carry. */
 export interface ModelFacts {
