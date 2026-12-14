@@ -354,20 +354,28 @@ function messagesText(messages: unknown): string {
   return list.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))).join("");
 }
 
-function checkResponsesJson(label: string, r: { status: number; json: Record<string, any>; text: string }): void {
-  check(`${label}：200`, r.status === 200, `${r.status} ${r.text.slice(0, 300)}`);
-  check(`${label}：回的是 Response 对象`, r.json.object === "response", JSON.stringify(r.json).slice(0, 300));
-  check(`${label}：文本进了 output`, responsesText(r.json) === TEXT, JSON.stringify(r.json.output ?? null).slice(0, 300));
+/** anthropic 形状里 system 字段的全文（字符串或文本块数组）。 */
+function systemText(body: Record<string, any>): string {
+  const system = body.system;
+  if (typeof system === "string") return system;
+  if (Array.isArray(system)) return system.map((b) => String(b?.text ?? "")).join("");
+  return "";
 }
 
-function checkResponsesStream(label: string, r: { status: number; text: string }): void {
+function checkResponsesJson(label: string, r: { status: number; json: Record<string, any>; text: string }, expectedText = TEXT): void {
+  check(`${label}：200`, r.status === 200, `${r.status} ${r.text.slice(0, 300)}`);
+  check(`${label}：回的是 Response 对象`, r.json.object === "response", JSON.stringify(r.json).slice(0, 300));
+  check(`${label}：文本进了 output`, responsesText(r.json) === expectedText, JSON.stringify(r.json.output ?? null).slice(0, 300));
+}
+
+function checkResponsesStream(label: string, r: { status: number; text: string }, expectedText = TEXT): void {
   check(`${label}：200 且是 SSE`, r.status === 200, `${r.status} ${r.text.slice(0, 300)}`);
   const events = parseSse(r.text);
   const types = events.map((e) => e.data.type ?? e.event);
   check(`${label}：首事件 response.created`, types[0] === "response.created", types.join(","));
   check(`${label}：末事件 response.completed`, types[types.length - 1] === "response.completed", types.join(","));
   const deltas = events.filter((e) => e.data.type === "response.output_text.delta");
-  check(`${label}：文本增量拼起来等于全文`, deltas.map((d) => String(d.data.delta ?? "")).join("") === TEXT, JSON.stringify(deltas).slice(0, 300));
+  check(`${label}：文本增量拼起来等于全文`, deltas.map((d) => String(d.data.delta ?? "")).join("") === expectedText, JSON.stringify(deltas).slice(0, 300));
 }
 
 function responsesBody(model: string, stream: boolean): Record<string, unknown> {
@@ -387,7 +395,7 @@ section("responses 客户端 → minimax（非流）");
   const body = sent?.body ?? {};
   const messages = (body.messages as Record<string, any>[]) ?? [];
   check("minimax 非流：上游收到 anthropic 形状（messages+max_tokens）", Array.isArray(body.messages) && typeof body.max_tokens === "number", JSON.stringify(body).slice(0, 300));
-  check("minimax 非流：instructions 进了 system", messagesText(messages).includes(INSTRUCTIONS), JSON.stringify(messages).slice(0, 300));
+  check("minimax 非流：instructions 进了 system", systemText(body).includes(INSTRUCTIONS), JSON.stringify(body.system ?? null).slice(0, 300));
   check("minimax 非流：input 进了 user", messages.some((m) => m.role === "user") && messagesText(messages).includes("你好"), JSON.stringify(messages).slice(0, 300));
 }
 
@@ -399,7 +407,7 @@ section("responses 客户端 → minimax（流）");
   const sent = seen.slice(mark).find((s) => s.url.includes("/messages"));
   const body = sent?.body ?? {};
   const messages = (body.messages as Record<string, any>[]) ?? [];
-  check("minimax 流：上游收到 anthropic 形状", Array.isArray(body.messages) && messagesText(messages).includes(INSTRUCTIONS), JSON.stringify(body).slice(0, 300));
+  check("minimax 流：上游收到 anthropic 形状", Array.isArray(body.messages) && systemText(body).includes(INSTRUCTIONS), JSON.stringify(body).slice(0, 300));
 }
 
 /* ------------------------------------------------------------------ *
@@ -415,7 +423,7 @@ section("responses 客户端 → zcode（非流）");
   const body = sent?.body ?? {};
   const messages = (body.messages as Record<string, any>[]) ?? [];
   check("zcode 非流：上游收到 anthropic 形状（messages+max_tokens）", Array.isArray(body.messages) && typeof body.max_tokens === "number", JSON.stringify(body).slice(0, 300));
-  check("zcode 非流：instructions 进了 system", messagesText(messages).includes(INSTRUCTIONS), JSON.stringify(messages).slice(0, 300));
+  check("zcode 非流：instructions 进了 system", systemText(body).includes(INSTRUCTIONS), JSON.stringify(body.system ?? null).slice(0, 300));
   check("zcode 非流：input 进了 user", messages.some((m) => m.role === "user") && messagesText(messages).includes("你好"), JSON.stringify(messages).slice(0, 300));
   check("zcode 非流：模型名小写发上游", body.model === "glm-5.3", JSON.stringify(body.model));
 }
@@ -428,7 +436,7 @@ section("responses 客户端 → zcode（流）");
   const sent = seen.slice(mark).find((s) => s.url.includes("/anthropic/v1/messages") || s.url.endsWith("/v1/messages"));
   const body = sent?.body ?? {};
   const messages = (body.messages as Record<string, any>[]) ?? [];
-  check("zcode 流：上游收到 anthropic 形状", Array.isArray(body.messages) && messagesText(messages).includes(INSTRUCTIONS), JSON.stringify(body).slice(0, 300));
+  check("zcode 流：上游收到 anthropic 形状", Array.isArray(body.messages) && systemText(body).includes(INSTRUCTIONS), JSON.stringify(body).slice(0, 300));
 }
 
 /* ------------------------------------------------------------------ *
@@ -439,7 +447,7 @@ section("responses 客户端 → qoder（非流）");
 {
   const mark = fakeQoder.seen.length;
   const r = await postJson("/qoder/v1/responses", responsesBody("glm-5.3", false));
-  checkResponsesJson("qoder 非流", r);
+  checkResponsesJson("qoder 非流", r, "ok");
   const sent = fakeQoder.seen[mark];
   check("qoder 非流：上游被叫到", !!sent, `seen=${fakeQoder.seen.length} mark=${mark}`);
   check(
@@ -453,7 +461,7 @@ section("responses 客户端 → qoder（流）");
 {
   const mark = fakeQoder.seen.length;
   const r = await postStream("/qoder/v1/responses", responsesBody("glm-5.3", true));
-  checkResponsesStream("qoder 流", r);
+  checkResponsesStream("qoder 流", r, "ok");
   const sent = fakeQoder.seen[mark];
   check(
     "qoder 流：instructions 与 input 进了上游 messages",

@@ -3,7 +3,9 @@ import type { Json } from "../../core/json.ts";
 import type Koa from "koa";
 import type { Usage } from "../../dialect/cache.ts";
 import { anthropicStreamToOpenAI, openaiStreamToAnthropic } from "../../dialect/stream.ts";
-import { anthropicToOpenAIResponse, openaiToAnthropicResponse } from "../../dialect/response.ts";
+import { openAIStreamToResponses } from "../../dialect/responses-stream.ts";
+import { sseEvent } from "../../core/sse-stream.ts";
+import { convertResponse, convertStream } from "../../dialect/convert.ts";
 import { parseLooseJson, readOpenAIChunks, readSseEvents, sseData, SSE_DONE } from "../../core/sse-stream.ts";
 import { rid, takeOver, sseHead, replyState, writeFrame, stopUpstream, onClientGone, onClientGoneTee, ClientGoneError } from "./context.ts";
 import type { Dialect, UpstreamDialect, AnswerSegments, AnswerFinish } from "./context.ts";
@@ -86,20 +88,40 @@ export async function deliverOpenAIChunks(
     return;
   }
   try {
-    for await (const chunk of openaiStreamToAnthropic(source, model)) {
-      if (!(await writeFrame(ctx, chunk))) {
-        reportClientGone(ctx, onFailure);
-        break;
+    if (dialect === "responses") {
+      for await (const ev of openAIStreamToResponses(withUsage(source, onUsage), model)) {
+        if (!(await writeFrame(ctx, sseEvent(String(ev.type), ev)))) {
+          reportClientGone(ctx, onFailure);
+          break;
+        }
       }
+      // 上游安静的时候客户端断开：这条请求不算成功。
+      reportClientGone(ctx, onFailure);
+    } else {
+      for await (const chunk of openaiStreamToAnthropic(source, model)) {
+        if (!(await writeFrame(ctx, chunk))) {
+          reportClientGone(ctx, onFailure);
+          break;
+        }
+      }
+      // 上游安静的时候客户端断开：这条请求不算成功。
+      reportClientGone(ctx, onFailure);
     }
-    // 上游安静的时候客户端断开：这条请求不算成功。
-    reportClientGone(ctx, onFailure);
   } catch (e) {
     log.warn(`[DELIVER] 发给客户端的错误事件：${failureLine(e)}`);
-    await writeFrame(ctx, errorEvent(clientMessageOf(e)));
+    await writeFrame(ctx, dialect === "responses" ? responsesErrorFrame(e, model) : errorEvent(clientMessageOf(e)));
     reportFailure(onFailure, e);
   }
   ctx.res.end();
+  ctx.res.end();
+}
+
+/** 在转成 Responses 事件之前从上游 chunk 抽 usage（与 openai 直通同一条抽法）。 */
+async function* withUsage(source: AsyncIterable<Json>, onUsage?: (usage: Usage) => void): AsyncGenerator<Json> {
+  for await (const chunk of source) {
+    if (chunk?.usage && onUsage) onUsage(chunk.usage);
+    yield chunk;
+  }
 }
 
 /** A stream of Anthropic bytes. */
@@ -188,29 +210,72 @@ export async function deliverAnthropicStream(
   // 看门狗断开连接时（客户端不读了）也要停上游：它还在吐字就是在计费。
   onClientGone(ctx, upstream, abort);
   try {
-    const converted: AnswerSegments = { content: 0, thinking: 0, tool: 0 };
-    let convertedReason: string | undefined;
-    for await (const chunk of anthropicStreamToOpenAI(upstream, model, onUsage, abort.signal)) {
-      if (onFinish && chunk.startsWith("data: {")) {
-        const frame = parseLooseJson(chunk.slice(6));
-        countOpenAISegments(frame, converted);
-        if (frame?.choices?.[0]?.finish_reason) convertedReason = String(frame.choices[0].finish_reason);
+    if (dialect === "responses") {
+      const converted: AnswerSegments = { content: 0, thinking: 0, tool: 0 };
+      let convertedReason: string | undefined;
+      let inputTokens = 0;
+      let outputTokens = 0;
+      const events = (async function* () {
+        for await (const event of readSseEvents(upstream, abort.signal)) {
+          const json = parseLooseJson(event.data) as Json;
+          if (json?.type === "message_start" && json?.message?.usage) {
+            inputTokens = Number(json.message.usage.input_tokens ?? 0) || 0;
+          }
+          if (json?.type === "message_delta" && json?.usage) {
+            outputTokens = Number(json.usage.output_tokens ?? 0) || 0;
+            if (onUsage) onUsage({ input_tokens: inputTokens, output_tokens: outputTokens, total_tokens: inputTokens + outputTokens });
+          }
+          if (json?.type === "content_block_delta") {
+            const dt = json?.delta?.type;
+            if (dt === "text_delta") converted.content++;
+            else if (dt === "thinking_delta") converted.thinking++;
+            else if (dt === "input_json_delta") converted.tool++;
+          }
+          if (json?.type === "message_delta" && json?.delta?.stop_reason) convertedReason = String(json.delta.stop_reason);
+          yield json;
+        }
+      })();
+      for await (const frame of convertStream(events, "anthropic", "responses", model)) {
+        if (!(await writeFrame(ctx, frame))) {
+          await stopUpstream(upstream, abort);
+          reportClientGone(ctx, onFailure);
+          break;
+        }
       }
-      if (!(await writeFrame(ctx, chunk))) {
-        // 客户端走了：上游也别接着算（还在计费），这一条也不该记成成功。
-        await stopUpstream(upstream, abort);
-        reportClientGone(ctx, onFailure);
-        break;
+      reportClientGone(ctx, onFailure);
+      if (onFinish && (convertedReason || converted.content + converted.thinking + converted.tool > 0)) {
+        onFinish({ reason: convertedReason ?? "未给", ...converted });
       }
-    }
-    // 上游安静的时候客户端断开：这条请求不算成功。
-    reportClientGone(ctx, onFailure);
-    if (onFinish && (convertedReason || converted.content + converted.thinking + converted.tool > 0)) {
-      onFinish({ reason: convertedReason ?? "未给", ...converted });
+    } else {
+      const converted: AnswerSegments = { content: 0, thinking: 0, tool: 0 };
+      let convertedReason: string | undefined;
+      for await (const chunk of anthropicStreamToOpenAI(upstream, model, onUsage, abort.signal)) {
+        if (onFinish && chunk.startsWith("data: {")) {
+          const frame = parseLooseJson(chunk.slice(6));
+          countOpenAISegments(frame, converted);
+          if (frame?.choices?.[0]?.finish_reason) convertedReason = String(frame.choices[0].finish_reason);
+        }
+        if (!(await writeFrame(ctx, chunk))) {
+          await stopUpstream(upstream, abort);
+          reportClientGone(ctx, onFailure);
+          break;
+        }
+      }
+      reportClientGone(ctx, onFailure);
+      if (onFinish && (convertedReason || converted.content + converted.thinking + converted.tool > 0)) {
+        onFinish({ reason: convertedReason ?? "未给", ...converted });
+      }
     }
   } catch (e) {
     log.warn(`[DELIVER] 发给客户端的错误事件：${failureLine(e)}`);
-    await writeFrame(ctx, dialect === "openai" ? (openAIErrorFrame(e) ?? errorEvent(clientMessageOf(e))) : errorEvent(clientMessageOf(e)));
+    await writeFrame(
+      ctx,
+      dialect === "responses"
+        ? responsesErrorFrame(e, model)
+        : dialect === "openai"
+          ? (openAIErrorFrame(e) ?? errorEvent(clientMessageOf(e)))
+          : errorEvent(clientMessageOf(e)),
+    );
     reportFailure(onFailure, e);
     ctx.res.end();
     // Same contract as the OpenAI path: the bytes stay as they are, and the
@@ -286,10 +351,12 @@ export async function deliverOpenAIStream(
     return;
   }
   try {
-    for await (const chunk of openaiStreamToAnthropic(
-      watchFinish(readOpenAIChunks(upstream, abort.signal), onFinish, onUsage),
-      model,
-    )) {
+    const chunks = watchFinish(readOpenAIChunks(upstream, abort.signal), onFinish, onUsage);
+    const frames =
+      dialect === "responses"
+        ? convertStream(chunks, "openai", "responses", model)
+        : openaiStreamToAnthropic(chunks, model);
+    for await (const chunk of frames) {
       if (!(await writeFrame(ctx, chunk))) {
         // 客户端走了：上游也别接着算（还在计费），这一条也不该记成成功。
         await stopUpstream(upstream, abort);
@@ -302,7 +369,7 @@ export async function deliverOpenAIStream(
   } catch (e) {
     // The headers are already out, so the failure goes back as an error event.
     log.warn(`[DELIVER] 发给客户端的错误事件：${failureLine(e)}`);
-    await writeFrame(ctx, errorEvent(clientMessageOf(e)));
+    await writeFrame(ctx, dialect === "responses" ? responsesErrorFrame(e, model) : errorEvent(clientMessageOf(e)));
     reportFailure(onFailure, e);
     ctx.res.end();
     // 同 pipeOpenAIChunks：字节不变，错抛给调用方记账（头已发，换不了目标，
@@ -324,10 +391,7 @@ export function deliverJson(
   if (from === "openai" && json?.error) throw errorFromUpstreamPayload(json.error);
   let payload = json;
   if (dialect !== from) {
-    payload =
-      from === "openai"
-        ? openaiToAnthropicResponse(json, model)
-        : anthropicToOpenAIResponse(json, model);
+    payload = convertResponse(json, from, dialect, model);
   }
   // The answer names the model the client asked for. The upstream may know it
   // by another name — a tier key, or the name behind a published model — but
@@ -338,5 +402,19 @@ export function deliverJson(
   }
   onUsage?.(payload?.usage);
   ctx.body = payload;
+}
+
+/** 头已发出去之后失败：responses 客户端收到一个 response.failed 事件帧。 */
+function responsesErrorFrame(e: unknown, model: string): string {
+  return sseEvent("response.failed", {
+    type: "response.failed",
+    response: {
+      id: rid("resp_"),
+      object: "response",
+      status: "failed",
+      model,
+      error: { code: "server_error", message: clientMessageOf(e) },
+    },
+  });
 }
 

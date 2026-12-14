@@ -24,7 +24,7 @@ import { settlement, underPolicy } from "../upstream/forward/policy.ts";
  */
 export async function toWorkBuddy(req: ForwardRequest): Promise<void> {
   const { uctx: ctx, body, route, dialect, stream, ctx: out } = req;
-  const openaiBody = { ...convertRequest(body, dialect, "openai") } as Record<string, unknown>;
+  const openaiBody = { ...convertRequest(body, dialect, "openai") } as Json;
   const model = upstreamModel(route);
   openaiBody.model = model;
   // The desktop client sends the limit its session asks for, and that is the
