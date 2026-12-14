@@ -1,0 +1,7 @@
+# 生成 Go 客户端代码。输出到 go/gen/，当前为空骨架（无插件实现）。
+# 待 Go 后端接入 buf 生成时在此配置 protoc-gen-go / connect-go 插件。
+version: v2
+plugins:
+  - plugin: go
+    out: go/gen
+    opt: paths=source_relative

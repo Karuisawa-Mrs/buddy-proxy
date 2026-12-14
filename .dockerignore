@@ -7,7 +7,7 @@ v1-proxy.mjs
 v2-proxy.ts
 free-features.ts
 free_models.json
-tsconfig.json
+ts-server/tsconfig.json
 mise.toml
 
 # Repo meta
@@ -23,8 +23,8 @@ oc-workspace/
 .cortexkit/
 
 # Not needed at runtime: the tests run on a machine, not in the image.
-test/
-tools/
+ts-server/test/
+ts-server/tools/
 
 # Not needed at runtime, and the NAS deployment ships a compose file instead
 Dockerfile

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.join(HERE, "..");
-const SOURCE = path.join(WEB, "..", "lib", "gen");
+const SOURCE = path.join(WEB, "..", "ts-server", "lib", "gen");
 const TARGET = path.join(WEB, ".gen");
 
 function copyTree(from, to) {

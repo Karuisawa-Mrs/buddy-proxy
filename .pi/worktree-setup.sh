@@ -38,7 +38,7 @@ install_one() {
 	return 1
 }
 
-install_one .
+install_one ts-server
 install_one web
 
 # 构建产物目录先建出来。子代理的沙箱只能授权**已经存在**的路径：写范围里写了
@@ -54,7 +54,7 @@ mkdir -p web/.gen web/.tanstack web/dist .e2e/tmp .e2e/logs .e2e/results
 #
 # 只作用于这个工作树（文件写在工作树里），并且登记进该工作树的 exclude —— 否则
 # 它会以一个未跟踪文件的样子混进子代理的补丁。
-for project in . web; do
+for project in ts-server web; do
 	printf 'verify-deps-before-run=false\n' > "$project/.npmrc"
 done
 exclude=$(git rev-parse --git-path info/exclude)

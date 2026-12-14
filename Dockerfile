@@ -25,7 +25,7 @@ COPY web/ ./web/
 # 契约的生成物在仓库的 lib/gen/ 里。面板构建前把它搬进 web/.gen/（web/scripts/
 # copy-gen.mjs），这样它的依赖从 web/node_modules 里找，容器里就不用再装一遍
 # 根目录的依赖。来源仍然只有 lib/gen/ 一处。
-COPY lib/gen/ ./lib/gen/
+COPY ts-server/lib/gen/ ./lib/gen/
 
 RUN cd web && pnpm build
 
@@ -43,7 +43,7 @@ WORKDIR /deps
 # 就只剩指向 store 的符号链接，而 store 在 /root/.local/share/pnpm（drwx------），
 # 运行用户是 node(1000) 进不去，容器一启动就是 ERR_MODULE_NOT_FOUND。
 # project 布局把包装进本目录 .pnpm/，镜像自包含（2026-10-30 实测）。
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY ts-server/package.json ts-server/pnpm-lock.yaml ts-server/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod --config.virtualStoreType=project
 
 # ── 运行时 ────────────────────────────────────────────────────────────────
@@ -66,13 +66,13 @@ LABEL org.opencontainers.image.version=$APP_VERSION
 WORKDIR /app
 
 COPY --from=deps /deps/node_modules ./node_modules
-COPY package.json ./
+COPY ts-server/package.json ./
 
 # Only what the router actually loads: the entry point and lib/. There is no login
 # program: the router runs the device flow itself when a credential is missing.
 # config-cli.ts is the way to look at and change the settings in the database.
-COPY router-proxy.ts config-cli.ts ./
-COPY lib/ ./lib/
+COPY ts-server/router-proxy.ts ts-server/config-cli.ts ./
+COPY ts-server/lib/ ./lib/
 
 # The panel: static files the router serves under /admin.
 COPY --from=web /build/web/dist/ ./web/dist/
