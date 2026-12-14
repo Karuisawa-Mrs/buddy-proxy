@@ -37,6 +37,16 @@ export const ANTHROPIC_PLATFORM_KIND_NAME = "anthropic";
 export const ANTHROPIC_VERSION = "2023-06-01";
 
 /**
+ * 这一类平台认的鉴权头：`x-api-key` 加上版本头。
+ *
+ * 推理（lib/router/upstreams/anthropic-transport.ts）与目录
+ * （下面声明里的 `catalogAuth`）用同一份拼法，改口径只改这一处。
+ */
+export function anthropicAuthHeaders(key: string): Record<string, string> {
+  return { "x-api-key": key, "anthropic-version": ANTHROPIC_VERSION };
+}
+
+/**
  * 面板上看到的凭据状态。
  *
  * 干活的是那把 key：没有它，一个请求也发不出去。所以状态只看它。
@@ -76,7 +86,7 @@ export const anthropicPlatformDeclaration: CompatiblePlatform = {
   // The key is per account: the policy picks the account, the account has the key.
   keyOf: (provider, accountId) => openPlatformKeyOf(accountId ?? provider.id)?.apiKey ?? "",
   // 问目录跟推理一个口径：这一类上游不认 Bearer，只认 x-api-key 加版本头。
-  catalogAuth: (key) => ({ "x-api-key": key, "anthropic-version": ANTHROPIC_VERSION }),
+  catalogAuth: (key) => anthropicAuthHeaders(key),
   credential: (provider) => fromUpstreamStatus(anthropicStatus(provider), "api_key"),
   // 目录是平台的（表里那一行）：行里的 id 与顺序就是公布的。这一类没有代码里的
   // 目录表，所以只给名字（上游没报上下文与能力，猜一个等于对客户端撒谎）；
