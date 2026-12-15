@@ -33,12 +33,14 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"agentfacade/internal/dialect"
@@ -46,7 +48,56 @@ import (
 	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/routing"
 	"agentfacade/internal/store"
+	"agentfacade/internal/toolsearch"
 )
+
+// searcher resolves the Searcher for the intercept path, in order:
+// explicit Pipe.Search field → FACADE_TOOLSEARCH env ("fake" |
+// "off"/"" ) → nil (intercept disabled).
+//
+// Why the env fallback exists: cmd/server/main.go is outside this
+// order's allowed-file list, so the binary cannot be taught a new
+// Pipe field without breaking the boundary. The env default keeps
+// the shipped binary's behavior EXACTLY as before this wiring (env
+// unset → nil → zero-regression passthrough), while FACADE_TOOLSEARCH=
+// fake wires FakeSearcher for the smoke/e2e placeholder the order
+// requires. The field takes precedence when a future main.go sets
+// it; the env branch is then dead. A real vendor replaces the "fake"
+// arm at this single site.
+func (p *Pipe) searcher() toolsearch.Searcher {
+	if p != nil && p.Search != nil {
+		return p.Search
+	}
+	if isFakeToolsearchEnv() {
+		return toolsearch.FakeSearcher{}
+	}
+	return nil
+}
+
+// isFakeToolsearchEnv reports the placeholder opt-in: FACADE_TOOLSEARCH
+// = "fake" (trimmed, case-insensitive). Any other value (including
+// unset) leaves interception disabled.
+func isFakeToolsearchEnv() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("FACADE_TOOLSEARCH")))
+	return v == "fake"
+}
+
+// DefaultSearcher is the placeholder adapter this order wires:
+// FakeSearcher (deterministic, offline). A real vendor adapter
+// replaces it at the same call site when the vendor choice lands.
+func DefaultSearcher() toolsearch.Searcher { return toolsearch.FakeSearcher{} }
+
+// execSearch runs one intercepted Exec and returns the synthesized
+// KSearch event. Searcher errors bubble wrapped (pipeline prefix);
+// on success the event carries Text=query, Name=web_search, Hits.
+func (p *Pipe) execSearch(ctx context.Context, req *ir.Request) (ir.Event, error) {
+	var synth ir.Event
+	sink := func(ev ir.Event) error { synth = ev; return nil }
+	if err := toolsearch.Exec(ctx, p.searcher(), searchQueryOf(req), 0, sink); err != nil {
+		return ir.Event{}, fmt.Errorf("pipeline: toolsearch exec: %w", err)
+	}
+	return synth, nil
+}
 
 // PluginHost is the slice of *pluginrt.Host the plugin forward path
 // needs. *pluginrt.Host satisfies it directly.
@@ -411,6 +462,17 @@ func (p *Pipe) ForwardViaPlugin(ctx context.Context, clientDialect dialect.Diale
 	if strings.TrimSpace(up.Base) == "" {
 		return 0, nil, diags, fmt.Errorf("pipeline: plugin %q: %w (manifest defaultBaseUrl, routing target and FACADE_UPSTREAM_BASE all empty)", pluginID, errNoUpstream)
 	}
+	// Hosted-tool intercept (same seam as the static path): a hit runs
+	// Exec, splices the result into the req handed to the plugin fetch,
+	// and merges the synthesized KSearch ahead of the plugin events.
+	if p.searcher() != nil && toolsearch.ShouldIntercept(req, toolsearch.TargetCap{NativeHosted: nativeHostedOf(up.Dialect)}) {
+		synth, serr := p.execSearch(ctx, req)
+		if serr != nil {
+			return 0, nil, diags, serr
+		}
+		req = spliceSearchResult(req, synth)
+		events = append(events, synth)
+	}
 	reqJSON, err := pluginRequestJSON(req, clientDialect, up.Dialect, pluginID, accountRef)
 	if err != nil {
 		return 0, nil, diags, err
@@ -453,6 +515,18 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 	if strings.TrimSpace(up.Base) == "" {
 		return 0, diags, fmt.Errorf("pipeline: plugin %q: %w (manifest defaultBaseUrl, routing target and FACADE_UPSTREAM_BASE all empty)", pluginID, errNoUpstream)
 	}
+	// Hosted-tool intercept (same seam as the static path): a hit runs
+	// Exec and sinks the synthesized KSearch before the plugin's own
+	// events; the spliced req rides pluginFetch.
+	var synth *ir.Event
+	if p.searcher() != nil && toolsearch.ShouldIntercept(req, toolsearch.TargetCap{NativeHosted: nativeHostedOf(up.Dialect)}) {
+		ev, serr := p.execSearch(ctx, req)
+		if serr != nil {
+			return 0, diags, serr
+		}
+		synth = &ev
+		req = spliceSearchResult(req, ev)
+	}
 	reqJSON, err := pluginRequestJSON(req, clientDialect, up.Dialect, pluginID, accountRef)
 	if err != nil {
 		return 0, diags, err
@@ -465,9 +539,254 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 		return 0, diags, err
 	}
 	defer resp.Body.Close()
+	if synth != nil {
+		if err := sink(*synth); err != nil {
+			return resp.StatusCode, diags, err
+		}
+	}
 	callCtx := pluginrt.WithAccount(ctx, accountRef)
 	if err := p.Host.CallStream(callCtx, pluginID, reqJSON, resp.Body, sink); err != nil {
 		return resp.StatusCode, diags, fmt.Errorf("pipeline: plugin %q forwardStream: %w", pluginID, err)
 	}
 	return resp.StatusCode, diags, nil
+}
+
+// ── Hosted-tool interception wiring (plan §5.1 dual mode) ────────────
+//
+// Forward / ForwardStream consult this seam before any upstream POST:
+// decode the client body to ir.Request, derive the target capability
+// from the upstream dialect (nativeHostedOf below), and ask
+// toolsearch.ShouldIntercept. A hit takes the intercepted path: Exec
+// synthesizes one KSearch event, the normalized result is spliced back
+// into the request as a tool_result turn, and ONE continuation forward
+// carries it upstream (results only ever flow back upstream — §5.1).
+// A miss is byte-identical to the pre-existing forwarding below (the
+// prepared *http.Request is reused untouched). Exec/Searcher errors
+// stop and bubble — never a silent degrade to passthrough.
+//
+// TS correspondence: the TS gateway has no hosted-execution layer at
+// all today (grep: zero web_search execution in ts-server/lib; the
+// Go dialect layer's hosted-tool handling is marked Go-new). This
+// wiring therefore has no TS behavior to preserve — it lands the
+// plan §5.1 route-A shape (gateway intercepts, executes, continuation
+// turn) with FakeSearcher as the placeholder adapter.
+
+// nativeHostedOf derives toolsearch.TargetCap.NativeHosted from the
+// TARGET upstream's dialect — this order's derivation table:
+//
+//	upstream dialect   NativeHosted   rationale
+//	("responses")      true           Responses natives web_search_call closed loop
+//	("anthropic")      true           Messages natives web_search_* server tools
+//	("chat")           false          Chat Completions has no hosted face
+//	("gemini")         false*         grounding is Gemini-native, BUT its wire
+//	                                  shape (googleSearch tool) has no
+//	                                  continuation splice here — see note below
+//	(anything else)    false          unknown dialect → intercept (fail loud)
+//
+// *Gemini: a google_search declaration decoded from a Gemini client
+// body still trips ShouldIntercept (toolsearch treats google_search
+// like web_search). Intercepting a Gemini upstream runs Exec and
+// splices a tool_result turn the gemini encoder renders as
+// functionResponse — visible, never silent. The alternative (marking
+// gemini native) would passthrough a declaration this slice cannot
+// continuation-splice; intercepting is the honest failure surface
+// until a grounding-aware continuation exists. The derivation is a
+// dialect-level stand-in for a per-upstream capability flag (Catalog
+// Target carries no hosted bit yet); when it grows one, this table
+// collapses to reading it.
+func nativeHostedOf(d dialect.Dialect) bool {
+	switch d {
+	case dialect.DialectResponses, dialect.DialectAnthropic:
+		return true
+	default:
+		return false
+	}
+}
+
+// searchQueryOf picks the Exec query for an intercepted request: the
+// last user text cell (what the client is asking to research), else
+// the first non-empty text/system cell, else the model name — Exec
+// must never run with an empty query on a hit.
+func searchQueryOf(req *ir.Request) string {
+	if req == nil {
+		return ""
+	}
+	last := ""
+	for _, m := range req.Messages {
+		if strings.EqualFold(m.Role, "user") || m.Role == "" {
+			for _, part := range m.Parts {
+				if part.Text != "" && part.Kind != ir.ToolResult {
+					last = part.Text
+				}
+			}
+		}
+	}
+	if last != "" {
+		return last
+	}
+	for _, m := range req.Messages {
+		for _, part := range m.Parts {
+			if part.Text != "" {
+				return part.Text
+			}
+		}
+	}
+	if req.System != "" {
+		return req.System
+	}
+	return req.Model
+}
+
+// spliceSearchResult appends the normalized search outcome to req as
+// a tool_result turn ("tool" role carrier — the same cell every
+// dialect encoder already renders: chat role=tool, responses
+// function_call_output, anthropic user/tool_result, gemini
+// functionResponse). The hosted declaration is stripped first so the
+// upstream never sees a hosted tool whose result we are feeding in
+// its other shape. Returns the continuation request.
+func spliceSearchResult(req *ir.Request, ev ir.Event) *ir.Request {
+	out := *req
+	out.Tools = stripHostedTools(req.Tools)
+	out.WebSearch = false
+	var b strings.Builder
+	fmt.Fprintf(&b, "Web search results for %q:\n", ev.Text)
+	for i, h := range ev.Hits {
+		fmt.Fprintf(&b, "%d. %s — %s\n", i+1, h.Title, h.URL)
+		if h.Snippet != "" {
+			fmt.Fprintf(&b, "   %s\n", h.Snippet)
+		}
+	}
+	if len(ev.Hits) == 0 {
+		b.WriteString("(no results)\n")
+	}
+	out.Messages = append(append([]ir.Message{}, req.Messages...), ir.Message{
+		Role: "tool",
+		Parts: []ir.Part{{
+			Kind: ir.ToolResult, Name: "web_search",
+			Text: strings.TrimSpace(b.String()),
+		}},
+	})
+	return &out
+}
+
+func stripHostedTools(tools []ir.Tool) []ir.Tool {
+	var out []ir.Tool
+	for _, t := range tools {
+		if t.Hosted == "web_search" || t.Hosted == "google_search" {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// preparePeek is prepare plus the intercept probe: it decodes once,
+// asks ShouldIntercept, and returns the decoded request ONLY on a
+// hit (so Forward/ForwardStream can branch before any POST). A miss
+// returns decoded=nil and the prepared request byte-identical to
+// prepare's — the static/plugin passthrough below is unchanged.
+// When the capability lookup is nil (no Searcher configured and no
+// override), a would-be hit is NOT intercepted: preparePeek encodes
+// and forwards the original request exactly as before this wiring
+// existed (zero-regression default; opt-in stays opt-in).
+func (p *Pipe) preparePeek(ctx context.Context, clientDialect dialect.Dialect, body []byte, up Upstream, Stream bool) (*http.Request, *ir.Request, []ir.ConversionDiagnostic, error) {
+	dec := dialect.NewDecoder(clientDialect)
+	req, decDiags, err := dec.DecodeRequest(body)
+	if err != nil {
+		return nil, nil, decDiags, fmt.Errorf("pipeline: decode %s request: %w", clientDialect, err)
+	}
+	if Stream {
+		req.Stream = true
+	}
+	// Probe before encoding: the continuation path must not pay the
+	// (possibly lossy) encode of a request it is about to replace.
+	if p.searcher() != nil && toolsearch.ShouldIntercept(req, toolsearch.TargetCap{NativeHosted: nativeHostedOf(up.Dialect)}) {
+		return nil, req, decDiags, nil
+	}
+	enc := dialect.NewEncoder(up.Dialect)
+	upBody, encDiags, err := enc.EncodeRequest(req)
+	diags := append(append([]ir.ConversionDiagnostic{}, decDiags...), encDiags...)
+	if err != nil {
+		return nil, nil, diags, fmt.Errorf("pipeline: encode %s request: %w", up.Dialect, err)
+	}
+	url, err := up.targetURL()
+	if err != nil {
+		return nil, nil, diags, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(upBody))
+	if err != nil {
+		return nil, nil, diags, fmt.Errorf("pipeline: build upstream request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
+	if up.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+up.APIKey)
+	}
+	return httpReq, nil, diags, nil
+}
+
+// forwardIntercepted is the intercepted continuation: Exec → splice →
+// one upstream forward (non-stream collects events; stream sinks
+// KSearch first, then Streams the reply). The caller's decode diags
+// ride along; the continuation encode diags append after them.
+// Searcher/sink errors bubble verbatim-ish (wrapped with pipeline
+// prefix); *UpstreamError passes through untouched.
+func (p *Pipe) forwardIntercepted(ctx context.Context, req *ir.Request, up Upstream, Stream bool, sink func(ir.Event) error) (int, []ir.Event, []ir.ConversionDiagnostic, error) {
+	synth, serr := p.execSearch(ctx, req)
+	if serr != nil {
+		return 0, nil, req.Diagnostics, serr
+	}
+	cont := spliceSearchResult(req, synth)
+	enc := dialect.NewEncoder(up.Dialect)
+	upBody, encDiags, err := enc.EncodeRequest(cont)
+	diags := append(append([]ir.ConversionDiagnostic{}, req.Diagnostics...), encDiags...)
+	if err != nil {
+		return 0, nil, diags, fmt.Errorf("pipeline: encode %s continuation: %w", up.Dialect, err)
+	}
+	url, err := up.targetURL()
+	if err != nil {
+		return 0, nil, diags, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(upBody))
+	if err != nil {
+		return 0, nil, diags, fmt.Errorf("pipeline: build continuation request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
+	if up.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+up.APIKey)
+	}
+	if Stream {
+		httpReq.Header.Set("Accept", "text/event-Stream, application/json")
+	}
+	resp, err := up.client().Do(httpReq)
+	if err != nil {
+		return 0, nil, diags, fmt.Errorf("pipeline: POST %s continuation: %w", up.Dialect, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.StatusCode, nil, diags, readUpstreamError(resp)
+	}
+	dec := dialect.NewDecoder(up.Dialect)
+	if Stream {
+		if sink != nil {
+			if err := sink(synth); err != nil {
+				return resp.StatusCode, nil, diags, err
+			}
+		}
+		if err := dec.DecodeStream(resp.Body, sink); err != nil {
+			return resp.StatusCode, nil, diags, fmt.Errorf("pipeline: decode %s Stream: %w", up.Dialect, err)
+		}
+		return resp.StatusCode, nil, diags, nil
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, diags, fmt.Errorf("pipeline: read %s continuation reply: %w", up.Dialect, err)
+	}
+	evs, decDiags, err := dec.DecodeResponse(raw)
+	diags = append(diags, decDiags...)
+	if err != nil {
+		return resp.StatusCode, nil, diags, fmt.Errorf("pipeline: decode %s continuation response: %w", up.Dialect, err)
+	}
+	return resp.StatusCode, append([]ir.Event{synth}, evs...), diags, nil
 }

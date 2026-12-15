@@ -2,10 +2,12 @@
 // (proto/agentfacade/admin/v1/admin.proto): the Connect service the
 // panel talks to. Message shapes come from the buf-generated code under
 // go/gen (regenerate with `buf generate --template buf.gen.go.yaml`);
-// this package only wires two read faces to that handler surface — the
-// write faces stay connect.CodeUnimplemented until their own orders
-// land, via the generated UnimplementedAdminServiceHandler embedding
-// (see handlers.go).
+// this package wires the read faces (ListUpstreams, ListQuotaPlugins)
+// plus the account write face (accounts.go: AddAccount / UpdateProvider /
+// SetAccountEnabled / DeleteAccount / ListAccounts / TestCredential /
+// RefreshCredential / LogoutAccount / SetProviderKeys) to that handler
+// surface; the remaining RPCs stay connect.CodeUnimplemented via the
+// generated UnimplementedAdminServiceHandler embedding (see handlers.go).
 //
 // Contract mapping to the dispatch brief: the brief named the two
 // read RPCs ListProviders / ListPlugins with a
@@ -70,7 +72,8 @@ func NewServer(deps Server, opts ...connect.HandlerOption) (path string, handler
 // service adapts Server to the generated AdminServiceHandler. The
 // embedded UnimplementedAdminServiceHandler answers
 // connect.CodeUnimplemented for every RPC this order does not
-// implement (43 of 45); the two methods below override it for real.
+// implement (34 of 45); the methods in this file and accounts.go
+// override it for real.
 type service struct {
 	v1connect.UnimplementedAdminServiceHandler
 	deps Server

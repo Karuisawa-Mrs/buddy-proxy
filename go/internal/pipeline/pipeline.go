@@ -43,7 +43,6 @@
 package pipeline
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -52,6 +51,7 @@ import (
 
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/ir"
+	"agentfacade/internal/toolsearch"
 )
 
 // Upstream is one concrete forwarding target: where to POST, in which
@@ -84,6 +84,15 @@ type Pipe struct {
 	// (pluginrt.CallStream). Nil leaves the plugin paths erroring
 	// loudly; the static Forward paths are unaffected.
 	Host PluginHost
+	// Search, when set, enables the hosted-tool intercept path
+	// (Forward/ForwardStream consult toolsearch.ShouldIntercept before
+	// forwarding; a hit runs Exec against Search and splices the result
+	// into one continuation forward). Nil = intercept disabled: a
+	// would-be hit degrades to the pre-wiring passthrough exactly
+	// (zero-regression default). main.go wires FakeSearcher for the
+	// smoke/e2e placeholder; a real vendor adapter replaces it when
+	// the vendor choice lands.
+	Search toolsearch.Searcher
 }
 
 // UpstreamError is a non-2xx upstream reply, carried verbatim: the status
@@ -149,35 +158,12 @@ func (u Upstream) targetURL() (string, error) {
 // prepare runs the shared request half: decode the client body to ir,
 // re-encode for the upstream dialect, and build the POST request. It
 // returns the diags from both conversions (decode first, then encode).
+// Kept as the no-peek entry: it delegates to preparePeek (pipeline_-
+// wiring.go) and discards the intercept probe, so callers that never
+// branch on a hit see byte-identical behavior.
 func (p *Pipe) prepare(ctx context.Context, clientDialect dialect.Dialect, body []byte, up Upstream, Stream bool) (*http.Request, []ir.ConversionDiagnostic, error) {
-	dec := dialect.NewDecoder(clientDialect)
-	req, decDiags, err := dec.DecodeRequest(body)
-	if err != nil {
-		return nil, decDiags, fmt.Errorf("pipeline: decode %s request: %w", clientDialect, err)
-	}
-	if Stream {
-		req.Stream = true
-	}
-	enc := dialect.NewEncoder(up.Dialect)
-	upBody, encDiags, err := enc.EncodeRequest(req)
-	diags := append(append([]ir.ConversionDiagnostic{}, decDiags...), encDiags...)
-	if err != nil {
-		return nil, diags, fmt.Errorf("pipeline: encode %s request: %w", up.Dialect, err)
-	}
-	url, err := up.targetURL()
-	if err != nil {
-		return nil, diags, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(upBody))
-	if err != nil {
-		return nil, diags, fmt.Errorf("pipeline: build upstream request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-	if up.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+up.APIKey)
-	}
-	return httpReq, diags, nil
+	httpReq, _, diags, err := p.preparePeek(ctx, clientDialect, body, up, Stream)
+	return httpReq, diags, err
 }
 
 // readUpstreamError drains a non-2xx reply body into an *UpstreamError.
@@ -193,9 +179,16 @@ func readUpstreamError(resp *http.Response) error {
 // on a non-2xx reply err is *UpstreamError with status/body verbatim and
 // events are nil.
 func (p *Pipe) Forward(ctx context.Context, clientDialect dialect.Dialect, body []byte, up Upstream) (status int, events []ir.Event, diags []ir.ConversionDiagnostic, err error) {
-	httpReq, diags, err := p.prepare(ctx, clientDialect, body, up, false)
+	httpReq, decoded, diags, err := p.preparePeek(ctx, clientDialect, body, up, false)
 	if err != nil {
 		return 0, nil, diags, err
+	}
+	if decoded != nil {
+		// Hosted-tool intercept hit: Exec the gateway search, splice the
+		// normalized result into the request for one continuation forward,
+		// and merge the synthesized KSearch event ahead of the reply
+		// events. Searcher errors bubble (no silent degrade to passthrough).
+		return p.forwardIntercepted(ctx, decoded, up, false, nil)
 	}
 	resp, err := up.client().Do(httpReq)
 	if err != nil {
@@ -228,8 +221,14 @@ func (p *Pipe) ForwardStream(ctx context.Context, clientDialect dialect.Dialect,
 	if sink == nil {
 		return 0, nil, fmt.Errorf("pipeline: nil sink")
 	}
-	httpReq, diags, err := p.prepare(ctx, clientDialect, body, up, true)
+	httpReq, decoded, diags, err := p.preparePeek(ctx, clientDialect, body, up, true)
 	if err != nil {
+		return 0, diags, err
+	}
+	if decoded != nil {
+		// Hosted-tool intercept hit: same continuation as Forward, with
+		// the synthesized KSearch sunk first, then the reply Streamed.
+		_, _, diags, err := p.forwardIntercepted(ctx, decoded, up, true, sink)
 		return 0, diags, err
 	}
 	// Streaming accepts: ask the upstream for SSE where the dialect
