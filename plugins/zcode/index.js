@@ -1230,8 +1230,11 @@ function translateFrame(host, state, frameText, emit) {
   const typ = strField(m, "type");
   // 业务拒绝帧（200 内错误信封）：正常 Anthropic 帧无顶层 code。
   if (!typ && "code" in m) {
+    // 业务拒绝帧前先把 held 尾巴出掉，再走业务拒绝面（同 content_block_stop 三触发口径）。
+    flushHeldBlock(state, emit);
     const failure = businessFailureOf(payload);
     if (failure) {
+      host?.log?.warn?.(`[zcode] 上游业务拒绝帧 code=${failure.code}：${payload.slice(0, 80)}`);
       const ev = businessEvents(failure);
       emit({ Kind: K.Error, Text: ev.Text, Code: ev.Code, Status: ev.Status });
     }
@@ -1316,10 +1319,12 @@ function translateFrame(host, state, frameText, emit) {
       break;
     }
     case "message_stop":
+      flushHeldBlock(state, emit);
       break;
     case "ping":
       break; // 上游心跳：静默（KAlive 由宿主管道产）
     case "error": {
+      flushHeldBlock(state, emit);
       emit({ Kind: K.Error, Text: responsesErrorText(m.error), Code: responsesErrorCode(m.error) });
       break;
     }
@@ -1370,24 +1375,35 @@ function translateJsonMessage(host, state, message, emit) {
 // forwardStream(req, frame, emit)：宿主逐帧喂同一 req。
 const streamStates = new WeakMap();
 let fallbackStreamState = null;
-export function forwardStream(req, frame, emit) {
-  const host = currentHost();
-  const emitFn = typeof emit === "function" ? emit : host?.stream?.emit;
-  if (typeof emitFn !== "function") throw new ZcodeError("forwardStream 缺 emit 面", "config", 500);
-  let state;
+function streamStateFor(req) {
   if (req && typeof req === "object") {
-    state = streamStates.get(req);
+    let state = streamStates.get(req);
     if (!state) {
       state = newStreamState();
       streamStates.set(req, state);
     }
-  } else {
-    if (!fallbackStreamState) fallbackStreamState = newStreamState();
-    state = fallbackStreamState;
+    return state;
   }
-  translateFrame(host, state, frame, emitFn);
+  if (!fallbackStreamState) fallbackStreamState = newStreamState();
+  return fallbackStreamState;
 }
-// 测试/单帧调用辅助：以全新状态译一帧（宿主桩与离线对照用，不在热路径）。
+export function forwardStream(req, frame, emit) {
+  const host = currentHost();
+  const emitFn = typeof emit === "function" ? emit : host?.stream?.emit;
+  if (typeof emitFn !== "function") throw new ZcodeError("forwardStream 缺 emit 面", "config", 500);
+  translateFrame(host, streamStateFor(req), frame, emitFn);
+}
+// 流结束收尾面（宿主 CallStream 约定，见 go/internal/pluginrt/strm.go）：
+// 上游 body 读完 EOF 时宿主若插件导出了 onStreamEnd，就调 onStreamEnd(req, emit)
+// 把该流的 held 尾巴补出（对齐 rewrite-answer.ts finish 的 emit 后 flush）。
+// 约定签名与 forwardStream 同形：req 定位流状态、emit 为本流 emit 面。
+export function onStreamEnd(req, emit) {
+  const host = currentHost();
+  const emitFn = typeof emit === "function" ? emit : host?.stream?.emit;
+  if (typeof emitFn !== "function") throw new ZcodeError("onStreamEnd 缺 emit 面", "config", 500);
+  flushHeldBlock(streamStateFor(req), emitFn);
+}
+// 测试专用，生产插件面不得依赖：以全新状态译一帧（宿主桩与离线对照用，不在热路径）。
 export function __translateFrame(frameText, emit) {
   translateFrame(currentHost(), newStreamState(), frameText, emit);
 }
@@ -1539,6 +1555,8 @@ export async function forward(req, emit) {
         const frame = line.startsWith("data:") ? line.slice(5).replace(/^ /, "") : line.startsWith("event:") ? "" : line;
         if (frame) translateFrame(host, state, frame, emitFn);
       }
+      // 整包面收尾（rewrite-answer.ts finish 语义）：逐行喂完后把 held 尾巴补出再返回。
+      flushHeldBlock(state, emitFn);
     } else {
       translateJsonMessage(host, state, parseJson(text), emitFn);
     }

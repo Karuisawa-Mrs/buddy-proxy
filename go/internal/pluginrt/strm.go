@@ -12,9 +12,14 @@
 //	    body is read line by line, SSE "data:" prefixes are stripped (one
 //	    leading space, per SSE), blank lines and other SSE field lines
 //	    (event:/id:/retry:/comment) are skipped, every other line is delivered
-//	    verbatim. There is no sentinel frame: when body reaches EOF the hook
-//	    simply stops being called, so a plugin that needs a finish signal
-//	    emits its own closing event on the last real frame.
+//	    verbatim. There is no sentinel frame: when body reaches EOF the
+//	    host then calls the plugin's optional `onStreamEnd(req, emit)`
+//	    export (same req value and same emit function as the frame calls,
+//	    under the same per-frame timeout — the stream-finish signal; a
+//	    plugin that holds a tail back across frames, like a stateful
+//	    rewriter, flushes it from there) and only then finishes. Plugins
+//	    without the export simply skip the call, so existing hooks are
+//	    unaffected.
 //	  - emit(eventJSON) hands one translated event back to the host. The same
 //	    function is also reachable as host.stream.emit during the stream
 //	    (the host global is swapped for the duration of the stream and
@@ -179,7 +184,60 @@ func (h *Host) CallStream(ctx context.Context, pluginID string, reqJSON []byte, 
 			return finish(false, fmt.Errorf("pluginrt: plugin %q stream: read: %w", pluginID, rerr))
 		}
 	}
+	// EOF: the stream-finish signal. If the plugin exported onStreamEnd,
+	// call it (same req value, same emit) so a stateful plugin can flush
+	// whatever it held back across frames before the stream ends.
+	if ferr := h.streamEnd(pr, e, reqVal, emitVal, st); ferr != nil {
+		return ferr
+	}
 	return finish(false, nil)
+}
+
+// streamEnd delivers the EOF finish signal: if the plugin exported
+// onStreamEnd, invoke it once with (req, emit) under the same per-frame
+// timeout as a frame call, so a stateful plugin can flush what it held
+// back across frames. No export means no signal (existing plugins
+// unaffected). Errors fold into finish exactly like a frame's: a recorded
+// sink/bad-frame fatal bubbles verbatim, a JS throw is wrapped, a pending
+// promise discards the runtime.
+func (h *Host) streamEnd(pr *pooledRuntime, e *entry, reqVal, emitVal moejs.Value, st *streamState) error {
+	pluginID := st.pluginID
+	ek, err := e.mod.Hook("onStreamEnd")
+	if err != nil {
+		return nil
+	}
+	frameCtx, cancel := context.WithTimeout(pr.holder.ctx, h.callTimeout())
+	defer cancel()
+	saved := pr.holder.ctx
+	pr.holder.ctx = frameCtx
+	defer func() { pr.holder.ctx = saved }()
+	stop := context.AfterFunc(frameCtx, func() { pr.rt.Interrupt(frameCtx.Err()) })
+	res, err := pr.rt.Call(ek, reqVal, emitVal)
+	stop()
+	if err != nil {
+		h.finishStream(pr, st, discardAfter(err))
+		if st.fatal != nil {
+			return st.fatal
+		}
+		return fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "onStreamEnd", err)
+	}
+	if st.fatal != nil {
+		h.finishStream(pr, st, false)
+		return st.fatal
+	}
+	if pstate, result, isPromise := moejs.PromiseResult(res); isPromise {
+		switch pstate {
+		case moejs.PromiseFulfilled:
+		case moejs.PromiseRejected:
+			h.finishStream(pr, st, false)
+			return fmt.Errorf("pluginrt: plugin %q hook %q rejected: %s",
+				pluginID, "onStreamEnd", rejectReason(pr.rt, result))
+		default:
+			h.finishStream(pr, st, true)
+			return fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "onStreamEnd", ErrHookPending)
+		}
+	}
+	return nil
 }
 
 // streamFrame invokes forwardStream once for one frame and folds every

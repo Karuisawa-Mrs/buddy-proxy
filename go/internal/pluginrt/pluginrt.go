@@ -23,10 +23,14 @@
 // interrupted (or hit the memory limit, or panicked) is discarded, never
 // returned to the pool; later calls compile a fresh runtime and succeed.
 //
-// Streaming forward hooks are exposed through CallStream (stream.go,
+// Streaming forward hooks are exposed through CallStream (strm.go,
 // plan §4 A-path): the host reads the upstream body frame by frame
 // and feeds forwardStream(req, frame, emit); events the plugin emits
 // (emit arg or host.stream.emit) come back to the host as ir.Events.
+// At body EOF the host additionally calls the plugin's optional
+// onStreamEnd(req, emit) export — the stream-finish signal a stateful
+// plugin (e.g. zcode's hold-back rewriter) flushes its held tail
+// through; plugins without the export are unaffected.
 // Forward hooks remain reachable through Call like any other hook,
 // returning their first result value as JSON.
 package pluginrt
