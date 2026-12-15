@@ -1,0 +1,152 @@
+-- 直译自 TS 现行建表（本单不搬历史迁移代码，新库只建最终形状）：
+--   ts-server/lib/store/schema.ts:11-141 createTables（10 表）
+--   ts-server/lib/store/usage.ts:90-123  ensureTable（usage_event + 3 索引）
+--   ts-server/lib/catalog/aggregate.ts:90-132 ensureTables（aggregate_* 3 表 + 1 索引）
+-- 列名/类型/默认值/主键与 TS 逐一对应；行内注释即来源行号。
+
+-- 来源：schema.ts:11-18
+CREATE TABLE IF NOT EXISTS secrets (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  data       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- 来源：schema.ts:19-25
+CREATE TABLE IF NOT EXISTS locks (
+  id     TEXT PRIMARY KEY,
+  holder TEXT NOT NULL,
+  at     INTEGER NOT NULL
+);
+-- 来源：schema.ts:26-32
+CREATE TABLE IF NOT EXISTS cache (
+  id   TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  at   INTEGER NOT NULL
+);
+-- 来源：schema.ts:33-39
+CREATE TABLE IF NOT EXISTS config (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- 来源：schema.ts:42-53（「一行一个账号」，platform 为平台 id）
+CREATE TABLE IF NOT EXISTS provider (
+  id         TEXT PRIMARY KEY,
+  platform   TEXT NOT NULL,
+  alias      TEXT NOT NULL DEFAULT '',
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  weight     INTEGER NOT NULL DEFAULT 100,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- 来源：schema.ts:58-68（客户端会话 → 上游会话映射）
+CREATE TABLE IF NOT EXISTS session_map (
+  upstream          TEXT NOT NULL,
+  client_session_id TEXT NOT NULL,
+  session_id        TEXT NOT NULL,
+  created_at        INTEGER NOT NULL,
+  PRIMARY KEY (upstream, client_session_id)
+);
+-- 来源：schema.ts:70-78（平台层生效策略，一行一个平台）
+CREATE TABLE IF NOT EXISTS platform_policy (
+  platform   TEXT PRIMARY KEY,
+  policy     TEXT NOT NULL DEFAULT 'single',
+  updated_at INTEGER NOT NULL
+);
+-- 来源：schema.ts:99-112（开放平台；models_auto 为留列不读写，见原注释）
+CREATE TABLE IF NOT EXISTS platform (
+  id                 TEXT PRIMARY KEY,
+  label              TEXT NOT NULL,
+  base_url           TEXT NOT NULL,
+  models             TEXT NOT NULL DEFAULT '[]',
+  models_auto        INTEGER NOT NULL DEFAULT 1,
+  traits_from_common INTEGER NOT NULL DEFAULT 1,
+  kind               TEXT NOT NULL DEFAULT 'openai',
+  region             TEXT NOT NULL DEFAULT '',
+  headers            TEXT NOT NULL DEFAULT '[]',
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL
+);
+-- 来源：schema.ts:122-129（人给模型的元数据，主键即读序）
+CREATE TABLE IF NOT EXISTS platform_model_override (
+  platform_id TEXT NOT NULL,
+  model_id    TEXT NOT NULL,
+  data        TEXT NOT NULL,
+  PRIMARY KEY (platform_id, model_id)
+);
+-- 来源：schema.ts:134-140（账号冷却，过期惰性判定）
+CREATE TABLE IF NOT EXISTS cooldown (
+  provider_id TEXT PRIMARY KEY,
+  until_ms    INTEGER NOT NULL,
+  reason      TEXT NOT NULL DEFAULT '',
+  updated_at  INTEGER NOT NULL
+);
+-- 来源：usage.ts:92-113（每条请求一行；day/hour 为本地时区拆分，写入时补）
+CREATE TABLE IF NOT EXISTS usage_event (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts                INTEGER NOT NULL,
+  day               TEXT NOT NULL,
+  hour              INTEGER NOT NULL,
+  upstream_id       TEXT NOT NULL,
+  upstream_model    TEXT NOT NULL,
+  agent_model       TEXT NOT NULL,
+  agent             TEXT NOT NULL,
+  session_id        TEXT NOT NULL DEFAULT '',
+  parent_session_id TEXT NOT NULL DEFAULT '',
+  session_name      TEXT NOT NULL DEFAULT '',
+  agent_name        TEXT NOT NULL DEFAULT '',
+  client            TEXT NOT NULL,
+  ok                INTEGER NOT NULL,
+  status            INTEGER NOT NULL,
+  prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens  INTEGER NOT NULL DEFAULT 0,
+  latency_ms        INTEGER NOT NULL DEFAULT 0,
+  error             TEXT NOT NULL DEFAULT '',
+  upstream_status   INTEGER NOT NULL DEFAULT 0,
+  upstream_message  TEXT NOT NULL DEFAULT ''
+);
+-- 来源：usage.ts:118-119,123
+CREATE INDEX IF NOT EXISTS usage_event_ts ON usage_event (ts);
+CREATE INDEX IF NOT EXISTS usage_event_upstream ON usage_event (upstream_id);
+CREATE INDEX IF NOT EXISTS usage_event_session ON usage_event (session_id);
+-- 来源：aggregate.ts:93-106（聚合路由公布模型，两个可空列无 DEFAULT）
+CREATE TABLE IF NOT EXISTS aggregate_model (
+  id                TEXT PRIMARY KEY,
+  display_name      TEXT NOT NULL,
+  enabled           INTEGER NOT NULL DEFAULT 1,
+  strategy          TEXT NOT NULL DEFAULT 'single',
+  context_window    INTEGER,
+  max_output_tokens INTEGER,
+  reasoning         INTEGER,
+  tool_call         INTEGER,
+  effort_options    TEXT,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL
+);
+-- 来源：aggregate.ts:108-119（外键 ON DELETE CASCADE —— 对应 connection.ts 的 foreign_keys=ON）
+CREATE TABLE IF NOT EXISTS aggregate_target (
+  model_id       TEXT NOT NULL,
+  group_name     TEXT NOT NULL,
+  upstream_model TEXT NOT NULL,
+  weight         INTEGER NOT NULL DEFAULT 1,
+  position       INTEGER NOT NULL DEFAULT 0,
+  enabled        INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (model_id, group_name, upstream_model),
+  FOREIGN KEY (model_id) REFERENCES aggregate_model(id) ON DELETE CASCADE
+);
+-- 来源：aggregate.ts:120
+CREATE INDEX IF NOT EXISTS aggregate_target_model ON aggregate_target (model_id);
+-- 来源：aggregate.ts:121-131
+CREATE TABLE IF NOT EXISTS aggregate_usage (
+  model_id       TEXT NOT NULL,
+  group_name     TEXT NOT NULL,
+  upstream_model TEXT NOT NULL,
+  requests       INTEGER NOT NULL DEFAULT 0,
+  succeeded      INTEGER NOT NULL DEFAULT 0,
+  failed         INTEGER NOT NULL DEFAULT 0,
+  prompt_tokens  INTEGER NOT NULL DEFAULT 0,
+  completion_tokens  INTEGER NOT NULL DEFAULT 0,
+  last_used_at   INTEGER NOT NULL,
+  PRIMARY KEY (model_id, group_name, upstream_model)
+);
