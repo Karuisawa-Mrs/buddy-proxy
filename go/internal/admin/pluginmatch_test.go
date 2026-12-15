@@ -49,7 +49,7 @@ func setPluginActive(t *testing.T, svc *service, id string) {
 	}
 }
 
-// ① 冷启动全 off：九家未启用任何一家，倒挂扫写后 plugin_ids 仍全空。
+// ① 冷启动全 off：未启用任何一家，倒挂扫写后 plugin_ids 仍全空。
 func TestColdStartPluginIDsEmpty(t *testing.T) {
 	svc, host, st := seedPluginTable(t)
 	ctx := context.Background()

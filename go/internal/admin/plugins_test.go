@@ -16,7 +16,7 @@ import (
 	"agentfacade/internal/store"
 )
 
-// 插件启停统一（设计 §2.3/§6）：冷启动九家全 off 识别即编、ACTIVE 播种并重启
+// 插件启停统一（设计 §2.3/§6）：冷启动全 off 识别即编、ACTIVE 播种并重启
 // 保持、OFF 后选路拒绝、能力面按导出名归一。夹具直接扫仓库 plugins/ 真插件。
 
 func realPluginsDir(t *testing.T) string {
@@ -92,8 +92,20 @@ func hasCap(p *adminv1.Plugin, cap adminv1.PluginCapability) bool {
 func TestListPluginsColdStartAllOff(t *testing.T) {
 	svc, host, _ := seedPluginTable(t)
 	plugins := listPlugins(t, svc)
-	if len(plugins) != 10 {
-		t.Fatalf("冷启动 ListPlugins 应回十家，实 %d 家", len(plugins))
+	// 回的集合恰为扫描到的插件目录全集（host.List()）——数量不写死，
+	// 加新插件不改本断言；漏一家或多一家这里对账。
+	wantIDs := []string{}
+	for _, pl := range host.List() {
+		wantIDs = append(wantIDs, pl.Manifest.ID)
+	}
+	gotIDs := []string{}
+	for _, p := range plugins {
+		gotIDs = append(gotIDs, p.GetId())
+	}
+	slices.Sort(wantIDs)
+	slices.Sort(gotIDs)
+	if !slices.Equal(wantIDs, gotIDs) {
+		t.Fatalf("冷启动 ListPlugins 应回扫描全集 %v，实 %v", wantIDs, gotIDs)
 	}
 	for _, p := range plugins {
 		if p.GetState() != adminv1.PluginState_PLUGIN_STATE_OFF {
