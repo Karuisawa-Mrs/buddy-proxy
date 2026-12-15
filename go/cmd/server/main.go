@@ -145,6 +145,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		log.Info("plugins scanned", "count", len(host.List()))
 	}
 	adminPath, adminHandler := admin.NewServer(admin.Server{
+		Token:     token,
 		Providers: st,
 		Plugins:   host,
 	})

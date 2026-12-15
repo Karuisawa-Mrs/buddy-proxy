@@ -28,7 +28,10 @@ package admin
 
 import (
 	"context"
+	"crypto/subtle"
+	"errors"
 	"net/http"
+	"strings"
 
 	"connectrpc.com/connect"
 
@@ -55,6 +58,14 @@ type PluginLister interface {
 // be nil: the corresponding RPC then answers an empty list (never an
 // error) — an unwired read face is "nothing to show", not a failure.
 type Server struct {
+	// Token is the panel token (TS lib/admin/token.ts: <dataDir>/admin-token,
+	// 32 random bytes hex). Every AdminService Connect call must carry it in
+	// the Authorization header (see authInterceptor). Empty means the caller
+	// never wired a token: the interceptor then rejects every call
+	// (fail-closed) rather than letting an unwired face open unauthenticated
+	// — TS has no such state, adminToken() generates on demand, so there is
+	// no "unconfigured ⇒ open" behavior to mirror.
+	Token string
 	Providers ProviderReader
 	Plugins   PluginLister
 	// RestartHook, when set, replaces the process exit RestartSystem
@@ -80,8 +91,48 @@ func serviceVersion() string {
 // cmd/server. opts are forwarded to the generated registation
 // (interceptors), keeping the brief's registy-shaped slot open
 // without inventing a type connect-go does not have.
+//
+// The token check is installed here, ahead of any caller interceptor:
+// TS checks the panel token before the handler runs (lib/runtime/
+// console.ts connectMiddleware → checkAdminToken against the
+// Authorization header), so no AdminService method is reachable
+// without it. deps.Token empty fails closed (see Server.Token).
 func NewServer(deps Server, opts ...connect.HandlerOption) (path string, handler http.Handler) {
+	opts = append([]connect.HandlerOption{connect.WithInterceptors(authInterceptor(deps.Token))}, opts...)
 	return v1connect.NewAdminServiceHandler(&service{deps: deps}, opts...)
+}
+
+// authInterceptor rejects a unary call whose Authorization header does not
+// carry the expected panel token, before the handler runs — TS
+// lib/runtime/console.ts unauthorized(): 401 {"code":"unauthenticated",
+// "message":"访问令牌不正确。"}. As a connect.CodeUnauthenticated error the
+// Connect codec renders exactly that shape (HTTP 401, code unauthenticated).
+// AdminService is unary-only, so no streaming wrap is needed.
+func authInterceptor(expected string) connect.Interceptor {
+	return connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			if !validAdminToken(req.Header().Get("Authorization"), expected) {
+				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("访问令牌不正确。"))
+			}
+			return next(ctx, req)
+		}
+	})
+}
+
+// validAdminToken mirrors TS checkAdminToken (lib/admin/token.ts): the raw
+// Authorization value, trimmed; a leading "Bearer" (case-insensitive) plus
+// any following spaces is dropped when present, so both "Bearer <token>"
+// and the bare token pass; the comparison is constant-time and false for an
+// empty given token or an empty expected one (fail-closed, see Server.Token).
+func validAdminToken(raw, expected string) bool {
+	raw = strings.TrimSpace(raw)
+	if len(raw) >= len("Bearer") && strings.EqualFold(raw[:len("Bearer")], "Bearer") {
+		raw = strings.TrimSpace(raw[len("Bearer"):])
+	}
+	if raw == "" || expected == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(raw), []byte(expected)) == 1
 }
 
 // service adapts Server to the generated AdminServiceHandler. The
