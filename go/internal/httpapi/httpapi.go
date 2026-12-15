@@ -57,6 +57,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -85,6 +88,11 @@ type Server struct {
 	Routing        *pipeline.Catalog
 	RoutingSelector routing.Selector
 	AdminToken string
+	// PanelDist, when non-empty, is the built panel directory (web/dist)
+	// served under /admin/ — the TS staticMiddleware face. Empty → no
+	// panel routes at all: /admin/* falls to the 404 catch-all, exactly
+	// TS's hasWebDist() gate.
+	PanelDist string
 	Logger     *slog.Logger
 }
 
@@ -168,6 +176,16 @@ func (s *Server) Handler() http.Handler {
 	// "unimplemented"; anything else → 401. Replaced by the real Connect
 	// admin service in a later order.
 	r.Post("/agentfacade.admin.v1.AdminService/{method}", s.probe)
+	// Panel static hosting (TS console.ts staticMiddleware): /admin →
+	// /admin/, files under PanelDist, SPA fallback to index.html; the
+	// /assets/ root spelling too (base="/" builds). No admin token on
+	// the static face, same as TS — the token gate is the SPA's login
+	// screen over the Connect API, not the file door.
+	if s.PanelDist != "" {
+		r.Get("/admin", s.panelRedirect)
+		r.Get("/admin/*", s.panelStatic)
+		r.Get("/assets/*", s.panelStatic)
+	}
 	// Dedicated endpoints (plan §5.1 直通分界, C 档): route stubs only
 	// (501 + log), never forwarded, never billed. The five named
 	// families first — images / embeddings / rerank / audio / decisions —
@@ -291,6 +309,94 @@ func (s *Server) stub(w http.ResponseWriter, r *http.Request) {
 			"message": fmt.Sprintf("%s %s is not implemented in this step (route opening only; forwarding and billing land when a real client needs it)", r.Method, r.URL.Path),
 		},
 	})
+}
+
+// panelRedirect lands /admin on /admin/ so the SPA's relative asset
+// paths resolve (TS console.ts same rule).
+func (s *Server) panelRedirect(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/admin/", http.StatusFound)
+}
+
+// panelStatic serves PanelDist under /admin/ (and the root /assets/
+// spelling): a real file is served as-is; a missing path falls back to
+// index.html only on a deep link (GET, no file extension), while a
+// missing asset answers 404 — HTML served as a script hides the real
+// error behind a MIME complaint (TS console.ts staticMiddleware).
+func (s *Server) panelStatic(w http.ResponseWriter, r *http.Request) {
+	spa := strings.HasPrefix(r.URL.Path, "/admin/")
+	rel := ""
+	if spa {
+		rel = strings.TrimPrefix(r.URL.Path, "/admin/")
+	} else if strings.HasPrefix(r.URL.Path, "/assets/") {
+		rel = strings.TrimPrefix(r.URL.Path, "/")
+	}
+	rel = strings.TrimPrefix(rel, "/")
+	if rel == "" || strings.HasSuffix(rel, "/") {
+		rel += "index.html"
+	}
+	target := filepath.Join(s.PanelDist, filepath.FromSlash(rel))
+	// Never escape the panel root.
+	if target != s.PanelDist && !strings.HasPrefix(target, s.PanelDist+string(filepath.Separator)) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+		return
+	}
+	if fi, err := os.Stat(target); err == nil && fi.IsDir() {
+		target = filepath.Join(target, "index.html")
+	}
+	if _, err := os.Stat(target); err == nil {
+		servePanelFile(w, r, target)
+		return
+	}
+	// Missing: deep links (GET/HEAD under /admin/, no extension) fall
+	// back to index.html; everything else is a plain 404.
+	if !spa || (r.Method != http.MethodGet && r.Method != http.MethodHead) || path.Ext(rel) != "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	index := filepath.Join(s.PanelDist, "index.html")
+	if _, err := os.Stat(index); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	servePanelFile(w, r, index)
+}
+
+// servePanelFile writes one panel file with the TS console.ts suffix
+// table's content type and cache rule (index.html: no-cache; other
+// fingerprinted files: public, max-age=3600).
+func servePanelFile(w http.ResponseWriter, r *http.Request, target string) {
+	ctype, ok := panelContentTypes[strings.ToLower(path.Ext(target))]
+	if !ok {
+		ctype = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ctype)
+	if strings.HasSuffix(target, "index.html") {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
+	http.ServeFile(w, r, target)
+}
+
+var panelContentTypes = map[string]string{
+	".html":        "text/html; charset=utf-8",
+	".js":          "text/javascript; charset=utf-8",
+	".mjs":         "text/javascript; charset=utf-8",
+	".css":         "text/css; charset=utf-8",
+	".json":        "application/json; charset=utf-8",
+	".map":         "application/json; charset=utf-8",
+	".svg":         "image/svg+xml",
+	".png":         "image/png",
+	".jpg":         "image/jpeg",
+	".jpeg":        "image/jpeg",
+	".gif":         "image/gif",
+	".ico":         "image/x-icon",
+	".webp":        "image/webp",
+	".woff":        "font/woff",
+	".woff2":       "font/woff2",
+	".ttf":         "font/ttf",
+	".txt":         "text/plain; charset=utf-8",
+	".webmanifest": "application/manifest+json",
 }
 
 // notFound is chi's catch-all for unmatched paths: 404 in the local

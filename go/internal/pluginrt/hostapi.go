@@ -260,9 +260,10 @@ func (c *callHolder) doFetch(ctx context.Context, m Manifest, rawURL string, opt
 			return moejs.Null(), fmt.Errorf("host.http.fetch: response body too large (>%d bytes)", maxFetchBody)
 		}
 		return c.rt.FromGo(map[string]any{
-			"status":  resp.Status,
-			"headers": headerMap(resp.Header),
-			"body":    string(data),
+			"status":   resp.Status,
+			"headers":  headerMap(resp.Header),
+			"body":     string(data),
+			"bodyText": string(data),
 		})
 	}
 }

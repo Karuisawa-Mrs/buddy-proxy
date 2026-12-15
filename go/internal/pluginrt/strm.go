@@ -409,3 +409,151 @@ func streamFrameOf(line string) (string, bool) {
 	}
 	return line, true
 }
+
+// ErrHookMissing: the named plugin has no such export. CallForward
+// returns it wrapped so callers (pipeline) can fall back to the
+// forwardStream surface instead of surfacing a hard failure.
+var ErrHookMissing = errors.New("pluginrt: hook not exported")
+
+// HasHook reports whether pluginID's compiled module exports hook.
+// It reads the module's static export list (moejs Module.Exports) —
+// no runtime checkout, no hook execution — so a caller can probe
+// "does this plugin export forward?" before choosing a surface.
+// Unknown plugin: false. A failed (non-active) plugin also reports
+// false: its exports are not trustworthy until Reload fixes it.
+func (h *Host) HasHook(pluginID, hook string) bool {
+	h.mu.RLock()
+	e, ok := h.byID[pluginID]
+	h.mu.RUnlock()
+	if !ok || e.plugin.State != StateActive || e.mod == nil {
+		return false
+	}
+	for _, name := range e.mod.Exports() {
+		if name == hook {
+			return true
+		}
+	}
+	return false
+}
+
+// CallForward runs a plugin's whole-request forward hook — the
+// self-fetching surface, CallStream's single-shot sibling:
+//
+//		forward(req, emit)
+//
+//	  - req is the whole request as plain JSON data (same shape
+//	    CallStream passes to forwardStream per frame).
+//	  - emit(eventJSON) hands one translated event back to the
+//	    host, exactly as in CallStream — the same emit function is
+//	    also installed as host.<MASKED_USER_ID_001>eam.emit for the duration of
+//	    the call, and events decode through the same <MASKED_USER_ID_001>eamState
+//	    path (malformed event = ErrBadEventFrame, sink error stops
+//	    the call and bubbles verbatim).
+//	  - The hook's return value is read for its {status} field
+//	    (the plugins' documented {status, upstreamMaxTokens,
+//	    upstreamError?} reply); a missing/unparseable status reads
+//	    as 200 — the events already delivered are the reply, the
+//	    status is bookkeeping. A JS throw is wrapped like
+//	    CallStream's frame failures; a rejected promise keeps the
+//	    runtime, a pending one discards it. The whole call runs
+//	    under one CallTimeout window (forward does its own fetch
+//	    internally, so per-frame windows make no sense here).
+//
+// No forward export: ErrHookMissing (wrapped) — never silent, so
+// the caller can degrade to forwardStream deliberately. The
+// account for host.store comes from WithAccount(ctx), as with
+// CallStream.
+func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte, sink func(ir.Event) error) (int, error) {
+	if sink == nil {
+		return 0, errors.New("pluginrt: CallForward: nil sink")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.mu.RLock()
+	e, ok := h.byID[pluginID]
+	h.mu.RUnlock()
+	if !ok {
+		return 0, fmt.Errorf("%w: %q", ErrPluginNotFound, pluginID)
+	}
+	if e.plugin.State != StateActive {
+		if e.plugin.Err != nil {
+			return 0, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.plugin.State, e.plugin.Err)
+		}
+		return 0, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.plugin.State)
+	}
+	hk, err := e.mod.Hook("forward")
+	if err != nil {
+		return 0, fmt.Errorf("%w: plugin %q hook %q: %v", ErrHookMissing, pluginID, "forward", err)
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, h.callTimeout())
+	defer cancel()
+
+	pr, err := h.checkout(callCtx, e)
+	if err != nil {
+		return 0, fmt.Errorf("pluginrt: plugin %q runtime: %w", pluginID, err)
+	}
+	pr.holder.ctx = callCtx
+	pr.holder.accountID = accountFromContext(ctx)
+
+	st := &streamState{pluginID: pluginID, sink: sink}
+	emitVal := pr.rt.Function("emit", 1, func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		return st.emit(pr.rt, args)
+	})
+	merged := h.hostObject(pr.holder)
+	merged["stream"] = map[string]any{"emit": emitVal}
+	if err := pr.rt.SetGlobal("host", merged); err != nil {
+		h.returnRuntime(pr, true)
+		return 0, fmt.Errorf("pluginrt: plugin %q forward: install host.stream: %w", pluginID, err)
+	}
+	finish := func(discard bool, status int, ferr error) (int, error) {
+		h.finishStream(pr, st, discard)
+		return status, ferr
+	}
+
+	var reqVal moejs.Value
+	if len(reqJSON) == 0 {
+		reqVal = moejs.Null()
+	} else {
+		v, perr := pr.rt.ParseJSON(reqJSON)
+		if perr != nil {
+			return finish(false, 0, fmt.Errorf("pluginrt: plugin %q forward: req: %w", pluginID, perr))
+		}
+		reqVal = v
+	}
+
+	stop := context.AfterFunc(callCtx, func() { pr.rt.Interrupt(callCtx.Err()) })
+	res, err := pr.rt.Call(hk, reqVal, emitVal)
+	stop()
+	if err != nil {
+		h.finishStream(pr, st, discardAfter(err))
+		if st.fatal != nil {
+			return 0, st.fatal
+		}
+		return 0, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "forward", err)
+	}
+	if st.fatal != nil {
+		return finish(false, 0, st.fatal)
+	}
+	if pstate, result, isPromise := moejs.PromiseResult(res); isPromise {
+		switch pstate {
+		case moejs.PromiseFulfilled:
+			res = result
+		case moejs.PromiseRejected:
+			return finish(false, 0, fmt.Errorf("pluginrt: plugin %q hook %q rejected: %s",
+				pluginID, "forward", rejectReason(pr.rt, result)))
+		default:
+			return finish(true, 0, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "forward", ErrHookPending))
+		}
+	}
+	status := 200
+	if res.IsObject() {
+		if v, gerr := pr.rt.Get(res, "status"); gerr == nil && v.IsNumber() {
+			if n := v.AsNumber(); n > 0 {
+				status = int(n)
+			}
+		}
+	}
+	return finish(false, status, nil)
+}

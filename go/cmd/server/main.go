@@ -47,6 +47,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"encoding/json"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -61,6 +62,7 @@ import (
 	"agentfacade/internal/httpapi"
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/pluginrt"
+	"agentfacade/internal/routing"
 	"agentfacade/internal/store"
 )
 
@@ -125,10 +127,17 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	// Plugin host: scan plugins/ (repo-relative and data-dir-relative)
 	// plus FACADE_PLUGINS_DIR when set. Scan failure never refuses
 	// serving: the static path keeps working without plugins.
-	host := pluginrt.NewHost(pluginsDirs(cfg.dataDir), pluginrt.HostOptions{
+	hostOpts := pluginrt.HostOptions{
 		Logger:        log,
 		AllowInternal: true, // local upstreams in dev/smoke; prod allowlist tightens later
-	})
+	}
+	if st != nil {
+		// GAP-3: plugins read their account-scoped state through
+		// host.<MASKED_USER_ID_001>eam host.store; without a store every read misses and the
+		// quota faces collapse to unknown.
+		hostOpts.Store = pluginStoreOf(st)
+	}
+	host := pluginrt.NewHost(pluginsDirs(cfg.dataDir), hostOpts)
 	pipe := &pipeline.Pipe{Upstream: up, Host: host}
 	if serr := host.Scan(context.Background()); serr != nil {
 		log.Warn("plugin scan failed; static forwarding only", "error", serr.Error())
@@ -144,6 +153,8 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		Upstream:   up,
 		Routing:    catalog,
 		AdminToken: token,
+		PanelDist:  panelDistDir(),
+		RoutingSelector: routingSelectorOf(st, log),
 		Logger:     log,
 		// Routing injection point: catalog candidates + Selector
 		// resolve per request in httpapi; the static Upstream above
@@ -276,6 +287,25 @@ func ensureAdminToken(dir string) (string, error) {
 	return tok, nil
 }
 
+// panelDistDir resolves the built panel directory handed to httpapi:
+// $FACADE_PANEL_DIST when set, else the repo's web/dist relative to the
+// working directory (worktree root when run from there — the TS
+// hasWebDist gate: no index.html there means no panel routes at all,
+// and the API keeps working the same).
+func panelDistDir() string {
+	if v := strings.TrimSpace(os.Getenv("FACADE_PANEL_DIST")); v != "" {
+		if st, err := os.Stat(filepath.Join(v, "index.html")); err == nil && !st.IsDir() {
+			return v
+		}
+		return ""
+	}
+	candidate := filepath.Join("web", "dist")
+	if st, err := os.Stat(filepath.Join(candidate, "index.html")); err == nil && !st.IsDir() {
+		return candidate
+	}
+	return ""
+}
+
 // pluginsDirs lists the plugin scan directories: FACADE_PLUGINS_DIR
 // (colon-separated) first when set, then ./plugins relative to the
 // working directory and relative to the data dir's parent (the repo
@@ -300,3 +330,129 @@ func pluginsDirs(dataDir string) []string {
 	}
 	return dirs
 }
+
+// pluginStoreOf adapts the store cache face to pluginrt.StoreIface
+// (GAP-3): host.store.get(key) reads cache row
+// "<accountID>:<key>" — plugin code addresses only its own
+// account's slice (CallForAccount binds the account), and the
+// row id keeps different accounts' same-named keys apart.
+// Get of a missing row resolves empty (hostapi maps empty to
+// null); Set writes the whole JSON value back.
+type pluginStore struct{ st *store.Store }
+
+func pluginStoreOf(st *store.Store) pluginrt.StoreIface { return pluginStore{st: st} }
+
+func (s pluginStore) Get(ctx context.Context, accountID, key string) (json.RawMessage, error) {
+	row, ok, err := s.st.GetCache(ctx, accountScopedKey(accountID, key))
+	if err != nil || !ok {
+		return nil, err
+	}
+	return json.RawMessage(row.Data), nil
+}
+
+func (s pluginStore) Set(ctx context.Context, accountID, key string, v json.RawMessage) error {
+	return s.st.SetCache(ctx, accountScopedKey(accountID, key), string(v))
+}
+
+func accountScopedKey(accountID, key string) string {
+	if accountID == "" {
+		return key
+	}
+	return accountID + ":" + key
+}
+
+// routingSelectorOf wires the binary's routing selector (GAP-2).
+// The root route has always been fallback+RootDegradeAll; when
+// any platform carries the expiry_first policy the selector
+// becomes OrderExpiry with the same degrade set (every failure
+// except client-gone moves on — the root predicate), and the
+// KeyProvider ranks candidates by their balance snapshot:
+// quota:<accountId> cache rows written by the quota sweeper.
+// A candidate whose snapshot is missing, unparseable, or
+// carries no readable expiry reads unknown (ok=false) and
+// ranks behind every readable one — unknown ≠ broke, per the
+// routing.OrderExpiry contract. The policy word is read at
+// startup: a platform flipped to expiry_first takes effect on
+// the next gateway restart (the selector is process-wide; a
+// per-request policy read belongs with the per-platform policy
+// engine, not this root-route seam).
+func routingSelectorOf(st *store.Store, log *slog.Logger) routing.Selector {
+	base := pipeline.DefaultRoutingSelector()
+	if st == nil {
+		return base
+	}
+	policies, err := st.ListPlatformPolicies(context.Background())
+	if err != nil {
+		if log != nil {
+			log.Warn("routing: platform policy read failed; fallback selector", "error", err.Error())
+		}
+		return base
+	}
+	hasExpiry := false
+	for _, p := range policies {
+		if p == "expiry_first" {
+			hasExpiry = true
+			break
+		}
+	}
+	if !hasExpiry {
+		return base
+	}
+	return routing.Selector{
+		Order:    routing.OrderExpiry,
+		Degrade:  routing.RootDegradeAll,
+		Affinity: routing.AffinityOff,
+		KeyProvider: func(c routing.Candidate) (float64, bool) {
+			return expiryKeyOf(st, c, log)
+		},
+	}
+}
+
+// expiryKeyOf reads one candidate's expiry ranking key from its
+// quota snapshot. The key is the balance's next-expiry moment
+// (small = expires sooner = picked sooner, TS orderByBalance);
+// a balance with nothing expiring reads the far-future sentinel
+// so it ranks behind every expiring one but ahead of unknowns.
+func expiryKeyOf(st *store.Store, c routing.Candidate, log *slog.Logger) (float64, bool) {
+	tgt, ok := c.Payload.(pipeline.Target)
+	if !ok || tgt.AccountRef == "" {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	row, found, err := st.GetCache(ctx, "quota:"+tgt.AccountRef)
+	if err != nil {
+		if log != nil {
+			log.Warn("routing: quota snapshot read failed; candidate ranks unknown",
+				"account", tgt.AccountRef, "error", err.Error())
+		}
+		return 0, false
+	}
+	if !found {
+		return 0, false
+	}
+	var probe struct {
+		State   string `json:"state"`
+		Balance *struct {
+			NextExpiryAt int64   `json:"nextExpiryAt"`
+			ExpiringCny  float64 `json:"expiringCny"`
+		} `json:"balance"`
+	}
+	if err := json.Unmarshal([]byte(row.Data), &probe); err != nil {
+		return 0, false
+	}
+	if probe.Balance == nil {
+		return 0, false
+	}
+	if probe.Balance.ExpiringCny > 0 && probe.Balance.NextExpiryAt > 0 {
+		return float64(probe.Balance.NextExpiryAt), true
+	}
+	// Nothing expiring (principal/credits): readable, ranks last
+	// among readables — ahead of unknown, behind every expiring.
+	return float64(permanentExpirySentinel), true
+}
+
+// permanentExpirySentinel ranks "nothing expires" balances
+// behind every expiring one (TS orderByBalance: principal goes
+// last). Far future, past any real lot expiry.
+const permanentExpirySentinel = int64(4102444800000) // 2100-01-01T00:00:00Z ms

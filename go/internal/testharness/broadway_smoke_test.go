@@ -1,18 +1,18 @@
 // B 档黑盒代表路（方案 5.2）：约 20 条代表路对 Go 版真跑。
 //
-// 口径：每条断言写「应该发生什么」，不写函数返回。能达成的按设计断言；
-// binary 现形状达不到的（下三条为本单实测新发现，报告里逐条登记）按
-// 「实际发生什么」断言并在注释里标 GAP，修复落地后这些断言应改为设计口径：
+// 口径：每条断言写「应该发生什么」，不写函数返回。
 //
-//	GAP-1 provider 行走 plugin 路时宿主只调 forwardStream 不调插件 forward
-//	      自取面：插件自组请求（路径/头/会话/system 重写）不可达，宿主按
-//	      方言默认路径裸发；无插件的平台行误走 plugin 路报 plugin not found。
-//	GAP-2 binary 固定 fallback Selector，无 expiry KeyProvider 接线：
-//	      expiry_first 对外重排在 binary 面不可达（进程内接线可达，单测其一）。
-//	GAP-3 pluginrt host.http.fetch 回传 {status,headers,body}，tokenrhythm
-//	      插件读 r.bodyText：钱包读回文本为空，明细面四态不可达（ok/no_quota
-//	      在真链上读不到）；另 host.store 未注入 binary（Store=nil），
-//	      插件 store 读恒空。
+// GAP-1/2/3 三条缺口已修复（2026-12-15），对应断言已改到目标口径：
+//
+//	GAP-1 pipeline ForwardViaPlugin 先试插件 forward 自取面
+//	      （HasHook 探针，ErrHookMissing 回退 forwardStream）；
+//	      无插件登记的平台行不走 plugin 路（UsePlugin 按注册表判）。
+//	GAP-2 binary 按 platform_policy 含 expiry_first 装配
+//	      OrderExpiry Selector，KeyProvider 读 quota:<accountId>
+//	      快照的 balance.nextExpiryAt（读不到=unknown 排最后）。
+//	GAP-3 host.http.fetch 回传补 bodyText（与 body 同值），
+//	      binary 注入 host.store（store cache 面）；tokenrhythm
+//	      插件读 bodyText 处加 body 回退。
 //
 // 入口分工：①冒烟四件 + ②厂商代表路走真二进制 spawn（testharness）；
 // ③策略两条走进程内 httpapi.Server+真 Catalog.Select（Published 静态候选，
@@ -40,7 +40,9 @@ import (
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/routing"
+	"agentfacade/internal/store"
 	"agentfacade/internal/testharness"
+	"time"
 )
 
 // ── 二进制构建（TestMain 一次） ─────────────────────────────────────────────
@@ -288,12 +290,13 @@ func TestSmokeVendorChatEntryForwardsShape(t *testing.T) {
 	}
 }
 
-// tokenrhythm 明细面（额度四态经 quotaProbe）：现状 store 未注入 binary
-// 且 fetch 回传键名与插件读法不合（GAP-3），真链上 quotaProbe 恒落
-// unknown/missing 一侧——断言据实：插件能被宿主调起、返回四态词汇之一，
-// 且不因缺 store 而崩网关。明细面 ok/no_quota 待 GAP-3 修复后改口径。
+// tokenrhythm 明细面（额度经 quotaProbe）：GAP-3 修复后 host.store
+// 可达、fetch 回传带 bodyText——无凭据账号的确定性答案是 missing
+// （插件读不到凭据键 →「这个账号还没有账号密码」），不再是
+// unknown。ok/no_quota 需要真上游会话（钱包接口在插件写死的
+// API_BASE 上），fake 不可达，不在此断。
 func TestSmokeTokenrhythmQuotaProbeViaHost(t *testing.T) {
-	host := pluginrt.NewHost([]string{filepath.Join(repoRoot(t), "plugins", "tokenrhythm")}, pluginrt.HostOptions{AllowInternal: true})
+	host := pluginrt.NewHost([]string{filepath.Join(repoRoot(t), "plugins", "tokenrhythm")}, pluginrt.HostOptions{AllowInternal: true, Store: quotaTestStoreOf(t)})
 	if err := host.Scan(context.Background()); err != nil {
 		t.Fatalf("scan tokenrhythm plugin: %v", err)
 	}
@@ -313,10 +316,12 @@ func TestSmokeTokenrhythmQuotaProbeViaHost(t *testing.T) {
 	if !known[probe.State] {
 		t.Fatalf("quotaProbe state = %q, want one of the seven TS states (raw %s)", probe.State, raw)
 	}
-	// 现状无 host.store 绑定（GAP-3）时插件回答 unknown 而非 missing：
-	// 明细面四态里「没问过」的可达形态是 unknown，修复 store 注入后应改口径。
-	if probe.State != "unknown" {
-		t.Fatalf("quotaProbe with no host store binding = %q (%q), want unknown", probe.State, probe.Message)
+	// GAP-3 目标口径：store 已注入（quotaTestStore 与 binary 的
+	// pluginStoreOf 同键形）时，无凭据账号回答 missing——插件真读
+	// 到了 store 并判「还没有账号密码」；unknown 只剩给真读不到
+	// 的失败面（网络/401/限流），无凭据不再落这里。
+	if probe.State != "missing" {
+		t.Fatalf("quotaProbe with bound host store and no credential = %q (%q), want missing", probe.State, probe.Message)
 	}
 }
 
@@ -458,5 +463,237 @@ func TestSmokePolicyExpiryFirstReorders(t *testing.T) {
 	}
 	if len(early.Requests()) != 1 {
 		t.Fatalf("early-expiring upstream got %d requests, want 1", len(early.Requests()))
+	}
+}
+
+// ── GAP-1/2/3 目标口径（三条修复后改断言，真二进制面） ──────────────────────
+
+// quotaTestStore 是进程内 host 的 store 面：与 binary 的
+// pluginStoreOf（cmd/server）同键形——cache 行 "<account>:<key>"。
+// 空库即真实形状：无凭据键 → 插件判 missing。
+type quotaTestStore struct{ st *store.Store }
+
+func quotaTestStoreOf(t *testing.T) *quotaTestStore {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate test store: %v", err)
+	}
+	return &quotaTestStore{st: st}
+}
+
+func (s *quotaTestStore) Get(ctx context.Context, accountID, key string) (json.RawMessage, error) {
+	id := key
+	if accountID != "" {
+		id = accountID + ":" + key
+	}
+	row, ok, err := s.st.GetCache(ctx, id)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return json.RawMessage(row.Data), nil
+}
+
+func (s *quotaTestStore) Set(ctx context.Context, accountID, key string, v json.RawMessage) error {
+	id := key
+	if accountID != "" {
+		id = accountID + ":" + key
+	}
+	return s.st.SetCache(ctx, id, string(v))
+}
+
+// seedGatewayStore 在 dir 建库并种行后关库（网关自己再开）。
+// platform 模板行决定 kind/base 落点（ListProviders join platform 表）。
+func seedGatewayStore(t *testing.T, dir string, seed func(ctx context.Context, st *store.Store)) {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open seed store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate seed store: %v", err)
+	}
+	seed(ctx, st)
+}
+
+// GAP-1 forward 优先：导出 forward 的插件行走 plugin 路时宿主调
+// 插件 forward 自取面（插件自组请求、自己 emit 事件），宿主静态
+// 转发面不被打中。判据：回复文本来自插件 emit、且 fake 上游零请求。
+// 变异（改回只调 forwardStream）：该插件无 forwardStream 导出 →
+// CallStream 报错 → 非 200，本条必红。
+func TestSmokePluginForwardSelfFetch(t *testing.T) {
+	plugDir := t.TempDir()
+	plugSrc := "export const manifest = { id: \"gap1fake\", api: \"^1\", label: \"GAP1 fake\" };\n" +
+		"export async function forward(req, emit) {\n" +
+		"  emit({ Kind: 1, Text: \"gap1-forward-ok\" });\n" +
+		"  emit({ Kind: 3, Stop: \"stop\" });\n" +
+		"  return { status: 200 };\n" +
+		"}\n"
+	if err := os.WriteFile(filepath.Join(plugDir, "index.js"), []byte(plugSrc), 0o644); err != nil {
+		t.Fatalf("write fake plugin: %v", err)
+	}
+	up := chatFake(t)
+	dataDir := t.TempDir()
+	seedGatewayStore(t, dataDir, func(ctx context.Context, st *store.Store) {
+		now := time.Now()
+		if err := st.InsertPlatform(ctx, store.PlatformRow{
+			ID: "gap1fake", Label: "GAP1 fake", BaseURL: up.URL(), Kind: "openai",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed platform: %v", err)
+		}
+		if err := st.UpsertProvider(ctx, store.ProviderRow{
+			ID: "gap1-acct", Platform: "gap1fake", Enabled: true, Weight: 10,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed provider: %v", err)
+		}
+	})
+	gw, err := testharness.StartGateway(t, testharness.ExecOptions{
+		Binary: gwBin, DataDir: dataDir,
+		Env: map[string]string{"FACADE_PLUGINS_DIR": plugDir},
+	})
+	if err != nil {
+		t.Fatalf("StartGateway: %v\n--- child log ---\n%s", err, gwLogTail(err))
+	}
+	defer gw.Stop()
+	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/v1/chat/completions",
+		map[string]any{"model": "m", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
+	if status != 200 {
+		t.Fatalf("POST chat via plugin forward = %d (%s), want 200 from plugin self-fetch", status, body)
+	}
+	if !strings.Contains(string(body), "gap1-forward-ok") {
+		t.Fatalf("reply = %s, want plugin-forward emitted text", body)
+	}
+	if n := len(up.Requests()); n != 0 {
+		t.Fatalf("fake upstream got %d requests, want 0 (plugin forward owns the fetch)", n)
+	}
+}
+
+// GAP-1 后半：无插件登记的平台行（platform 名下没有插件）不走
+// plugin 路——静态转发面直达上游，不再报 plugin not found 502。
+func TestSmokeNoPluginPlatformUsesStaticForward(t *testing.T) {
+	up := chatFake(t)
+	dataDir := t.TempDir()
+	seedGatewayStore(t, dataDir, func(ctx context.Context, st *store.Store) {
+		now := time.Now()
+		if err := st.InsertPlatform(ctx, store.PlatformRow{
+			ID: "noplug", Label: "no plugin", BaseURL: up.URL(), Kind: "openai",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed platform: %v", err)
+		}
+		if err := st.UpsertProvider(ctx, store.ProviderRow{
+			ID: "noplug-acct", Platform: "noplug", Enabled: true, Weight: 10,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed provider: %v", err)
+		}
+	})
+	gw, err := testharness.StartGateway(t, testharness.ExecOptions{
+		Binary: gwBin, DataDir: dataDir,
+		Env: map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("StartGateway: %v\n--- child log ---\n%s", err, gwLogTail(err))
+	}
+	defer gw.Stop()
+	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/v1/chat/completions",
+		map[string]any{"model": "m", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
+	if status != 200 {
+		t.Fatalf("POST chat via no-plugin platform = %d (%s), want 200 from static forward", status, body)
+	}
+	if !strings.Contains(string(body), "chat-ok") {
+		t.Fatalf("reply = %s, want upstream text via static forward", body)
+	}
+	if n := len(up.Requests()); n != 1 {
+		t.Fatalf("fake upstream got %d requests, want 1 (static forward reached it)", n)
+	}
+}
+
+// GAP-2 binary 面：platform_policy=expiry_first 时 binary 装配
+// OrderExpiry + KeyProvider（读 quota:<accountId> 快照的
+// balance.nextExpiryAt）——晚到期高权重账号排在先到期账号后面，
+// 首选先到期账号的上游。快照缺失账号排最后（unknown≠broke）。
+func TestSmokeBinaryExpiryFirstReorders(t *testing.T) {
+	late := fakeupstream.StartWithHandler(t, func(req fakeupstream.CapturedRequest) *fakeupstream.Response {
+		return &fakeupstream.Response{Status: 200, Body: `{"id":"cL","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"late-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
+	})
+	early := fakeupstream.StartWithHandler(t, func(req fakeupstream.CapturedRequest) *fakeupstream.Response {
+		return &fakeupstream.Response{Status: 200, Body: `{"id":"cE","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"early-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
+	})
+	dataDir := t.TempDir()
+	seedGatewayStore(t, dataDir, func(ctx context.Context, st *store.Store) {
+		now := time.Now()
+		// BaseURL 是 platform 属性（ListProviders join platform 表）：
+		// 两账号各一个平台行（同 policy），地址各落各行。
+		if err := st.InsertPlatform(ctx, store.PlatformRow{
+			ID: "expplat-late", Label: "expiry late", BaseURL: late.URL(), Kind: "openai",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed late platform: %v", err)
+		}
+		if err := st.InsertPlatform(ctx, store.PlatformRow{
+			ID: "expplat-early", Label: "expiry early", BaseURL: early.URL(), Kind: "openai",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed early platform: %v", err)
+		}
+		if err := st.SetPlatformPolicy(ctx, "expplat-late", "expiry_first"); err != nil {
+			t.Fatalf("seed late policy: %v", err)
+		}
+		if err := st.SetPlatformPolicy(ctx, "expplat-early", "expiry_first"); err != nil {
+			t.Fatalf("seed early policy: %v", err)
+		}
+		// late 权重高、输入序在前；early 到期早。expiry key 决定首选。
+		if err := st.UpsertProvider(ctx, store.ProviderRow{
+			ID: "late-acct", Platform: "expplat-late", Enabled: true, Weight: 100,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed late provider: %v", err)
+		}
+		if err := st.UpsertProvider(ctx, store.ProviderRow{
+			ID: "early-acct", Platform: "expplat-early", Enabled: true, Weight: 10,
+			CreatedAt: now.Add(time.Second), UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed early provider: %v", err)
+		}
+		snap := func(expiresAt int64) string {
+			return fmt.Sprintf(`{"state":"ok","balance":{"availableCny":10,"currency":"CNY","nextExpiryAt":%d,"expiringCny":5}}`, expiresAt)
+		}
+		if err := st.SetCache(ctx, "quota:late-acct", snap(4102444800000)); err != nil {
+			t.Fatalf("seed late snapshot: %v", err)
+		}
+		if err := st.SetCache(ctx, "quota:early-acct", snap(1893456000000)); err != nil {
+			t.Fatalf("seed early snapshot: %v", err)
+		}
+	})
+	gw, err := testharness.StartGateway(t, testharness.ExecOptions{
+		Binary: gwBin, DataDir: dataDir,
+		Env: map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("StartGateway: %v\n--- child log ---\n%s", err, gwLogTail(err))
+	}
+	defer gw.Stop()
+	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/v1/chat/completions",
+		map[string]any{"model": "m", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
+	if status != 200 {
+		t.Fatalf("POST chat binary expiry = %d (%s), want 200", status, body)
+	}
+	if !strings.Contains(string(body), "early-ok") {
+		t.Fatalf("reply = %s, want earliest-expiring account's text (binary expiry_first)", body)
+	}
+	if n := len(late.Requests()); n != 0 {
+		t.Fatalf("late-expiring upstream got %d requests, want 0 (reordered behind)", n)
+	}
+	if n := len(early.Requests()); n != 1 {
+		t.Fatalf("early-expiring upstream got %d requests, want 1", n)
 	}
 }

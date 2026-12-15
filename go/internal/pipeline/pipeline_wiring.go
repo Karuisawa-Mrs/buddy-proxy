@@ -103,6 +103,13 @@ func (p *Pipe) execSearch(ctx context.Context, req *ir.Request) (ir.Event, error
 // needs. *pluginrt.Host satisfies it directly.
 type PluginHost interface {
 	CallStream(ctx context.Context, pluginID string, reqJSON []byte, body io.Reader, sink func(ir.Event) error) error
+	// CallForward runs the plugin's whole-request forward surface
+	// (the plugin fetches upstream itself); ErrHookMissing when
+	// the plugin exports no forward.
+	CallForward(ctx context.Context, pluginID string, reqJSON []byte, sink func(ir.Event) error) (int, error)
+	// HasHook probes a plugin's static export list without
+	// running anything (forward-existence decides UsePlugin).
+	HasHook(pluginID, hook string) bool
 	List() []pluginrt.Plugin
 }
 
@@ -129,9 +136,25 @@ type Target struct {
 	Weight     int
 }
 
-// UsePlugin reports whether this target should take the plugin path
-// with the given host: a named plugin and a host to run it.
-func (t Target) UsePlugin(host PluginHost) bool { return t.PluginID != "" && host != nil }
+// UsePlugin reports whether this target should take the plugin
+// path with the given host: a named plugin, a host to run it, AND
+// the plugin actually registered on that host. A platform row
+// whose PluginID has no registered plugin (a no-plugin platform)
+// must NOT take the plugin path — it would fail plugin-not-found
+// where the static forward could serve it (GAP-1). Registration
+// is probe-only (host.List), so this stays cheap enough to ask
+// per attempt.
+func (t Target) UsePlugin(host PluginHost) bool {
+	if t.PluginID == "" || host == nil {
+		return false
+	}
+	for _, pl := range host.List() {
+		if pl.Manifest.ID == t.PluginID {
+			return true
+		}
+	}
+	return false
+}
 
 // Upstream renders the static-forward shape of this target, borrowing
 // the client from def when the target carries none.
@@ -444,9 +467,11 @@ func (p *Pipe) pluginFetch(ctx context.Context, req *ir.Request, up Upstream, pl
 }
 
 // ForwardViaPlugin is the non-streaming plugin path: decode ->
-// plugin reqJSON -> host fetches the upstream body -> CallStream
-// translates frames to events (collected). status is the upstream
-// HTTP status (200 on success); a non-2xx fetch is *UpstreamError.
+// plugin reqJSON -> a forward-exporting plugin self-fetches the
+// whole request (GAP-1); without a forward export the host
+// fetches the upstream body and CallStream translates frames to
+// events (collected). status is the upstream HTTP status (200 on
+// success); a non-2xx fetch is *UpstreamError.
 func (p *Pipe) ForwardViaPlugin(ctx context.Context, clientDialect dialect.Dialect, body []byte, pluginID string, accountRef string) (status int, events []ir.Event, diags []ir.ConversionDiagnostic, err error) {
 	if p.Host == nil {
 		return 0, nil, nil, fmt.Errorf("pipeline: no plugin host configured (plugin %q)", pluginID)
@@ -477,6 +502,26 @@ func (p *Pipe) ForwardViaPlugin(ctx context.Context, clientDialect dialect.Diale
 	if err != nil {
 		return 0, nil, diags, err
 	}
+	callCtx := pluginrt.WithAccount(ctx, accountRef)
+	// GAP-1 forward-first: a plugin that exports forward owns the
+	// whole request (its own path/headers/session/system rewrite,
+	// fetched through host.http.fetch) — the plugin-face equivalent
+	// of TS calling the platform's forward hook. Host-fetch +
+	// forwardStream frames only run for plugins with no forward
+	// export; ErrHookMissing from CallForward is the same verdict
+	// reached by execution, kept as the race-free fallback.
+	if p.Host.HasHook(pluginID, "forward") {
+		fwdSink := func(ev ir.Event) error { events = append(events, ev); return nil }
+		fstatus, ferr := p.Host.CallForward(callCtx, pluginID, reqJSON, fwdSink)
+		if ferr == nil {
+			return fstatus, events, diags, nil
+		}
+		if !errors.Is(ferr, pluginrt.ErrHookMissing) {
+			return fstatus, nil, diags, fmt.Errorf("pipeline: plugin %q forward: %w", pluginID, ferr)
+		}
+		// Export vanished between probe and call (reload): fall
+		// through to the frame surface below.
+	}
 	resp, err := p.pluginFetch(ctx, req, up, pluginID)
 	if err != nil {
 		if cue, ok := errors.AsType[*UpstreamError](err); ok {
@@ -486,7 +531,6 @@ func (p *Pipe) ForwardViaPlugin(ctx context.Context, clientDialect dialect.Diale
 	}
 	defer resp.Body.Close()
 	sink := func(ev ir.Event) error { events = append(events, ev); return nil }
-	callCtx := pluginrt.WithAccount(ctx, accountRef)
 	if err := p.Host.CallStream(callCtx, pluginID, reqJSON, resp.Body, sink); err != nil {
 		return resp.StatusCode, nil, diags, fmt.Errorf("pipeline: plugin %q forward: %w", pluginID, err)
 	}
@@ -531,6 +575,28 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 	if err != nil {
 		return 0, diags, err
 	}
+	callCtx := pluginrt.WithAccount(ctx, accountRef)
+	// GAP-1 forward-first (streaming sibling of ForwardViaPlugin):
+	// a forward-exporting plugin self-fetches and emits events
+	// live; the synthesized KSearch (if any) still leads.
+	if p.Host.HasHook(pluginID, "forward") {
+		if synth != nil {
+			if err := sink(*synth); err != nil {
+				return 0, diags, err
+			}
+		}
+		fstatus, ferr := p.Host.CallForward(callCtx, pluginID, reqJSON, sink)
+		if ferr == nil {
+			return fstatus, diags, nil
+		}
+		if !errors.Is(ferr, pluginrt.ErrHookMissing) {
+			return fstatus, diags, fmt.Errorf("pipeline: plugin %q forward: %w", pluginID, ferr)
+		}
+		// Export vanished between probe and call (reload): fall
+		// through to the frame surface below. The synth was
+		// already sunk above; do not sink it twice.
+		synth = nil
+	}
 	resp, err := p.pluginFetch(ctx, req, up, pluginID)
 	if err != nil {
 		if cue, ok := errors.AsType[*UpstreamError](err); ok {
@@ -544,7 +610,6 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 			return resp.StatusCode, diags, err
 		}
 	}
-	callCtx := pluginrt.WithAccount(ctx, accountRef)
 	if err := p.Host.CallStream(callCtx, pluginID, reqJSON, resp.Body, sink); err != nil {
 		return resp.StatusCode, diags, fmt.Errorf("pipeline: plugin %q forwardStream: %w", pluginID, err)
 	}

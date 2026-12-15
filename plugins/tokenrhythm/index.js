@@ -247,7 +247,7 @@ async function platformGet(host, path, session) {
   } catch (e) {
     throw e;
   }
-  const text = String(r.bodyText ?? "");
+  const text = String(r.bodyText ?? r.body ?? "");
   let body = null;
   try {
     body = text ? JSON.parse(text) : null;
@@ -361,7 +361,7 @@ async function requestLogin(host, accountId, account, password) {
     headers: { "content-type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ account, password }),
   });
-  const text = String(r.bodyText ?? "");
+  const text = String(r.bodyText ?? r.body ?? "");
   const status = Number(r.status ?? 0);
   if (status < 200 || status >= 300) {
     throw new PlatformFailure(`登录失败（HTTP ${status}）：${text.slice(0, 200)}`);
@@ -583,7 +583,10 @@ export function __bindHost(host) {
 }
 
 function currentHost() {
-  return boundHost;
+  if (boundHost) return boundHost;
+  // 宿主侧 __bindHost 绑定面本单未补（与四家回退全局 host 的现状对齐；日后新增插件同样回退全局 host）。
+  const g = globalThis.host;
+  return g && typeof g === "object" ? g : null;
 }
 
 // TS QuotaPlugin.probe(account: ProviderRow)：入参至少要 { id }。任务契约写
