@@ -10,31 +10,16 @@ identity.salt
 
 # Local notes and tooling state, not part of the project.
 #
-# docs/ 下只有 docs/reference/ 入库：那是长期可查的设计、上游协议与流程文档。
-# 其余（任务书、会话日志、一次性报告）留本机 —— 它们带真实账号 id、本机路径，
-# 或者只在当时有意义。新文档放进 docs/reference/ 之前先过脱敏。
-/docs/*
-!/docs/reference
+# docs/ 按分类目录入库（architecture/ process/ bugs/ up<MASKED_USER_ID_001>eam/）：长期可查的设计、
+# 上游协议与流程文档。新文档放进 docs/ 之前先过脱敏。
+# references/ 是本机工作材料（临时设计稿、客户端逆向资料），整目录不入库。
+/references/
 
 # 第三方 skill 自带的 docs（原先被 docs/ 那条一起带住了，保持原样）
 .agents/skills/**/docs/
 .cortexkit/
 problem.md
 
-# Material from reversing the Qoder client: the decrypted catalogue carries
-# the account's own model list, and the captured requests are the account's
-# traffic. Both stay on this machine.
-reference/qoder/
-
-# Material from reversing the ZCode client: the AppImage and its extracted
-# app.asar. Kept on this machine so the next question about the client's API is
-# a grep, not another 250 MB download.
-reference/zcode-client-*/
-
-# The notes written while reversing it (endpoint semantics, claim fingerprint).
-# They quote the client's internals verbatim and exist to answer the next
-# question on this machine; they are not part of the service's documentation.
-reference/*.md
 
 # Helpers for the machine this runs on, not for the service: they rewrite
 # personal client configs and poke at the opencode client's own storage.

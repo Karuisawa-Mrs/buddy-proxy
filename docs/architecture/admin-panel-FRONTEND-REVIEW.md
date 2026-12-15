@@ -66,7 +66,7 @@ mise run web:test        → 通过（4 个文件 / 15 个用例，2.19s）
 - 弹窗里给一句提示：「这一项的值现在读不出来，留空表示不改；要改就填新值」；
 - 保存时若 `editing.secret && draft === ''` → 走 `clear: true`（或干脆不发请求），不要发 `value: ''`（空串会被当成「把密钥清空」）。
 
-契约/服务端侧（更稳）：让 `ListConfig` 对 secret 项返回空 `value` 而不是 `"***"`，另加一个布尔（如 `has_value`）表示「库里现在有值」。这样前端没有机会把掩码当值回传。这条建议同时写进 `docs/reference/admin-panel/CONTRACT-FIXES.md`（现在那份清单里没有它）。
+契约/服务端侧（更稳）：让 `ListConfig` 对 secret 项返回空 `value` 而不是 `"***"`，另加一个布尔（如 `has_value`）表示「库里现在有值」。这样前端没有机会把掩码当值回传。这条建议同时写进 `docs/architecture/admin-panel-CONTRACT-FIXES.md`（现在那份清单里没有它）。
 
 ### 3.2 保存模型失败时，界面报的是「成功」，还会把弹窗关掉
 
@@ -298,7 +298,7 @@ setChecking(false)
 
 **为什么**
 
-`ConfigItem.fallback` 的语义（`docs/reference/admin-panel/CONTRACT-FIXES.md` 第 8 条已确认）是**这个键的代码默认值**。服务端的 `configItems()`（`lib/admin/config.ts:118`）也确实是这么给的。
+`ConfigItem.fallback` 的语义（`docs/architecture/admin-panel-CONTRACT-FIXES.md` 第 8 条已确认）是**这个键的代码默认值**。服务端的 `configItems()`（`lib/admin/config.ts:118`）也确实是这么给的。
 
 现在的条件是「来源不是 database 才显示默认值」，于是：
 
@@ -396,7 +396,7 @@ setChecking(false)
 对得上的：
 
 - 注释和界面文案是中文 ✓，口吻跟 `lib/` 里的写法一致 ✓（「契约里没有…所以面板发什么就存什么」这种解释性注释是对的写法）。
-- 目录布局照 `docs/reference/admin-panel/README.md` 4.8 的骨架来：`features/<domain>/` 切分、`routes/_authenticated/` 文件路由、`components/layout/`、`components/data-table/`、`hooks/`、`lib/` ✓。
+- 目录布局照 `docs/architecture/admin-panel-README.md` 4.8 的骨架来：`features/<domain>/` 切分、`routes/_authenticated/` 文件路由、`components/layout/`、`components/data-table/`、`hooks/`、`lib/` ✓。
 - `web/dist/`、`web/node_modules/` 在 `.gitignore` 里 ✓（根 `.gitignore` 末尾 + `web/.gitignore`）。
 - 没有 `any`（只有生成物 `routeTree.gen.ts` 里有）、没有 `dangerouslySetInnerHTML`、没有 `console.log`、没有把令牌写进 URL ✓。
 
@@ -411,7 +411,7 @@ setChecking(false)
 
 ## 八、已经报过、不用再报的
 
-`docs/reference/admin-panel/CONTRACT-FIXES.md` 里那 13 条（`BalanceSummary.upstream_id`、`ListUsageEventsRequest.before_id`、`window` 改 enum、`UsageEvent.client`、`Account.balance`、`Upstream.base_url/region`、`account_id` 语义、`fallback` 语义、`requests/failed` 只读、`SavePublishedModelRequest.model.id` 语义、账号凭据增删改、SSE、重启中状态、数据迁移）我逐条核过，跟前端现在的实现对得上，**这次不重复**。
+`docs/architecture/admin-panel-CONTRACT-FIXES.md` 里那 13 条（`BalanceSummary.upstream_id`、`ListUsageEventsRequest.before_id`、`window` 改 enum、`UsageEvent.client`、`Account.balance`、`Upstream.base_url/region`、`account_id` 语义、`fallback` 语义、`requests/failed` 只读、`SavePublishedModelRequest.model.id` 语义、账号凭据增删改、SSE、重启中状态、数据迁移）我逐条核过，跟前端现在的实现对得上，**这次不重复**。
 
 要补进那份清单的只有 §3.1 那条（**secret 项回传掩码会把 `"***"` 写进库**）—— 那不是契约「没写清」，是契约与服务端的返回形状（掩码长得像值）导致的前端陷阱，要么前端改，要么服务端把 secret 的 `value` 改成空串 + 加一个 `has_value`。
 
@@ -426,5 +426,5 @@ setChecking(false)
    ```
    原因在 `lib/system/config.ts:216-223`：`configPendingRestart()` 遍历 `listConfig()`，但 `startup` 里只有**进程运行时问过过的键**；自测里上游全关，`HEALTH_CACHE_MS` 这类键压根没被问过 → `continue` 跳过 → 返回 false。面板上的「配置改了，重启后生效」徽章（`overview/index.tsx:55-60`、`config/index.tsx:94-96`）全靠这个字段，所以这个 bug 会直接让面板**不提示待重启**。
 2. **`lib/admin/http.ts:72` 的 CORS 是 `Access-Control-Allow-Origin: *`，而且是无条件设的**（生产环境同源也设）。任何一个网站都能对网关的 admin API 发跨域请求；令牌是唯一的门槛，而令牌是要让人手工复制到浏览器里的。生产环境建议按源收紧，或者至少不要在同源部署时发这个头。
-3. **Dockerfile 没有把 `web/dist` 拷进镜像**（`Dockerfile:15-16` 只 COPY 了 `router-proxy.ts`、`config-cli.ts`、`lib/`），而 `lib/admin/http.ts:103-114` 的 `webDistDir()` 指向 `/app/web/dist` → 容器里 `hasWebDist()` 恒为 false → 镜像里的面板是 404。`mise.toml` 的 `build` 任务已经依赖 `web.build` 了，`.dockerignore` 也没排掉 `web/`，所以只差 Dockerfile 里一步 `COPY web/dist/ ./web/dist/`（多阶段的话在 builder 阶段跑 `pnpm build`）。按 `docs/reference/admin-panel/PLAN.md`，这一步本来就是「集成（我做）」的活。
+3. **Dockerfile 没有把 `web/dist` 拷进镜像**（`Dockerfile:15-16` 只 COPY 了 `router-proxy.ts`、`config-cli.ts`、`lib/`），而 `lib/admin/http.ts:103-114` 的 `webDistDir()` 指向 `/app/web/dist` → 容器里 `hasWebDist()` 恒为 false → 镜像里的面板是 404。`mise.toml` 的 `build` 任务已经依赖 `web.build` 了，`.dockerignore` 也没排掉 `web/`，所以只差 Dockerfile 里一步 `COPY web/dist/ ./web/dist/`（多阶段的话在 builder 阶段跑 `pnpm build`）。按 `docs/architecture/admin-panel-PLAN.md`，这一步本来就是「集成（我做）」的活。
 4. **仓库里现在什么前端东西都没提交**：`git status` 显示 `web/`、`lib/admin/`、`test/admin/admin.ts` 都是未跟踪，`proto/`、`lib/gen/`、`router-proxy.ts`、`lib/system/config.ts`、`mise.toml` 是已修改未提交。契约改过（`git diff proto/` 有 54 行变更）且 `lib/gen/` 已重新生成 —— 前后端现在是对得上的，但**还没进版本库**。

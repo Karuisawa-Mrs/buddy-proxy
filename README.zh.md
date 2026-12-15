@@ -157,5 +157,5 @@ mv /data/buddy.db /data/agentfacade.db
 
 ## 文档
 
-- [`docs/reference/`](docs/reference/) —— 架构说明、约定、部署与评审流程。
+- [`docs/`](docs/) —— 架构说明、约定、部署与评审流程。
 - [`CONVENTIONS.md`](CONVENTIONS.md) —— 仓库的编码约定。

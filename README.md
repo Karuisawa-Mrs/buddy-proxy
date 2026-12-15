@@ -172,6 +172,6 @@ to `~/.agentfacade` outside Docker.
 
 ## Docs
 
-- [`docs/reference/`](docs/reference/) — architecture notes, conventions,
+- [`docs/`](docs/) — architecture notes, conventions,
   deployment and review process.
 - [`CONVENTIONS.md`](CONVENTIONS.md) — coding conventions for this repository.

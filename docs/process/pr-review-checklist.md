@@ -1,9 +1,9 @@
 # PR review 检查清单
 
-`docs/reference/pr-review-process.md` 讲的是**怎么组织**一次 review（双通道、交叉比对、收尾验证）。
+`docs/process/pr-review-process.md` 讲的是**怎么组织**一次 review（双通道、交叉比对、收尾验证）。
 这份讲的是**查什么** —— 从这个仓库真实踩过的坑里提炼出来的缺陷模式，每一条都至少让某次 review 误判过一次。
 
-新 session 开场：读 `docs/reference/pr-review-process.md` 拿到流程，读这份拿到判据，然后派单。
+新 session 开场：读 `docs/process/pr-review-process.md` 拿到流程，读这份拿到判据，然后派单。
 
 写这份的目的只有一个：**同一个缺陷形状不要踩第二次**。所以每条都写清「症状长什么样」，而不只是「注意 X」。
 

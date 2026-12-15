@@ -14,5 +14,5 @@
 
 每个角色文件里都写全了：职责、范围、边界、验收、工作方式、通用约定（不部署、不推 git、不碰凭据、不发真请求、交付写进「交付记录」）。
 
-派发方式与经验：`docs/reference/agent-specs/collaboration.md`。
+派发方式与经验：`docs/architecture/agent-specs-collaboration.md`。
 任务上下文：`docs/tasks/<任务>/context.md`（主代理写，子代理把交付追加在「交付记录」）。
