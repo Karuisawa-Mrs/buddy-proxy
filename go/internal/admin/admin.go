@@ -179,7 +179,7 @@ func (s *service) ListUpstreams(
 				Id:       r.Platform,
 				Kind:     r.Kind,
 				BaseUrl:  r.BaseURL,
-				PluginId: r.PluginID,
+				PluginIds: r.PluginIDs,
 			}
 			byPlatform[r.Platform] = up
 			out.Upstreams = append(out.Upstreams, up)

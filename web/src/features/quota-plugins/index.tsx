@@ -39,9 +39,12 @@ import {
 import { useSetProviderKeys } from '@/features/accounts/api'
 import { useAccountLogin } from '@/features/login/use-account-login'
 import { LoginDialog } from '@/features/login/login-dialog'
-import { platformVisibleFor, pluginsById } from '@/lib/server-data'
 import {
-  PluginCapability,
+  platformPluginFacts,
+  platformVisibleFor,
+  pluginsById,
+} from '@/lib/server-data'
+import {
   PluginState,
   type Account,
   type PluginPlatform,
@@ -118,15 +121,15 @@ export function QuotaPluginsPage() {
   })
   const byId = pluginsById(plugins)
   const accessOf = (upstream: Upstream) => {
-    const plugin = upstream.pluginId ? byId.get(upstream.pluginId) : undefined
+    const facts = platformPluginFacts(upstream, plugins)
     return providerKeyAccess({
       kind: upstream.kind,
-      // 开放平台的含义：用户自建行（plugin_id 空串）。插件播种行走 kind 声明那条路。
-      isOpenPlatform: upstream.pluginId === '',
+      // 开放平台 = 非播种行（行上没有 dialect 插件）；播种行走 kind 声明那条路。
+      isOpenPlatform: !facts.seeded,
       platformLabel: upstream.label || upstream.id,
-      // 凭据格吃 Plugin.fields；组件不另判 capable 集合。
-      quotaPluginFields: plugin?.fields ?? [],
-      quotaPluginLabel: plugin?.label ?? '',
+      // 凭据格吃 plugin_ids 里命中 QUOTA 能力的插件的 Plugin.fields（无命中则只有推理 key 一格）。
+      quotaPluginFields: facts.quotaPlugin?.fields ?? [],
+      quotaPluginLabel: facts.quotaPlugin?.label ?? '',
       kinds: providerKinds,
     })
   }
@@ -249,13 +252,7 @@ export function QuotaPluginsPage() {
                               </div>
                               <ProviderAccounts
                                 canLogin={
-                                  upstream.pluginId
-                                    ? (byId
-                                        .get(upstream.pluginId)
-                                        ?.capabilities.includes(
-                                          PluginCapability.LOGIN
-                                        ) ?? false)
-                                    : false
+                                  platformPluginFacts(upstream, plugins).canLogin
                                 }
                                 access={accessOf(upstream)}
                                 platform={upstream.id}

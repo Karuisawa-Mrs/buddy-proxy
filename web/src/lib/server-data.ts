@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/lib/query-keys'
 import {
+  PluginCapability,
   PluginState,
   type Plugin,
   type Upstream,
@@ -118,22 +119,57 @@ export function invalidateServerData(
 }
 
 /**
+/**
  * 平台行在面板上显不显示：后端全量返回，藏行只由插件开关定。
  *
- * - 行 `plugin_id` 为空串 = 用户自建行，永不藏。
- * - plugin_id 对应的插件 state = OFF 时不渲染该行（行还在库里）。
- * - 插件不在登记表里（清单还没到）时当作可见：登记表未到手不能把行藏掉。
+ * - 行 `plugin_ids` 为空（用户自建行）永不藏。
+ * - `plugin_ids` 里没有任何 ACTIVE 插件才藏：任一插件不在登记表里（清单
+ *   还没到）时当作可见，登记表未到手不能把行藏掉；挂着的插件至少有一个
+ *   已登记，且全部已登记的插件都是 OFF，才不渲染该行（行还在库里）。
  *
  * 判据只此一处：平台页渲染、插件页匹配、弹窗下拉都吃它，不各造词表。
  */
 export function platformVisibleFor(
-  row: Pick<Upstream, 'pluginId'>,
+  row: Pick<Upstream, 'pluginIds'>,
   plugins: readonly Pick<Plugin, 'id' | 'state'>[]
 ): boolean {
-  if (row.pluginId === '') return true
-  const plugin = plugins.find((item) => item.id === row.pluginId)
-  if (!plugin) return true
-  return plugin.state !== PluginState.OFF
+  const ids = row.pluginIds ?? []
+  if (ids.length === 0) return true
+  // 变异点：只看第一个插件 OFF 就藏，会让「第一个 OFF、后面有 ACTIVE」的行消失。
+  return ids.some((id) => {
+    const plugin = plugins.find((item) => item.id === id)
+    return plugin === undefined || plugin.state !== PluginState.OFF
+  })
+}
+
+/**
+ * 行上挂的插件里与面板判定有关的那几件事（凭据格、登录按钮、播种行分流共用一处）：
+ *
+ * - `seeded`：挂着带 FORWARD 能力的插件（dialect 播种行）。这一类走 kind 声明
+ *   那条路，地址与目录归插件；其余（只挂 QUOTA 插件、或什么都不挂）是开放行。
+ * - `quotaPlugin`：`plugin_ids` 遍历顺序里第一个带 QUOTA 能力的插件（凭据格的
+ *   插件段吃它的 Plugin.fields/label）。没有命中的就 undefined（无插件段）。
+ * - `canLogin`：挂着的插件里任一带 LOGIN 能力。
+ */
+export function platformPluginFacts(
+  row: Pick<Upstream, 'pluginIds'>,
+  plugins: readonly Plugin[]
+): { seeded: boolean; quotaPlugin?: Plugin; canLogin: boolean } {
+  const byId = pluginsById(plugins)
+  const attached = (row.pluginIds ?? [])
+    .map((id) => byId.get(id))
+    .filter((plugin): plugin is Plugin => plugin !== undefined)
+  return {
+    seeded: attached.some((plugin) =>
+      plugin.capabilities.includes(PluginCapability.FORWARD)
+    ),
+    quotaPlugin: attached.find((plugin) =>
+      plugin.capabilities.includes(PluginCapability.QUOTA)
+    ),
+    canLogin: attached.some((plugin) =>
+      plugin.capabilities.includes(PluginCapability.LOGIN)
+    ),
+  }
 }
 
 /** 插件 id → 条目：各页共用一份索引，别处各自建表。 */

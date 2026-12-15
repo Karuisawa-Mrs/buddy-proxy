@@ -5,6 +5,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
+  PluginCapability,
   PlatformKindSchema,
   PluginPlatformSchema,
   PluginSchema,
@@ -110,6 +111,8 @@ const presetPlugins = [
     id: 'minimax',
     label: 'MiniMax Code',
     state: PluginState.ACTIVE,
+    // dialect 插件对前端的面：导出 forward（播种行判据 FORWARD 能力）。
+    capabilities: [PluginCapability.FORWARD],
     platforms: [
       create(PluginPlatformSchema, { platformId: 'minimax', label: 'MiniMax Code' }),
       create(PluginPlatformSchema, { platformId: 'qoder', label: 'Qoder（全球区）' }),
@@ -122,7 +125,7 @@ const presetPlugins = [
 /**
  * 表里的一个预置的模拟客户端。
  *
- * 播种出来的那一行：归插件（plugin_id 非空）—— 地址与额度插件归代码，
+ * 播种出来的那一行：挂着 dialect 插件（plugin_ids 非空）—— 地址与额度插件归代码，
  * 面板不摆也不往上送。
  */
 const simulatedPlatform = create(UpstreamSchema, {
@@ -131,17 +134,18 @@ const simulatedPlatform = create(UpstreamSchema, {
   label: 'MiniMax Code',
   baseUrl: '',
   models: ['MiniMax-M2'],
-  pluginId: 'minimax',
+  pluginIds: ['minimax'],
   accounts: [],
 })
 
 /**
 /**
- * 模拟客户端，但服务端给的形状里没有 `plugin_id` 这一格。
+/**
+ * 服务端给的形状里没有 `plugin_ids` 这一格（老形状的行）。
  *
- * 「没说」不能当成「不是模拟客户端」:那样会给模拟客户端露出地址格，用户一
- * 填就写进那一行。判据吃行本身：缺格按归插件（非空）处理，老服务端行
- * 一律不摆地址。
+ * repeated 字段在 wire 上缺失就是空数组：缺格按空数组处理（用户自建行，
+ * 走方言那套摆）。新口径下老服务端单值形状不再被前端兼容——合并时 proto
+ * 已改，后端恒发数组。
  */
 function platformWithoutOpenFlag(): Upstream {
   const message = create(UpstreamSchema, {
@@ -151,7 +155,7 @@ function platformWithoutOpenFlag(): Upstream {
     models: ['MiniMax-M2'],
     accounts: [],
   })
-  delete (message as { pluginId?: string }).pluginId
+  delete (message as { pluginIds?: string[] }).pluginIds
   return message
 }
 
@@ -182,7 +186,7 @@ const platform = create(UpstreamSchema, {
   label: '我的中转站',
   baseUrl: 'https://api.example.com/v1',
   models: ['gpt-4o', 'claude-3'],
-  pluginId: '',
+  pluginIds: [],
   accounts: [],
 })
 
@@ -373,6 +377,7 @@ describe('改一个模拟客户端', () => {
         platform={platformMessage}
         existing={[]}
         kinds={allKinds}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -420,7 +425,7 @@ describe('改一个模拟客户端', () => {
       kind: 'minimax',
       label: '我的 MiniMax',
       models: ['MiniMax-M2'],
-      pluginId: 'minimax',
+      pluginIds: ['minimax'],
       accounts: [],
     })
 
@@ -430,6 +435,7 @@ describe('改一个模拟客户端', () => {
         platform={renamed}
         existing={[]}
         kinds={list}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -468,6 +474,7 @@ describe('改一个模拟客户端', () => {
         platform={platform}
         existing={[]}
         kinds={allKinds}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -506,6 +513,7 @@ describe('改平台时怎么判是不是模拟客户端', () => {
         platform={platformMessage}
         existing={[]}
         kinds={noKinds}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -525,17 +533,18 @@ describe('改平台时怎么判是不是模拟客户端', () => {
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
   })
 
-  it('清单取不到：模拟客户端（plugin_id 非空）不摆地址', () => {
+  it('清单取不到：模拟客户端（挂着 dialect 插件）不摆地址', () => {
     renderEdit(simulatedPlatform)
 
     expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
   })
 
-  it('清单取不到：这一格缺失也不摆地址（「没说」不是「不是」）', () => {
+  it('清单取不到：plugin_ids 缺失按空数组（开放行，摆地址）', () => {
+    // repeated 字段 wire 缺失即空：老形状行按开放行摆地址（有意偏离旧「缺格当播种」）。
     renderEdit(platformWithoutOpenFlag())
 
-    expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('地址')).toBeInTheDocument()
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
   })
 
@@ -695,6 +704,7 @@ describe('换一条类型：草稿里那几格跟着走', () => {
         platform={simulatedPlatform}
         existing={[]}
         kinds={kinds}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -727,7 +737,7 @@ describe('正常操作点不出的错：提交前就拦住', () => {
       id: 'qoder',
       kind: 'qoder',
       label: 'Qoder',
-      pluginId: 'qoder',
+      pluginIds: ['qoder'],
       accounts: [
         create(AccountSchema, { id: 'qoder-2', platform: 'qoder' }),
       ],
@@ -898,6 +908,7 @@ describe('用共性表补模型参数', () => {
         platform={platformMessage}
         existing={[]}
         kinds={allKinds}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -954,7 +965,7 @@ describe('用共性表补模型参数', () => {
         label: '我的中转站',
         baseUrl: 'https://api.example.com/v1',
         models: [],
-        pluginId: '',
+        pluginIds: [],
         traitsFromCommon: true,
         accounts: [],
       })
@@ -987,7 +998,7 @@ describe('用共性表补模型参数', () => {
       label: '我的中转站',
       baseUrl: 'https://api.example.com/v1',
       models: [],
-      pluginId: '',
+      pluginIds: [],
       accounts: [],
     })
     delete (message as { traitsFromCommon?: boolean }).traitsFromCommon
@@ -1120,7 +1131,7 @@ describe('注入头', () => {
       label: '我的中转站',
       baseUrl: 'https://api.example.com/v1',
       models: [],
-      pluginId: '',
+      pluginIds: [],
       accounts: [],
       headers: [
         { name: 'x-first', value: 'one' },

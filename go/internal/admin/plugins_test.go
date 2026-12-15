@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"path/filepath"
 	"testing"
 	"time"
@@ -124,7 +125,7 @@ func TestListPluginsColdStartAllOff(t *testing.T) {
 }
 
 // TestSetPluginStateActiveSeedsAndSurvivesRestart: ACTIVE 播种 platform 行
-// （plugin_id=插件 id）、重启后登记态从表恢复为 active。
+// （plugin_ids 含插件 id）、重启后登记态从表恢复为 active。
 func TestSetPluginStateActiveSeedsAndSurvivesRestart(t *testing.T) {
 	svc, host, st := seedPluginTable(t)
 	ctx := context.Background()
@@ -138,13 +139,13 @@ func TestSetPluginStateActiveSeedsAndSurvivesRestart(t *testing.T) {
 	if !resp.Msg.GetOk() {
 		t.Fatalf("启用 minimax 应 ok，message=%q", resp.Msg.GetMessage())
 	}
-	// 播种断言：platform 表 minimax 行 plugin_id 非空且等于插件 id。
+	// 播种断言：platform 表 minimax 行 plugin_ids 含插件 id。
 	row, found, err := st.GetPlatformFull(ctx, "minimax")
 	if err != nil || !found {
 		t.Fatalf("minimax 平台行应已播种: found=%v err=%v", found, err)
 	}
-	if row.PluginID != "minimax" {
-		t.Fatalf("播种行 plugin_id 应为 minimax，实 %q", row.PluginID)
+	if !slices.Contains(row.PluginIDs, "minimax") {
+		t.Fatalf("播种行 plugin_ids 应含 minimax，实 %v", row.PluginIDs)
 	}
 	// 登记态同步：Host 已转 active，选路放行。
 	if state, _ := host.PluginStateOf("minimax"); state != pluginrt.StateActive {
@@ -193,7 +194,7 @@ func TestSetPluginStateActiveSeedsAndSurvivesRestart(t *testing.T) {
 	if _, found, _ := st.GetPlatformFull(ctx, "minimax"); !found {
 		t.Fatal("停用不删平台行：minimax 行应仍在库里")
 	}
-	// 后端全量返回：ListUpstreams 仍能看到该行（带 plugin_id）。
+	// 后端全量返回：ListUpstreams 仍能看到该行（带 plugin_ids）。
 	ups, err := svc.ListUpstreams(ctx, connect.NewRequest(&adminv1.ListUpstreamsRequest{}))
 	if err != nil {
 		t.Fatalf("ListUpstreams: %v", err)

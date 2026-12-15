@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,7 +83,7 @@ func pluginStateToProto(w string) adminv1.PluginState {
 
 // pluginToProto assembles one Plugin message: the table row is the
 // state truth; label/capabilities/fields come from the Host's compiled
-// manifest face; platforms are computed live from platform.plugin_id.
+// manifest face; platforms are computed live from platform.plugin_ids.
 func (s *service) pluginToProto(row store.PluginRow, platforms []store.PlatformRow) *adminv1.Plugin {
 	p := &adminv1.Plugin{
 		Id:    row.ID,
@@ -132,7 +133,7 @@ func (s *service) pluginToProto(row store.PluginRow, platforms []store.PlatformR
 	}
 	p.Label = label
 	for _, pr := range platforms {
-		if pr.PluginID != row.ID {
+		if !slices.Contains(pr.PluginIDs, row.ID) {
 			continue
 		}
 		p.Platforms = append(p.Platforms, &adminv1.PluginPlatform{
@@ -146,7 +147,7 @@ func (s *service) pluginToProto(row store.PluginRow, platforms []store.PlatformR
 
 // ListPlugins answers every registered plugin (plugin table rows),
 // off and failed included: state from the table, capabilities/fields
-// from the Host face, platforms computed from platform.plugin_id.
+// from the Host face, platforms computed from platform.plugin_ids.
 // A nil store face answers an empty list (unwired = nothing to show);
 // a store error answers CodeInternal.
 func (s *service) ListPlugins(
@@ -174,7 +175,7 @@ func (s *service) ListPlugins(
 
 // SeedPluginPlatforms plants a FORWARD plugin's preset platform rows
 // (design §2.3): presets whose Kind matches the plugin manifest's kind
-// become platform rows owned by the plugin (plugin_id = plugin id);
+// become platform rows owned by the plugin (plugin_ids 含 plugin id);
 // rows that already exist are claimed, never duplicated. Pure-quota
 // plugins own no rows and seed nothing.
 func SeedPluginPlatforms(ctx context.Context, st PluginStore, pluginID, kind string) error {
@@ -188,7 +189,7 @@ func SeedPluginPlatforms(ctx context.Context, st PluginStore, pluginID, kind str
 			return fmt.Errorf("admin: seed platform %s: %w", p.ID, err)
 		}
 		if found {
-			if row.PluginID != pluginID {
+			if !slices.Contains(row.PluginIDs, pluginID) {
 				if err := st.ClaimPlatformPlugin(ctx, p.ID, pluginID); err != nil {
 					return err
 				}
@@ -198,7 +199,7 @@ func SeedPluginPlatforms(ctx context.Context, st PluginStore, pluginID, kind str
 		if err := st.InsertPlatform(ctx, store.PlatformRow{
 			ID: p.ID, Label: p.Label, BaseURL: "", Models: emptyModelsJSON(),
 			TraitsFromCommon: true, Kind: p.Kind, Region: presetRegion(p.ID),
-			Headers: "[]", CreatedAt: now, UpdatedAt: now, PluginID: pluginID,
+			Headers: "[]", CreatedAt: now, UpdatedAt: now, PluginIDs: []string{pluginID},
 		}); err != nil {
 			return fmt.Errorf("admin: seed platform %s: %w", p.ID, err)
 		}
@@ -285,6 +286,16 @@ func (s *service) SetPluginState(
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 		row.State = "active"
+		// 写时机②（倒挂）：登记态已翻为 active 后扫一遍现有 platform
+		// 行，把命中的插件 id 补进 plugin_ids（matchPlatformPlugins
+		// 一处判定；只认 ACTIVE 插件）。
+		if err := backfillPlatformPluginIDs(ctx, st, s.deps.Plugins); err != nil {
+			return connect.NewResponse(&adminv1.SetPluginStateResponse{
+				Ok:      false,
+				Message: err.Error(),
+				Plugin:  s.pluginToProto(row, nil),
+			}), nil
+		}
 	case adminv1.PluginState_PLUGIN_STATE_OFF:
 		if err := st.SetPluginRowState(ctx, id, string(pluginrt.StateOff)); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)

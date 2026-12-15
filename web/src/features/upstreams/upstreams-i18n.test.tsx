@@ -37,7 +37,7 @@ const client = mockAdminClient({
           kind: 'minimax',
           label: 'MiniMax Code',
           region: 'cn',
-          pluginId: 'minimax',
+          pluginIds: ['minimax'],
           state: UpstreamState.READY,
           policy: ProviderPolicy.FALLBACK,
           policies: [ProviderPolicy.SINGLE, ProviderPolicy.FALLBACK],

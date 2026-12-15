@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS platform (
   kind               TEXT NOT NULL DEFAULT 'openai',
   region             TEXT NOT NULL DEFAULT '',
   headers            TEXT NOT NULL DEFAULT '[]',
-  plugin_id          TEXT NOT NULL DEFAULT '',
+  plugin_ids         TEXT NOT NULL DEFAULT '[]',
   created_at         INTEGER NOT NULL,
   updated_at         INTEGER NOT NULL
 );

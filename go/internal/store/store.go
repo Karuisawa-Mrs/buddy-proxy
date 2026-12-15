@@ -81,15 +81,130 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("store: write schema version: %w", err)
 		}
 	}
-	if err := s.ensureColumn(ctx, "platform", "plugin_id TEXT NOT NULL DEFAULT ''"); err != nil {
-		return fmt.Errorf("store: migrate plugin_id column: %w", err)
+	if err := s.migratePlatformPluginIDs(ctx); err != nil {
+		return fmt.Errorf("store: migrate platform plugin_ids column: %w", err)
 	}
 	return nil
 }
 
 // ensureColumn adds a column when missing (SQLite has no ADD COLUMN IF
-// NOT EXISTS): existing rows read the column DEFAULT, which is exactly
-// the legacy meaning (platform.plugin_id ” = 用户自建行).
+// NOT EXISTS): existing rows read the column DEFAULT below.
+// platformColumns returns the platform table's column names (PRAGMA
+// table_info) as a set.
+func (s *Store) platformColumns(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, "PRAGMA table_info(platform)")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return cols, nil
+}
+
+// migratePlatformPluginIDs folds the one-off single-value column into the
+// array column (plugin-enable decisions §2.1/§4.1, storage (a) JSON array):
+// old databases carry platform.plugin_id TEXT ('' = 用户自建行); new ones
+// carry platform.plugin_ids TEXT JSON array (default '[]'). The one-time
+// migration copies each non-empty old value into a one-element JSON array
+// and drops the old column; fresh databases already have the final shape
+// from schema.sql and skip everything. Idempotent: a database that already
+// has plugin_ids never re-runs the copy.
+func (s *Store) migratePlatformPluginIDs(ctx context.Context) error {
+	cols, err := s.platformColumns(ctx)
+	if err != nil {
+		return err
+	}
+	if !cols["plugin_ids"] {
+		if _, err := s.db.ExecContext(ctx,
+			"ALTER TABLE platform ADD COLUMN plugin_ids TEXT NOT NULL DEFAULT '[]'"); err != nil {
+			return err
+		}
+		cols["plugin_ids"] = true
+	}
+	if !cols["plugin_id"] {
+		return nil
+	}
+	// 一次性迁移：旧单值行 —— 非空旧值包成单元素数组、空值落 '[]'。
+	rows, err := s.db.QueryContext(ctx, "SELECT id, plugin_id FROM platform")
+	if err != nil {
+		return err
+	}
+	type legacyRow struct{ id, old string }
+	var legacy []legacyRow
+	for rows.Next() {
+		var r legacyRow
+		if err := rows.Scan(&r.id, &r.old); err != nil {
+			rows.Close()
+			return err
+		}
+		legacy = append(legacy, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, r := range legacy {
+		ids := []string{}
+		if r.old != "" {
+			ids = []string{r.old}
+		}
+		raw, merr := json.Marshal(ids)
+		if merr != nil {
+			return merr
+		}
+		if _, err := s.db.ExecContext(ctx,
+			"UPDATE platform SET plugin_ids = ? WHERE id = ?", string(raw), r.id); err != nil {
+			return err
+		}
+	}
+	_, err = s.db.ExecContext(ctx, "ALTER TABLE platform DROP COLUMN plugin_id")
+	return err
+}
+
+// parsePluginIDs decodes the stored JSON array. Corrupt or legacy scalar
+// values read as an empty list (never a fabricated match): the column is
+// written only by this package's marshaling, so anything else is damage
+// the caller should see as "no plugins", not guess at.
+func parsePluginIDs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return []string{}
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return []string{}
+	}
+	if ids == nil {
+		return []string{}
+	}
+	return ids
+}
+
+// marshalPluginIDs encodes the array for storage; nil reads '[]'.
+func marshalPluginIDs(ids []string) (string, error) {
+	if ids == nil {
+		ids = []string{}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
 func (s *Store) ensureColumn(ctx context.Context, table, decl string) error {
 	rows, err := s.db.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	if err != nil {
@@ -142,9 +257,8 @@ type ProviderRow struct {
 	Weight    int
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// PluginID 是该账号所属平台行的播种来源（platform.plugin_id 随行读出）：
-	// '' = 用户行，非空 = 某插件播种行。只读面（JOIN），不写回 provider 表。
-	PluginID string
+	// PluginIDs 是该账号所属平台行挂着的插件（platform.plugin_ids 随行读出）：
+	PluginIDs []string
 }
 
 // ListProviders returns every account ordered exactly as TS
@@ -153,7 +267,7 @@ type ProviderRow struct {
 func (s *Store) ListProviders(ctx context.Context) ([]ProviderRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.platform, p.alias, p.enabled, p.weight, p.created_at, p.updated_at,
-		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_id, '')
+		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_ids, '[]')
 		FROM provider p LEFT JOIN platform pl ON pl.id = p.platform
 		ORDER BY p.platform, p.weight DESC, p.created_at, p.id`)
 	if err != nil {
@@ -165,12 +279,14 @@ func (s *Store) ListProviders(ctx context.Context) ([]ProviderRow, error) {
 		var r ProviderRow
 		var enabled int64
 		var createdAt, updatedAt int64
-		if err := rows.Scan(&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &r.PluginID); err != nil {
+		var pluginIDsRaw string
+		if err := rows.Scan(&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &pluginIDsRaw); err != nil {
 			return nil, fmt.Errorf("store: scan provider: %w", err)
 		}
 		r.Enabled = enabled != 0
 		r.CreatedAt = time.UnixMilli(createdAt).UTC()
 		r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+		r.PluginIDs = parsePluginIDs(pluginIDsRaw)
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -273,7 +389,7 @@ func (s *Store) RecordUsage(ctx context.Context, u UsageRow) error {
 // getProviderQuery 与 ListProviders 同列序（含 platform 表的 kind/base_url join）。
 const getProviderQuery = `
 		SELECT p.id, p.platform, p.alias, p.enabled, p.weight, p.created_at, p.updated_at,
-		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_id, '')
+		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_ids, '[]')
 		FROM provider p LEFT JOIN platform pl ON pl.id = p.platform
 		WHERE p.id = ?`
 
@@ -282,8 +398,9 @@ const getProviderQuery = `
 func (s *Store) GetProvider(ctx context.Context, id string) (ProviderRow, bool, error) {
 	var r ProviderRow
 	var enabled, createdAt, updatedAt int64
+	var pluginIDsRaw string
 	err := s.db.QueryRowContext(ctx, getProviderQuery, id).Scan(
-		&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &r.PluginID)
+		&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &pluginIDsRaw)
 	if err == sql.ErrNoRows {
 		return ProviderRow{}, false, nil
 	}
@@ -293,6 +410,7 @@ func (s *Store) GetProvider(ctx context.Context, id string) (ProviderRow, bool, 
 	r.Enabled = enabled != 0
 	r.CreatedAt = time.UnixMilli(createdAt).UTC()
 	r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+	r.PluginIDs = parsePluginIDs(pluginIDsRaw)
 	return r, true, nil
 }
 
@@ -377,7 +495,7 @@ type PlatformRowLite struct {
 	Label    string
 	Kind     string
 	BaseURL  string
-	PluginID string
+	PluginIDs []string
 }
 
 // GetPlatform returns one open-platform row by id (TS openPlatformOf);
@@ -385,15 +503,17 @@ type PlatformRowLite struct {
 // platforms live in code, not this table — callers check those separately.
 func (s *Store) GetPlatform(ctx context.Context, id string) (PlatformRowLite, bool, error) {
 	var r PlatformRowLite
+	var pluginIDsRaw string
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, label, kind, base_url, plugin_id FROM platform WHERE id = ?", id).Scan(
-		&r.ID, &r.Label, &r.Kind, &r.BaseURL, &r.PluginID)
+		"SELECT id, label, kind, base_url, plugin_ids FROM platform WHERE id = ?", id).Scan(
+		&r.ID, &r.Label, &r.Kind, &r.BaseURL, &pluginIDsRaw)
 	if err == sql.ErrNoRows {
 		return PlatformRowLite{}, false, nil
 	}
 	if err != nil {
 		return PlatformRowLite{}, false, fmt.Errorf("store: get platform %q: %w", id, err)
 	}
+	r.PluginIDs = parsePluginIDs(pluginIDsRaw)
 	return r, true, nil
 }
 
@@ -550,22 +670,25 @@ type PlatformRow struct {
 	Headers          string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
-	// PluginID 是播种来源：'' = 用户自建行；非空 = 某插件播种的行（设计 §2.2）。
-	PluginID string
+	// PluginIDs 是这行挂着的插件（JSON 数组落盘）：空 = 没有插件认领这行；
+	// 非空可多枚（dialect 与 quota 两面可同挂一行，设计 §2.1）。
+	PluginIDs []string
 }
 
 // platformCols is the shared SELECT column list (TS listOpenPlatforms).
-const platformCols = `id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_id`
+const platformCols = `id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_ids`
 
 func scanPlatformRow(sc interface{ Scan(...any) error }) (PlatformRow, error) {
 	var r PlatformRow
 	var traits int64
 	var createdAt, updatedAt int64
-	if err := sc.Scan(&r.ID, &r.Label, &r.BaseURL, &r.Models, &traits, &r.Kind, &r.Region, &r.Headers, &createdAt, &updatedAt, &r.PluginID); err != nil {
+	var pluginIDsRaw string
+	if err := sc.Scan(&r.ID, &r.Label, &r.BaseURL, &r.Models, &traits, &r.Kind, &r.Region, &r.Headers, &createdAt, &updatedAt, &pluginIDsRaw); err != nil {
 		return PlatformRow{}, err
 	}
 	r.TraitsFromCommon = traits != 0
 	r.CreatedAt = time.UnixMilli(createdAt).UTC()
+	r.PluginIDs = parsePluginIDs(pluginIDsRaw)
 	r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
 	return r, nil
 }
@@ -609,27 +732,56 @@ func (s *Store) GetPlatformFull(ctx context.Context, id string) (PlatformRow, bo
 // A UNIQUE-violation error surfaces verbatim (callers map it to
 // PLATFORM_ALREADY_EXISTS, TS open-platforms.ts INSERT catch).
 func (s *Store) InsertPlatform(ctx context.Context, r PlatformRow) error {
+	pluginIDs, merr := marshalPluginIDs(r.PluginIDs)
+	if merr != nil {
+		return merr
+	}
 	traits := int64(0)
 	if r.TraitsFromCommon {
 		traits = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO platform (id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_id)
+		INSERT INTO platform (id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_ids)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Label, r.BaseURL, r.Models, traits, r.Kind, r.Region, r.Headers,
-		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli(), r.PluginID)
+		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli(), pluginIDs)
 	if err != nil {
 		return fmt.Errorf("store: insert platform %q: %w", r.ID, err)
 	}
 	return nil
 }
 
-// ClaimPlatformPlugin 认领一行：已有 platform 行补 plugin_id 列（插件播种时
-// 行已存在——用户先建的或上次播种的——时用，设计 §2.2）。行不存在时无事可做。
+// ClaimPlatformPlugin 认领一行：把 pluginID 追加进 platform.plugin_ids
+// 数组（已在数组里不重复加——设计 §2.1/§4.1）。插件播种/倒挂与建行
+// 自动匹配都走这一处。行不存在时无事可做。
 func (s *Store) ClaimPlatformPlugin(ctx context.Context, platformID, pluginID string) error {
-	_, err := s.db.ExecContext(ctx,
-		"UPDATE platform SET plugin_id = ?, updated_at = ? WHERE id = ?",
-		pluginID, time.Now().UTC().UnixMilli(), platformID)
+	pluginID = strings.TrimSpace(pluginID)
+	if pluginID == "" {
+		return nil
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx,
+		"SELECT plugin_ids FROM platform WHERE id = ?", platformID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: claim platform %q for plugin %q: %w", platformID, pluginID, err)
+	}
+	ids := parsePluginIDs(raw)
+	for _, id := range ids {
+		if id == pluginID {
+			return nil
+		}
+	}
+	ids = append(ids, pluginID)
+	encoded, merr := marshalPluginIDs(ids)
+	if merr != nil {
+		return fmt.Errorf("store: claim platform %q for plugin %q: %w", platformID, pluginID, merr)
+	}
+	_, err = s.db.ExecContext(ctx,
+		"UPDATE platform SET plugin_ids = ?, updated_at = ? WHERE id = ?",
+		encoded, time.Now().UTC().UnixMilli(), platformID)
 	if err != nil {
 		return fmt.Errorf("store: claim platform %q for plugin %q: %w", platformID, pluginID, err)
 	}

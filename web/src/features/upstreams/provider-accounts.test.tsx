@@ -78,8 +78,8 @@ function platform(accounts: Account[]): Upstream {
     policies: [ProviderPolicy.SINGLE],
     accountCount: accounts.length,
     hasEnabledAccount: accounts.some((row) => row.enabled),
-    // 插件播种行：plugin_id 非空，登记表按它查 LOGIN 能力与可见性。
-    pluginId: 'minimax',
+    // 插件播种行：plugin_ids 挂 dialect 插件，登记表按它查 LOGIN 能力与可见性。
+    pluginIds: ['minimax'],
     accounts,
   })
 }
@@ -101,7 +101,7 @@ function clientWith(
     ListUpstreams: () =>
       create(ListUpstreamsResponseSchema, { upstreams: [platform(accounts)] }),
     ListAccounts: () => create(ListAccountsResponseSchema, { accounts }),
-    // 登记表：minimax 插件带 LOGIN 能力（登录按钮的判据面）且启用（行可见）。
+    // 登记表：minimax 插件带 FORWARD（播种行判据面）+ LOGIN 能力（登录按钮的判据面）且启用（行可见）。
     ListPlugins: () =>
       create(ListPluginsResponseSchema, {
         plugins: [
@@ -109,7 +109,10 @@ function clientWith(
             id: 'minimax',
             label: 'MiniMax Code',
             state: PluginState.ACTIVE,
-            capabilities: [PluginCapability.LOGIN],
+            capabilities: [
+              PluginCapability.FORWARD,
+              PluginCapability.LOGIN,
+            ],
           }),
         ],
       }),

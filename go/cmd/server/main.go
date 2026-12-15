@@ -158,6 +158,9 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	if st != nil {
 		registerScannedPlugins(context.Background(), st, host, pluginsDirs(cfg.dataDir), log)
 		seedActiveSimulatedPlugins(context.Background(), st, host, log)
+		if err := admin.BackfillPlatformPluginIDs(context.Background(), st, host); err != nil {
+			log.Warn("platform plugin backfill failed", "error", err.Error())
+		}
 	}
 	adminPath, adminHandler := admin.NewServer(admin.Server{
 		Token:     token,

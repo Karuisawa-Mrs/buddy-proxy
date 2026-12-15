@@ -15,6 +15,7 @@ import {
   ListPublishedModelsResponseSchema,
   ListUpstreamsResponseSchema,
   PlatformKindSchema,
+  PluginCapability,
   PluginSchema,
   PluginState,
   ProviderPolicy,
@@ -56,8 +57,8 @@ function platform(
     policies: [ProviderPolicy.SINGLE],
     accountCount: 1,
     hasEnabledAccount: true,
-    // 播种出来的平台行归插件：plugin_id 非空，能改能删，目录归插件。
-    pluginId: 'minimax',
+    // 播种出来的平台行归 dialect 插件：plugin_ids 非空，能改能删，目录归插件。
+    pluginIds: ['minimax'],
     accounts: [
       create(AccountSchema, {
         id: 'minimax',
@@ -87,7 +88,7 @@ function openPlatform(
     accountCount: 0,
     hasEnabledAccount: false,
     baseUrl: 'https://api.example.com/v1',
-    pluginId: '',
+    pluginIds: [],
     // 开放平台的目录归上游：卡片上有「刷新模型目录」。能改能删。
     accounts: [],
   }
@@ -107,7 +108,7 @@ function codeOnly(
     id: 'ghost',
     kind: 'ghost',
     label: '只有代码的平台',
-    pluginId: '',
+    pluginIds: [],
     accountCount: 0,
     hasEnabledAccount: false,
     accounts: [],
@@ -184,11 +185,13 @@ function clientWith(
             id: 'minimax',
             label: 'MiniMax Code',
             state: PluginState.ACTIVE,
+            capabilities: [PluginCapability.FORWARD],
           }),
           create(PluginSchema, {
             id: 'qoder',
             label: 'Qoder',
             state: PluginState.ACTIVE,
+            capabilities: [PluginCapability.FORWARD],
           }),
         ],
       }),
@@ -229,8 +232,8 @@ describe('上游页的平台列表', () => {
     expect(screen.queryByText('账号')).not.toBeInTheDocument()
   })
   it('插件停用（state=OFF）：其播种行不渲染，用户自建行照常渲染', async () => {
-    // platform() 的 pluginId='minimax'，登记表里把 minimax 置 off：该行应被 platformVisibleFor 藏掉；
-    // codeOnly() 的 pluginId=''（用户行）不受影响。
+    // platform() 的 pluginIds=['minimax']，登记表里把 minimax 置 off：该行应被 platformVisibleFor 藏掉；
+    // codeOnly() 的 pluginIds=[]（用户行）不受影响。
     const client = clientWith([platform(), codeOnly()], {
       ListPlugins: () =>
         create(ListPluginsResponseSchema, {
@@ -251,8 +254,37 @@ describe('上游页的平台列表', () => {
     expect(screen.queryByText('MiniMax Code')).not.toBeInTheDocument()
   })
 
+  it('多插件行：dialect 插件 OFF 但 quota 插件 ACTIVE 时行仍可见', async () => {
+    // 藏行判据的数组版：plugin_ids 里没有任何 ACTIVE 才藏。
+    // 第一个插件（dialect）OFF、第二个（quota）ACTIVE，行必须在。
+    // 变异自查：platformVisibleFor 若只看第一个插件 OFF 就藏，本用例变红。
+    const client = clientWith(
+      [platform({ pluginIds: ['minimax', 'qiniu'] })],
+      {
+        ListPlugins: () =>
+          create(ListPluginsResponseSchema, {
+            plugins: [
+              create(PluginSchema, {
+                id: 'minimax',
+                label: 'MiniMax Code',
+                state: PluginState.OFF,
+              }),
+              create(PluginSchema, {
+                id: 'qiniu',
+                label: '七牛云资源包',
+                state: PluginState.ACTIVE,
+              }),
+            ],
+          }),
+      }
+    )
 
-  it('用户自建行（plugin_id 空串）：有编辑、删除与自定义模型入口', async () => {
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    expect(await screen.findByText('MiniMax Code')).toBeInTheDocument()
+  })
+
+  it('用户自建行（plugin_ids 空）：有编辑、删除与自定义模型入口', async () => {
     const client = clientWith([codeOnly()])
 
     renderWithClient({ client, children: <UpstreamsPage /> })

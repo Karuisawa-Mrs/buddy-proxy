@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { describeErrorText } from '@/lib/errors'
+import { platformPluginFacts } from '@/lib/server-data'
 import type { PlatformKind } from '@/gen/agentfacade/admin/v1/admin_pb'
 import {
   platformKindHint,
@@ -310,9 +311,12 @@ export function PlatformDialog({
   const chosen = kindOptions.find((item) => item.value === draft.choice)
   // 选中的那一条是预置条目（platforms 条目拼出来的）时才算「模拟客户端」形状。
   const chosenPreset = chosen?.preset
-  // 改的时候认预置：按行本身的 plugin_id（空串 = 用户自建行，走方言那套摆）。
+  // 改的时候认预置：按行本身挂的插件认（挂着 dialect 插件 = 插件播种行）。
+  const seeded = platform
+    ? platformPluginFacts(platform, plugins).seeded
+    : false
   const preset = platform
-    ? platform.pluginId !== ''
+    ? seeded
       ? {
           presetId: platform.id,
           label: platform.label,
@@ -320,23 +324,20 @@ export function PlatformDialog({
         }
       : undefined
     : chosenPreset
-      ? {
-          presetId: chosenPreset.platformId,
-          label: chosenPreset.label,
-          kind:
-            kinds.status === 'ready'
-              ? (kinds.kinds.find(
-                  (item) => item.presetId === chosenPreset.platformId
-                )?.kind ?? '')
-              : '',
-        }
-      : undefined
-  // 判据吃行本身：plugin_id 非空 = 插件播种行（地址归插件，不摆也不送）；
-  // 空串 = 用户自建行（开放平台那套）。新增时看选中的下拉条目是不是预置条目。
-  const simulated =
-    preset !== undefined ||
-    (platform !== undefined && platform.pluginId !== '')
-  // 预置条目的 id 由条目定死：请求路径里那一段，也是调用方 base_url 的那一段。
+    ? {
+        presetId: chosenPreset.platformId,
+        label: chosenPreset.label,
+        kind:
+          kinds.status === 'ready'
+            ? (kinds.kinds.find(
+                (item) => item.presetId === chosenPreset.platformId
+              )?.kind ?? '')
+            : '',
+      }
+    : undefined
+  // 判据吃行本身：挂着 dialect 插件 = 插件播种行（地址归插件，不摆也不送）；
+  // 其余 = 开放行（开放平台那套）。新增时看选中的下拉条目是不是预置条目。
+  const simulated = preset !== undefined || seeded
   const fixedId = simulated ? (preset?.presetId || platform?.id || '') : ''
   // 清单现在怎么了：三档各一句（加载中 / 取不到 / 一条也没有）。有得选的时候
   // 这一行不摆；占位符与这行从同一处取，两处说法一致。

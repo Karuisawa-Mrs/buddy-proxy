@@ -86,7 +86,7 @@ function matchedPlatform(): Upstream {
     policy: ProviderPolicy.SINGLE,
     policies: [ProviderPolicy.SINGLE],
     accountCount: 1,
-    pluginId: '',
+    pluginIds: ['qiniu'],
     quotaPluginId: 'qiniu',
     quotaPluginLabel: '七牛云资源包',
     quotaPluginFields: [
@@ -120,7 +120,7 @@ function unmatchedPlatform(): Upstream {
     policy: ProviderPolicy.SINGLE,
     policies: [ProviderPolicy.SINGLE],
     accountCount: 0,
-    pluginId: '',
+    pluginIds: [],
     accounts: [],
   })
 }
@@ -213,15 +213,14 @@ describe('插件列表页', () => {
     // 地址对不上插件的平台不挂在这个插件名下。
     expect(screen.queryByText('普通中转')).not.toBeInTheDocument()
 
-    // 凭据格子沿用平台那套：现行只有推理 Key 一格。
-    // 凭据弹窗：现行实现下只有推理 Key 一格（平台行 pluginId 为空时，
-    // Plugin.fields 不进布局；两格形态见 provider-keys.test.tsx 的七牛云用例）。
+    // 凭据格子沿用平台那套：推理 Key 一格 + 额度插件段（额度 Cookie 一格）。
+    // 新口径：行 plugin_ids 里命中 QUOTA 的 qiniu 插件，其 Plugin.fields 进布局。
     await user.click(await screen.findByRole('button', { name: /API Key|凭据/ }))
     await user.type(await screen.findByLabelText('推理 Key'), 'sk-infer')
+    await user.type(await screen.findByLabelText('额度 Cookie'), 'c=1')
     await user.click(screen.getByRole('button', { name: '保存' }))
-
     await waitFor(() => {
-      expect(sent).toEqual([['sk-infer']])
+      expect(sent).toEqual([['sk-infer', 'c=1']])
     })
   })
 

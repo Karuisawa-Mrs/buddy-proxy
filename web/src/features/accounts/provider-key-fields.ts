@@ -122,8 +122,8 @@ function toField(field: CredentialField): ProviderKeyField {
  * 判据：
  *
  *   - 开放平台（面板上加的表里那一行）：第一格是推理用的 API key（由种类声明
- *     说），后面几格是平台行带来的额度插件那几段（Upstream.quota_plugin_fields，
- *     服务端按地址匹配好）。空数组 = 这个平台没有额度接口：只有推理那一格，
+ *     说），后面几格是行上挂的额度插件那几段（plugin_ids 里命中 QUOTA 能力的
+ *     插件的 Plugin.fields）。空 = 这个平台没有额度接口：只有推理那一格，
  *     不提示、不报错。
  *   - 模板平台：格子由种类的声明说。声明里一格都没有（会话型的那些：MiniMax
  *     Code、Qoder、WorkBuddy、ZCode）就不给入口 —— 它们的凭据是登录会话，贴
@@ -140,9 +140,9 @@ export function providerKeyAccess(input: {
   isOpenPlatform: boolean
   /** 平台的名字：开放平台的标题用它。 */
   platformLabel?: string
-  /** 平台行带来的额度插件那几段（Upstream.quota_plugin_fields）。 */
+  /** 额度插件那几段（命中的 QUOTA 插件的 Plugin.fields）。 */
   quotaPluginFields?: QuotaPluginField[]
-  /** 平台行带来的插件名字（Upstream.quota_plugin_label）：提示语用它。 */
+  /** 命中插件的名字（Plugin.label）：提示语用它。 */
   quotaPluginLabel?: string
   /** 种类登记表的状态。 */
   kinds: ProviderKinds

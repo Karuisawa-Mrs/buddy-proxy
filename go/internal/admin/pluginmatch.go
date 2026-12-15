@@ -1,0 +1,166 @@
+package admin
+
+// pluginmatch.go — platform ⇄ plugin 双向匹配的唯一实现（设计账本
+// 2026-12-15-plugin-enable-decisions.md §2.1、§4.1）：
+//
+// matchPlatformPlugins(row) → []string 是判定「一行平台挂哪些插件」的唯一
+// 函数。加载/启用侧（倒挂补写 plugin_ids）与建行侧（AddPlatform 落行后
+// 自动填）共用它，判定结果落盘进 platform.plugin_ids JSON 数组列。
+//
+// 判据两条，缺一不可（沿用 TS quotaPluginOfAccount 的精神，但落盘）：
+//
+//	① kind 族对：QUOTA 面要求 kind=openai 族（OPEN_PLATFORM_KIND_NAME）；
+//	   FORWARD（dialect）面要求行 kind 命中该插件 manifest.kind。
+//	② 地址命中插件声明：QUOTA 面行 base_url 对上 quota.baseUrls 之一
+//	   （sameQuotaBase，见 baseURLMatches）；FORWARD 面行 base_url 对上
+//	   defaultBaseUrl，或行本身是该插件的预置行（preset id 表命中）。
+//
+// 地址条件删掉、用例②须变红（变异点在 platformMatchesPlugin 的地址腿）。
+//
+// 能力面由 Host 的 CapabilitiesOf 归一（导出名 → CapForward/CapQuota），
+// 本文件不另行判面。插件未登记在 Host（编译失败的插件仍在 Host.List 里、
+// State=failed，manifest 字段可读）时同样参与匹配——匹配写的是关系落盘，
+// 不是启停裁决；UsePlugin 的 StateOff 拒绝读登记态不变（派单第 6 条）。
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"agentfacade/internal/pluginrt"
+	"agentfacade/internal/store"
+)
+
+// matchPlatformPlugins 返回一行平台匹配到的插件 id（按插件表顺序即
+// Host.List 的 id 序）。row 只读 kind/base_url/id 三格。
+func matchPlatformPlugins(lister PluginLister, row store.PlatformRow) []string {
+	out := []string{}
+	if lister == nil {
+		return out
+	}
+	for _, pl := range lister.List() {
+		id := pl.Manifest.ID
+		if id == "" {
+			continue
+		}
+		// 只认 ACTIVE：冷启动全 off 时 plugin_ids 全空（验收①），启用
+		// 后才由倒挂/建行自动填补（验收②④）。登记态读 Host
+		// PluginStateOf，与 UsePlugin 的 StateOff 拒绝同一来源。
+		if st, ok := lister.PluginStateOf(id); !ok || st != pluginrt.StateActive {
+			continue
+		}
+		var caps []pluginrt.Capability
+		if c := lister.CapabilitiesOf(id); c != nil {
+			caps = c
+		}
+		if platformMatchesPlugin(row, pl.Manifest, caps) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// pluginMatch is the single matching predicate shared by the load-side
+// backfill and the create-side auto-fill. Static-by-face: caps is the
+// plugin's normalized capability set (from CapabilitiesOf).
+func platformMatchesPlugin(row store.PlatformRow, m pluginrt.Manifest, caps []pluginrt.Capability) bool {
+	hasForward, hasQuota := false, false
+	for _, c := range caps {
+		switch c {
+		case pluginrt.CapForward:
+			hasForward = true
+		case pluginrt.CapQuota:
+			hasQuota = true
+		}
+	}
+	// QUOTA 面：kind=openai 族 ∧ 地址命中 quota.baseUrls。
+	if hasQuota && row.Kind == openPlatformKindName && m.Quota != nil {
+		for _, base := range m.Quota.BaseURLs {
+			if baseURLMatches(row.BaseURL, base) {
+				return true
+			}
+		}
+	}
+	// FORWARD 面：kind 命中插件 kind ∧ 地址命中（defaultBaseUrl 族，
+	// 或行是该插件的预置行 id——预置行 base_url 为空，kind 即地址声明）。
+	if hasForward && m.Kind != "" && row.Kind == m.Kind {
+		if pr, ok := presetOf(row.ID); ok && pr.Kind == m.Kind {
+			return true
+		}
+		if m.DefaultBaseURL != "" && baseURLMatches(row.BaseURL, m.DefaultBaseURL) {
+			return true
+		}
+	}
+	return false
+}
+
+// baseURLMatches mirrors TS servingPlugin's sameQuotaBase
+// (quota-plugin-registry.ts): an exact URL comparison after normalizing
+// origin + trailing-slash-stripped pathname; a non-URL value falls back
+// to verbatim string equality. This is the one address comparison for
+// both faces — no prefix matching, no host-only matching.
+func baseURLMatches(rowBase, declared string) bool {
+	a := strings.TrimSpace(rowBase)
+	b := strings.TrimSpace(declared)
+	if a == "" || b == "" {
+		return false
+	}
+	au, aerr := url.Parse(a)
+	bu, berr := url.Parse(b)
+	if aerr != nil || berr != nil || au.Scheme == "" || bu.Scheme == "" {
+		return a == b
+	}
+	norm := func(u *url.URL) string {
+		p := u.Path
+		if len(p) > 1 {
+			p = strings.TrimRight(p, "/")
+		}
+		return p
+	}
+	return au.Scheme+"://"+au.Host == bu.Scheme+"://"+bu.Host && norm(au) == norm(bu)
+}
+
+// backfillPlatformPluginIDs 是写时机②（倒挂）：插件加载/启用时扫一遍
+// 现有 platform 行，对每行跑 matchPlatformPlugins、把命中的插件 id 补进
+// plugin_ids（ClaimPlatformPlugin 的数组追加语义，已有不重复）。
+func backfillPlatformPluginIDs(ctx context.Context, st pluginStore, lister PluginLister) error {
+	if st == nil || lister == nil {
+		return nil
+	}
+	rows, err := st.ListPlatforms(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		for _, pid := range matchPlatformPlugins(lister, row) {
+			if err := claimIfMissing(ctx, st, row, pid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// claimIfMissing appends pid to the row's plugin_ids when absent
+// (ClaimPlatformPlugin is already idempotent; the pre-check just skips
+// the redundant write on the common no-op path).
+func claimIfMissing(ctx context.Context, st pluginStore, row store.PlatformRow, pid string) error {
+	for _, id := range row.PluginIDs {
+		if id == pid {
+			return nil
+		}
+	}
+	if err := st.ClaimPlatformPlugin(ctx, row.ID, pid); err != nil {
+		return fmt.Errorf("admin: match platform %s plugin %s: %w", row.ID, pid, err)
+	}
+	return nil
+}
+
+// BackfillPlatformPluginIDs is the exported face for the startup
+// assembly (cmd/server): after plugins are enabled/seeded, sweep every
+// platform row through matchPlatformPlugins so pre-existing rows gain
+// the inverse links the array migration cannot know about.
+func BackfillPlatformPluginIDs(ctx context.Context, st PluginStore, lister PluginLister) error {
+	return backfillPlatformPluginIDs(ctx, st, lister)
+}

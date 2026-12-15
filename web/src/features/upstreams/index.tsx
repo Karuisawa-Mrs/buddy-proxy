@@ -82,11 +82,14 @@ import {
   useOrderedPlatforms,
   writePlatformOrder,
 } from '@/lib/platform-order'
-import { platformVisibleFor, pluginsById } from '@/lib/server-data'
+import {
+  platformPluginFacts,
+  platformVisibleFor,
+  pluginsById,
+} from '@/lib/server-data'
 import { useAccountLogin } from '@/features/login/use-account-login'
 import { LoginDialog } from '@/features/login/login-dialog'
 import {
-  PluginCapability,
   UpstreamState,
   type Account,
   type RunBenefitNowResponse,
@@ -313,15 +316,15 @@ export function UpstreamsPage() {
   // 那一类平台的凭据入口：能不能填凭据、填哪几格（位置就是顺序，
   // SetProviderKeys 按位置读）。
   const accessOf = (upstream: Upstream) => {
-    const plugin = upstream.pluginId ? byId.get(upstream.pluginId) : undefined
+    const facts = platformPluginFacts(upstream, allPlugins)
     return providerKeyAccess({
       kind: upstream.kind,
-      // 开放平台的含义：用户自建行（plugin_id 空串）。插件播种行走 kind 声明那条路。
-      isOpenPlatform: upstream.pluginId === '',
+      // 开放平台 = 非播种行（行上没有 dialect 插件）；播种行走 kind 声明那条路。
+      isOpenPlatform: !facts.seeded,
       platformLabel: upstream.label || upstream.id,
-      // 凭据格吃 Plugin.fields（有 QUOTA 能力的插件才非空）。
-      quotaPluginFields: plugin?.fields ?? [],
-      quotaPluginLabel: plugin?.label ?? '',
+      // 凭据格吃 plugin_ids 里命中 QUOTA 能力的插件的 Plugin.fields（无命中则只有推理 key 一格）。
+      quotaPluginFields: facts.quotaPlugin?.fields ?? [],
+      quotaPluginLabel: facts.quotaPlugin?.label ?? '',
       kinds: providerKinds,
     })
   }
@@ -385,10 +388,10 @@ export function UpstreamsPage() {
               <TableBody>
                 {list.map((upstream) => {
                   const isExpanded = expanded === upstream.id
-                  // 刷新模型目录摆不摆：开放平台（用户自建行）目录从上游拉；
-                  // 插件播种行（plugin_id 非空）的目录归插件，不摆。
+                  // 刷新模型目录摆不摆：开放平台（非 dialect 播种行）目录从上游拉；
+                  // dialect 播种行的目录归插件，不摆。
                   const refreshControl = refreshModelsControl(
-                    upstream.pluginId === ''
+                    !platformPluginFacts(upstream, allPlugins).seeded
                   )
                   return (
                     <Fragment key={upstream.id}>
@@ -437,7 +440,7 @@ export function UpstreamsPage() {
                               </span>
                               {/* 开放平台的配置：模型目录与额度。有没有额度
                                   区由服务端给的 quota_plugin_id 说了算。 */}
-                              {upstream.pluginId === '' ? (
+                              {!platformPluginFacts(upstream, allPlugins).seeded ? (
                                 <OpenPlatformFacts
                                   upstream={upstream}
                                   refresh={refreshOutcomes[upstream.id]}
@@ -599,13 +602,7 @@ export function UpstreamsPage() {
                               />
                               <ProviderAccounts
                                 canLogin={
-                                  upstream.pluginId
-                                    ? (byId
-                                        .get(upstream.pluginId)
-                                        ?.capabilities.includes(
-                                          PluginCapability.LOGIN
-                                        ) ?? false)
-                                    : false
+                                  platformPluginFacts(upstream, allPlugins).canLogin
                                 }
                                 access={accessOf(upstream)}
                                 platform={upstream.id}
@@ -729,6 +726,7 @@ export function UpstreamsPage() {
         platform={editingPlatform ?? undefined}
         existing={list}
         kinds={kinds}
+        plugins={allPlugins}
         pending={addPlatform.isPending || updatePlatform.isPending}
         error={addPlatform.error ?? updatePlatform.error}
         onOpenChange={(open) => {

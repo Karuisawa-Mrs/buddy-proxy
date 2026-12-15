@@ -34,7 +34,7 @@ function facts(
     label: '我的中转站',
     kind: 'openai',
     baseUrl: 'https://api.example.com/v1',
-    pluginId: '',
+    pluginIds: [],
     models: ['gpt-4o'],
     modelsFetchedAtMs: FETCHED_AT,
     quotaPluginId: plugin.id ?? '',
@@ -266,7 +266,7 @@ describe('模拟客户端那一行', () => {
       kind,
       label: id,
       baseUrl: '',
-      pluginId: 'minimax',
+      pluginIds: ['minimax'],
       models: ['MiniMax-M2'],
     })
     return <OpenPlatformFacts upstream={upstream} />

@@ -826,10 +826,13 @@ type Upstream struct {
 	// 登记有没有失败。插件根本没登记时这一格不填（空比一个「全都缺」的假状态
 	// 诚实）。
 	Plugin *PluginStatus `protobuf:"bytes,44,opt,name=plugin,proto3" json:"plugin,omitempty"`
-	// 这行是哪个插件播种的（platform.plugin_id）：空串 = 用户自建行，永不藏；
-	// 非空 = 该插件名下行，插件 OFF 时面板不渲染（后端仍全量返回）。号 45 是
-	// 本 message 现行空缺最大号（44）之后的下一个。
-	PluginId      string `protobuf:"bytes,45,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	// 这行挂着的插件（platform.plugin_ids，JSON 数组落盘）：空 = 没有插件认领
+	// 这行（用户自建行也算，永不藏）；非空可多枚——一行可同时挂 dialect 插件
+	// （forward 面）与 quota 插件（探测面），两个能力面互不排斥。匹配结果在
+	// 落行/启用插件时由服务端按 matchPlatformPlugins 写回，用户不选插件。
+	// 面板藏行判据：数组里没有任何 enabled 插件才藏。号 45 是本 message 现行
+	// 空缺最大号（44）之后的下一个（原单值 plugin_id 改数组，字段号不变）。
+	PluginIds     []string `protobuf:"bytes,45,rep,name=plugin_ids,json=pluginIds,proto3" json:"plugin_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1116,11 +1119,11 @@ func (x *Upstream) GetPlugin() *PluginStatus {
 	return nil
 }
 
-func (x *Upstream) GetPluginId() string {
+func (x *Upstream) GetPluginIds() []string {
 	if x != nil {
-		return x.PluginId
+		return x.PluginIds
 	}
-	return ""
+	return nil
 }
 
 // 一个平台插件的状态。插件是平台这一层的声明：登记了哪些能力、缺了哪些、
@@ -4980,7 +4983,7 @@ type Plugin struct {
 	State PluginState `protobuf:"varint,3,opt,name=state,proto3,enum=agentfacade.admin.v1.PluginState" json:"state,omitempty"`
 	// 按 hook 能力区分，不按场景分口。
 	Capabilities []PluginCapability `protobuf:"varint,4,rep,packed,name=capabilities,proto3,enum=agentfacade.admin.v1.PluginCapability" json:"capabilities,omitempty"`
-	// 现在用到这个插件的平台（服务端按 platform.plugin_id 现算）。
+	// 现在用到这个插件的平台（服务端按行上 plugin_ids 数组含该插件 id 现算）。
 	Platforms []*PluginPlatform `protobuf:"bytes,5,rep,name=platforms,proto3" json:"platforms,omitempty"`
 	// 额度探测面的凭据格子：有 QUOTA 能力的插件才非空。
 	Fields        []*QuotaPluginField `protobuf:"bytes,6,rep,name=fields,proto3" json:"fields,omitempty"`
@@ -9633,7 +9636,7 @@ var File_agentfacade_admin_v1_admin_proto protoreflect.FileDescriptor
 
 const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
-	" agentfacade/admin/v1/admin.proto\x12\x14agentfacade.admin.v1\"\x94\x0e\n" +
+	" agentfacade/admin/v1/admin.proto\x12\x14agentfacade.admin.v1\"\x96\x0e\n" +
 	"\bUpstream\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x12\n" +
@@ -9674,8 +9677,9 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x0fbreaker_skipped\x18) \x01(\bR\x0ebreakerSkipped\x12(\n" +
 	"\x10breaker_until_ms\x18* \x01(\x03R\x0ebreakerUntilMs\x12>\n" +
 	"\aheaders\x18+ \x03(\v2$.agentfacade.admin.v1.HeaderTemplateR\aheaders\x12:\n" +
-	"\x06plugin\x18, \x01(\v2\".agentfacade.admin.v1.PluginStatusR\x06plugin\x12\x1b\n" +
-	"\tplugin_id\x18- \x01(\tR\bpluginIdJ\x04\b\x17\x10\x18J\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bJ\x04\b\x1d\x10\x1eJ\x04\b\x1e\x10\x1fJ\x04\b\x15\x10\x16J\x04\b\x16\x10\x17R\x10is_open_platformR\bfrom_rowR\vmodels_autoR\rmodels_sourceR\x14models_from_upstreamR\fstate_reasonR\fquota_plugin\"\xa3\x01\n" +
+	"\x06plugin\x18, \x01(\v2\".agentfacade.admin.v1.PluginStatusR\x06plugin\x12\x1d\n" +
+	"\n" +
+	"plugin_ids\x18- \x03(\tR\tpluginIdsJ\x04\b\x17\x10\x18J\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bJ\x04\b\x1d\x10\x1eJ\x04\b\x1e\x10\x1fJ\x04\b\x15\x10\x16J\x04\b\x16\x10\x17R\x10is_open_platformR\bfrom_rowR\vmodels_autoR\rmodels_sourceR\x14models_from_upstreamR\fstate_reasonR\fquota_plugin\"\xa3\x01\n" +
 	"\fPluginStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1e\n" +
 	"\n" +

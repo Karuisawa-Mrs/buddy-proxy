@@ -66,9 +66,9 @@ function upstream(
     policy: ProviderPolicy.SINGLE,
     policies: [ProviderPolicy.SINGLE],
     accountCount: accounts.length,
-    // 插件播种行：plugin_id 非空。缺省空串会被页面当成用户自建行（开放平台），
+    // 插件播种行：plugin_ids 挂着 dialect 插件。缺省空数组会被页面当成用户自建行（开放平台），
     // providerKeyAccess 走开放平台那条路给任何 kind 发推理格，挡不住会话型四家。
-    pluginId: kind,
+    pluginIds: [kind],
     accounts,
   })
 }
@@ -414,19 +414,26 @@ describe('凭据的入口按这一类的格子给', () => {
     return mockAdminClient({
       ListProviderKinds: listProviderKinds,
       ListUpstreams: () => create(ListUpstreamsResponseSchema, { upstreams: list }),
-      // 页面按 plugin_id 查登记表：登录按钮要该插件带 LOGIN 能力，
-      // 凭据格要 QUOTA 能力的 fields。这里每行对应插件：带 LOGIN（登录流程），
-      // 凭据格自身仍由种类声明定（模板行不吃 Plugin.fields）。
+      // 页面按行 plugin_ids 查登记表：登录按钮要任一挂着的插件带 LOGIN 能力；
+      // 播种行（dialect 插件带 FORWARD）凭据格走 kind 声明。会话型四家的插件
+      // 播种行（dialect 插件带 FORWARD）凭据格走 kind 声明。会话型四家与工厂种类
+      // （xinghuo 讯飞星火）都给 [FORWARD, LOGIN]：xinghuo 的 forward 面是工厂种类
+      // 声明，挂上 FORWARD 后行按播种行走 kind 声明，标题用声明的「讯飞星火 API Key」。
       ListPlugins: () =>
         create(ListPluginsResponseSchema, {
-          plugins: [...new Set(list.map((row) => row.pluginId))].map(
-            (pluginId) =>
-              create(PluginSchema, {
-                id: pluginId,
-                label: pluginId,
-                state: PluginState.ACTIVE,
-                capabilities: [PluginCapability.LOGIN],
-              })
+          plugins: [
+            ...new Set(list.flatMap((row) => row.pluginIds ?? [])),
+          ].map((pluginId) =>
+            create(PluginSchema, {
+              id: pluginId,
+              label: pluginId,
+              state: PluginState.ACTIVE,
+              capabilities: ['minimax', 'qoder', 'workbuddy', 'zcode', 'xinghuo'].includes(
+                pluginId
+              )
+                ? [PluginCapability.FORWARD, PluginCapability.LOGIN]
+                : [PluginCapability.LOGIN],
+            })
           ),
         }),
       ListAccounts: () => create(ListAccountsResponseSchema, { accounts: [] }),
@@ -664,26 +671,31 @@ describe('凭据弹窗按平台渲染格子', () => {
       ListProviderKinds: listProviderKinds,
       ListUpstreams: () =>
         create(ListUpstreamsResponseSchema, { upstreams: [upstream] }),
-      // 平台页读插件登记表做可见性与凭据格：开放平台行按 quota_plugin_id
-      // 查插件、模板行按 plugin_id 查（现行 accessOf 只按 plugin_id 取，
-      // 开放平台插件段的出入见下面两条开放平台用例的注释）。
-      // 回一条与行上 quota_plugin_* 一致的插件（fields 与行上一致）。
+      // 平台页读插件登记表做可见性与凭据格：按行 plugin_ids 命中的插件取
+      // fields/label（凭据格吃 QUOTA 插件的 Plugin.fields）。
+      // 回与行上挂的插件一一对应的条目：quota 那一条带 QUOTA 能力与 fields
+      // （与行上 quota 三格一致），其余条目只占位（无能力、无 fields）。
       ListPlugins: () =>
         create(ListPluginsResponseSchema, {
-          plugins: upstream.quotaPluginId
-            ? [
-                create(PluginSchema, {
-                  id: upstream.quotaPluginId,
-                  capabilities:
-                    upstream.quotaPluginFields.length > 0
-                      ? [PluginCapability.QUOTA]
-                      : [],
-                  label: upstream.quotaPluginLabel,
-                  state: PluginState.ACTIVE,
-                  fields: upstream.quotaPluginFields,
-                }),
-              ]
-            : [],
+          plugins: (upstream.pluginIds ?? []).map((pluginId) =>
+            create(PluginSchema, {
+              id: pluginId,
+              capabilities:
+                pluginId === upstream.quotaPluginId &&
+                upstream.quotaPluginFields.length > 0
+                  ? [PluginCapability.QUOTA]
+                  : [],
+              label:
+                pluginId === upstream.quotaPluginId
+                  ? upstream.quotaPluginLabel
+                  : pluginId,
+              state: PluginState.ACTIVE,
+              fields:
+                pluginId === upstream.quotaPluginId
+                  ? upstream.quotaPluginFields
+                  : [],
+            })
+          ),
         }),
       ListAccounts: () => create(ListAccountsResponseSchema, { accounts: [] }),
       ListCredentials: () =>
@@ -831,20 +843,15 @@ describe('凭据弹窗按平台渲染格子', () => {
     })
   })
 
-  it('开放平台：现行实现只渲染推理格，插件段不出现（与设计稿 3.1 有出入）', async () => {
+  it('开放平台：插件段在场（行 plugin_ids 命中 QUOTA 插件的 Plugin.fields）', async () => {
     const user = userEvent.setup({ delay: null })
     const sent: string[][] = []
-
-    // 出入点：设计稿 3.1 要求开放平台凭据格吃 Plugin.fields——按行上
-    // quota_plugin_id 查登记表取格（推理在前、插件段在后）。现行组件
-    // （upstreams/index.tsx 的 accessOf）按 plugin_id 取：开放行 plugin_id
-    // 恒空串，恒 undefined，插件段不渲染。quota-plugins/index.tsx 同形。
-    // 组件按 quota_plugin_id 修好后，本条恢复断言两段在场与
-    // ['sk-infer', 'v1', 'v2'] 的顺序提交。
+    // 新口径：开放行凭据格吃 plugin_ids 里命中 QUOTA 能力的插件的 Plugin.fields
+    // （推理在前、插件段在后）。行上挂 demo-plugin（登记表回 QUOTA 能力与两段 fields）。
     renderWithClient({
       client: clientOf(
         platformOf('my-open', 'openai', '我的开放平台', {
-          pluginId: '',
+          pluginIds: ['demo-plugin'],
           baseUrl: 'https://api.example.com/v1',
           quotaPluginId: 'demo-plugin',
           quotaPluginLabel: '演示插件',
@@ -869,30 +876,30 @@ describe('凭据弹窗按平台渲染格子', () => {
     await openDialog(user, 'my-open')
 
     expect(await screen.findByLabelText('推理 Key')).toBeInTheDocument()
-    // 现行实现：插件那两段没有渲染出来（组件按 plugin_id 取数，见上）。
-    expect(screen.queryByLabelText('第一段')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('第二段')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('第一段')).toBeInTheDocument()
+    expect(screen.getByLabelText('第二段')).toBeInTheDocument()
 
     await user.type(screen.getByLabelText('推理 Key'), 'sk-infer')
+    await user.type(screen.getByLabelText('第一段'), 'v1')
+    await user.type(screen.getByLabelText('第二段'), 'v2')
     await user.click(screen.getByRole('button', { name: '保存' }))
 
     await waitFor(() => {
-      expect(sent).toEqual([['sk-infer']])
+      expect(sent).toEqual([['sk-infer', 'v1', 'v2']])
     })
   })
 
-  it('开放平台：插件格 label 断言按现行实现（插件段不渲染，待组件按 quota_plugin_id 取数）', async () => {
+  it('开放平台：插件格 label 来自命中插件的声明（额度 Cookie 在场，不出现原名）', async () => {
     const user = userEvent.setup({ delay: null })
     const sent: string[][] = []
     // 七牛那个插件的真形状（lib/qiniu/quota-plugin.ts 的声明）：名字只有那一处
-    // 产出，经 Upstream.quota_plugin_* 原样到面板。面板不拿 name 兜，也不自己编中文。
-    // 出入点同上一条：现行 accessOf 按 plugin_id 取数，开放行恒空，插件格不渲染；
-    // 组件修好后恢复「额度 Cookie 在场、且不出现门户 cookie / account 原名」断言。
+    // 产出，经命中插件的 Plugin.fields 原样到面板。面板不拿 name 兜，也不自己编中文。
+    // 行 plugin_ids 挂 qiniu：凭据格 = 推理 Key + 插件段（额度 Cookie）。
 
     renderWithClient({
       client: clientOf(
         platformOf('my-open', 'openai', '我的开放平台', {
-          pluginId: '',
+          pluginIds: ['qiniu'],
           baseUrl: 'https://api.example.com/v1',
           quotaPluginId: 'qiniu',
           quotaPluginLabel: '七牛云资源包',
@@ -912,17 +919,18 @@ describe('凭据弹窗按平台渲染格子', () => {
     await openDialog(user, 'my-open')
 
     expect(await screen.findByLabelText('推理 Key')).toBeInTheDocument()
-    // 现行实现：插件格不渲染，故 label 在不在场无从断言（见上出入点）。
-    expect(screen.queryByLabelText('额度 Cookie')).not.toBeInTheDocument()
+    // 插件格的 label 是插件声明里的「额度 Cookie」，不是字段原名 account。
+    expect(screen.getByLabelText('额度 Cookie')).toBeInTheDocument()
     const dialog = await screen.findByRole('dialog')
     expect(dialog.textContent).not.toContain('门户 cookie')
     expect(dialog.textContent).not.toContain('account')
 
     await user.type(screen.getByLabelText('推理 Key'), 'sk-infer')
+    await user.type(screen.getByLabelText('额度 Cookie'), 'c=1')
     await user.click(screen.getByRole('button', { name: '保存' }))
 
     await waitFor(() => {
-      expect(sent).toEqual([['sk-infer']])
+      expect(sent).toEqual([['sk-infer', 'c=1']])
     })
   })
 
@@ -934,7 +942,7 @@ describe('凭据弹窗按平台渲染格子', () => {
       // 平台行不带插件三格（服务端按地址匹配没对上，全空）：没有额度接口。
       client: clientOf(
         platformOf('my-open', 'openai', '我的开放平台', {
-          pluginId: '',
+          pluginIds: [],
           baseUrl: 'https://api.example.com/v1',
         }),
         sent
@@ -966,7 +974,7 @@ describe('凭据弹窗按平台渲染格子', () => {
     renderWithClient({
       client: clientOf(
         platformOf('my-open', 'openai', '我的开放平台', {
-          pluginId: '',
+          pluginIds: ['sensenova-pools'],
           baseUrl: 'https://api.example.com/v1',
           quotaPluginId: 'sensenova-pools',
           quotaPluginLabel: 'SenseNova 积分池',
@@ -1077,7 +1085,7 @@ describe('凭据入口：格子数说不准就不给开', () => {
       policies: [ProviderPolicy.SINGLE],
       accountCount: 1,
       accounts: [accountOf('my-open-1', 'my-open', '账号一')],
-      pluginId: '',
+      pluginIds: ['demo-plugin'],
       baseUrl: 'https://api.example.com/v1',
       quotaPluginId: 'demo-plugin',
       quotaPluginLabel: '演示插件',

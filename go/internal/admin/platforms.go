@@ -47,6 +47,7 @@ type platformStore interface {
 	ListPlatforms(ctx context.Context) ([]store.PlatformRow, error)
 	GetPlatformFull(ctx context.Context, id string) (store.PlatformRow, bool, error)
 	InsertPlatform(ctx context.Context, r store.PlatformRow) error
+	ClaimPlatformPlugin(ctx context.Context, platformID, pluginID string) error
 	UpdatePlatformRow(ctx context.Context, r store.PlatformRow) error
 	UpdatePlatformModels(ctx context.Context, id, models string, updatedAt time.Time) error
 	DeletePlatformRow(ctx context.Context, id string) (bool, error)
@@ -474,6 +475,14 @@ func (s *service) AddPlatform(
 		}
 		return nil, platErr(codePlatformWriteFailed, connect.CodeInternal,
 			fmt.Sprintf("insert platform %s failed: %s", id, msg))
+	}
+	// 写时机③：落行后服务端反查自动填 plugin_ids——用户不选插件，
+	// 前端零感知（matchPlatformPlugins 一处判定，与倒挂共用）。
+	row.PluginIDs = matchPlatformPlugins(s.deps.Plugins, row)
+	for _, pid := range row.PluginIDs {
+		if err := st.ClaimPlatformPlugin(ctx, row.ID, pid); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
 	}
 	return connect.NewResponse(&adminv1.AddPlatformResponse{Platform: platformToProto(row)}), nil
 }
