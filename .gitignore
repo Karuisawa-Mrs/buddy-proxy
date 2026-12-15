@@ -12,8 +12,8 @@ identity.salt
 #
 # docs/ 按分类目录入库（architecture/ process/ bugs/ up<MASKED_USER_ID_001>eam/）：长期可查的设计、
 # 上游协议与流程文档。新文档放进 docs/ 之前先过脱敏。
-# references/ 是本机工作材料（临时设计稿、客户端逆向资料），整目录不入库。
-/references/
+# docs/references/ 是本机工作材料（临时设计稿、客户端逆向资料），整目录不入库。
+/docs/references/
 
 # 第三方 skill 自带的 docs（原先被 docs/ 那条一起带住了，保持原样）
 .agents/skills/**/docs/

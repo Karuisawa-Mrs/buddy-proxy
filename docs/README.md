@@ -7,4 +7,4 @@
 - `bugs/` — 历史缺陷复盘。
 - `up<MASKED_USER_ID_001>eam/` — 上游协议笔记（TokenRhythm 用量、system prompt 横向对比）。
 
-临时设计稿与客户端逆向资料不在本仓：放在本机 `references/`（整目录 gitignore 不入库）。
+临时设计稿与客户端逆向资料不在本仓：放在本机 `docs/references/`（整目录 gitignore 不入库）。
