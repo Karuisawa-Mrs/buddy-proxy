@@ -92,8 +92,8 @@ func hasCap(p *adminv1.Plugin, cap adminv1.PluginCapability) bool {
 func TestListPluginsColdStartAllOff(t *testing.T) {
 	svc, host, _ := seedPluginTable(t)
 	plugins := listPlugins(t, svc)
-	if len(plugins) != 9 {
-		t.Fatalf("冷启动 ListPlugins 应回九家，实 %d 家", len(plugins))
+	if len(plugins) != 10 {
+		t.Fatalf("冷启动 ListPlugins 应回十家，实 %d 家", len(plugins))
 	}
 	for _, p := range plugins {
 		if p.GetState() != adminv1.PluginState_PLUGIN_STATE_OFF {
@@ -110,6 +110,20 @@ func TestListPluginsColdStartAllOff(t *testing.T) {
 	}
 	if !hasCap(mm, adminv1.PluginCapability_PLUGIN_CAPABILITY_QUOTA) {
 		t.Fatal("minimax 应含 QUOTA（导出 health 快照格）")
+	}
+	// opencode-go：额度插件（QUOTA+LOGIN，无 FORWARD——推理走 kind 直通）。
+	og := pluginByID(plugins, "opencode-go")
+	if og == nil {
+		t.Fatal("缺 opencode-go")
+	}
+	if !hasCap(og, adminv1.PluginCapability_PLUGIN_CAPABILITY_QUOTA) {
+		t.Fatal("opencode-go 应含 QUOTA")
+	}
+	if !hasCap(og, adminv1.PluginCapability_PLUGIN_CAPABILITY_LOGIN) {
+		t.Fatal("opencode-go 应含 LOGIN（OAuth 登录面）")
+	}
+	if hasCap(og, adminv1.PluginCapability_PLUGIN_CAPABILITY_FORWARD) {
+		t.Fatal("opencode-go 不应含 FORWARD（推理不经插件）")
 	}
 	if st, ok := host.PluginStateOf("minimax"); !ok || st != pluginrt.StateOff {
 		t.Fatalf("Host 登记态应为 off，实 %q", st)
