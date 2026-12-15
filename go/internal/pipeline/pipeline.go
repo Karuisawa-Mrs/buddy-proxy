@@ -113,11 +113,16 @@ var errNoUpstream = fmt.Errorf("pipeline: no upstream base configured (FACADE_UP
 
 // upstreamPath is the default request path per dialect. Chat and responses
 // hang off /v1; anthropic is /v1/messages; gemini is the generateContent
-// endpoint whose model segment codecs do not carry in ir.Model for the
-// wire path (the model still travels in the body where the dialect has a
-// model field). Gemini upstream Base should therefore include the full
-// endpoint prefix or set Upstream.Path explicitly.
-func upstreamPath(d dialect.Dialect) string {
+// endpoint whose model segment rides in the PATH (the gemini codec does
+// not carry it in ir.Model for the wire path — its decoder reads
+// body["model"] only, and the model still travels in the body where the
+// dialect has a model field). The default keeps the {model} placeholder;
+// targetURL substitutes it from ctx's WithPathModel (set by the httpapi
+// gemini entry from the client path), or the caller sets Upstream.Path
+// explicitly. The stream flag selects the gemini wire variant: a
+// streaming forward speaks :streamGenerateContent, non-streaming
+// :generateContent.
+func upstreamPath(d dialect.Dialect, stream bool) string {
 	switch d {
 	case dialect.DialectResponses:
 		return "/v1/responses"
@@ -126,7 +131,10 @@ func upstreamPath(d dialect.Dialect) string {
 	case dialect.DialectAnthropic:
 		return "/v1/messages"
 	case dialect.DialectGemini:
-		return "/v1beta/models"
+		if stream {
+			return "/v1beta/models/{model}:streamGenerateContent"
+		}
+		return "/v1beta/models/{model}:generateContent"
 	}
 	return "/v1/chat/completions"
 }
@@ -138,19 +146,38 @@ func (u Upstream) client() *http.Client {
 	return http.DefaultClient
 }
 
-func (u Upstream) targetURL() (string, error) {
+// targetURL builds the upstream URL. Gemini paths embed the model
+// (/v1beta/models/{model}:generateContent — the model travels in the
+// PATH, not the body; see the upstreamPath note above). Substitution
+// sources, in order: the ctx path model (httpapi gemini entry sets
+// it via WithPathModel), then the Upstream.Path the caller already
+// substituted. A still-literal {model} is refused loudly rather than
+// sent. stream selects the gemini wire variant: the default template
+// is built with the :streamGenerateContent suffix, and an explicit
+// Upstream.Path still ending in :generateContent is corrected to it —
+// the ForwardStream decision is httpapi's (gemini path suffix), and
+// targetURL threads it to the wire instead of inventing it from the
+// gemini encoder (which has no stream field to set).
+func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 	if strings.TrimSpace(u.Base) == "" {
 		return "", errNoUpstream
 	}
 	path := u.Path
 	if path == "" {
-		path = upstreamPath(u.Dialect)
+		path = upstreamPath(u.Dialect, stream)
+	} else if stream && strings.HasSuffix(path, ":generateContent") {
+		// Gemini streaming selects the :streamGenerateContent suffix;
+		// an explicit Path (a routing target's) still carrying the
+		// non-stream suffix is corrected here — the caller never has
+		// to know which variant it is forwarding.
+		path = strings.TrimSuffix(path, ":generateContent") + ":streamGenerateContent"
 	}
 	if strings.Contains(path, "{model}") {
-		// Gemini path embedding the model: /v1beta/models/{model}:generateContent
-		// is the caller's shape to supply via Path with the model already
-		// substituted; here we only refuse to send a literal placeholder.
-		return "", fmt.Errorf("pipeline: upstream path still contains {model} placeholder")
+		model, ok := pathModelFromContext(ctx)
+		if !ok {
+			return "", fmt.Errorf("pipeline: upstream path still contains {model} placeholder (no model in ctx; set WithPathModel or substitute Upstream.Path)")
+		}
+		path = strings.Replace(path, "{model}", model, 1)
 	}
 	return strings.TrimRight(u.Base, "/") + path, nil
 }

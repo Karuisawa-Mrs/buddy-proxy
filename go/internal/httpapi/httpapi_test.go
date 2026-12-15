@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/pipeline"
@@ -37,6 +39,11 @@ func (f *fakeUpstream) handler() http.Handler {
 		f.path = r.URL.Path
 		f.bodyBytes, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
+		// Explicit Content-Length so a streaming client's body read
+		// sees EOF right after the canned NDJSON/SSE (chunked
+		// keep-alive would hold the stream open and the gemini
+		// line reader would wait for a line that never comes).
+		w.Header().Set("Content-Length", fmt.Sprint(len(f.body)))
 		w.WriteHeader(f.status)
 		_, _ = w.Write([]byte(f.body))
 	})
@@ -387,4 +394,251 @@ func decodeFrame(t *testing.T, payload string) map[string]any {
 		t.Fatalf("SSE frame not JSON: %v (%q)", err, payload)
 	}
 	return m
+}
+
+// ── family 前缀入口（opencode inference 形状，去 /inference）──────────────
+//
+// 用户定版（2026-12-15）：OpenAI 双 base 并存（/v1 与 /openai/v1 共享同一
+// handler）；Anthropic 只保留 /anthropic/v1/messages（bare /v1/messages
+// 已删除，POST 过去应 404）；Google 是 google/v1beta，model 在路径里、
+// 流式看 :streamGenerateContent 后缀（不看 body.stream）。
+// 错配组合（家族与端点不匹配）与未知家族一律不注册 → 404。
+
+const anthropicClientBody = `{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"你好"}]}`
+const anthropicUpstreamBody = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"你好呀"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":3}}`
+const responsesClientBody = `{"model":"m","input":"你好"}`
+const responsesUpstreamBody = `{"id":"resp_1","object":"response","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"查到了。"}]}],"status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`
+const geminiClientBody = `{"contents":[{"role":"user","parts":[{"text":"你好"}]}]}`
+const geminiUpstreamBody = `{"candidates":[{"content":{"role":"model","parts":[{"text":"好"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5},"responseId":"r1","modelVersion":"gemini-test"}`
+const geminiStreamUpstream = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"好\"}]}}]}\n" +
+	"{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"呀\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}\n"
+
+// gatewayOn builds a gateway whose single upstream speaks dialect d
+// (newGateway hardcodes chat; the family tests need anthropic/gemini
+// upstreams to decode the canned replies).
+func gatewayOn(t *testing.T, fake *fakeUpstream, d dialect.Dialect) *httptest.Server {
+	t.Helper()
+	up := httptest.NewServer(fake.handler())
+	t.Cleanup(up.Close)
+	s := &Server{Upstream: pipeline.Upstream{Base: up.URL, Dialect: d}}
+	gw := httptest.NewServer(s.Handler())
+	t.Cleanup(gw.Close)
+	return gw
+}
+
+func TestFamilyOpenAIChat(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: chatUpstreamBody}
+	gw, _ := newGateway(t, fake)
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/openai/v1/chat/completions", chatClientBody, nil)
+	if status != 200 {
+		t.Fatalf("POST /openai/v1/chat/completions = %d, want 200 (body %s)", status, body)
+	}
+	if fake.path != "/v1/chat/completions" {
+		t.Fatalf("upstream path = %q, want /v1/chat/completions", fake.path)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("client body not JSON: %v (%s)", err, body)
+	}
+	if m["object"] != "chat.completion" {
+		t.Fatalf("object = %v, want chat.completion (body %s)", m["object"], body)
+	}
+}
+
+func TestFamilyOpenAIResponses(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: responsesUpstreamBody}
+	gw := gatewayOn(t, fake, dialect.DialectResponses)
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/openai/v1/responses", responsesClientBody, nil)
+	if status != 200 {
+		t.Fatalf("POST /openai/v1/responses = %d, want 200 (body %s)", status, body)
+	}
+	if fake.path != "/v1/responses" {
+		t.Fatalf("upstream path = %q, want /v1/responses", fake.path)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("client body not JSON: %v (%s)", err, body)
+	}
+	// The responses encoder emits no "object" field (its output shape
+	// is pinned by the encoder itself); assert id + output text instead.
+	if m["id"] != "resp_1" {
+		t.Fatalf("id = %v, want resp_1 (body %s)", m["id"], body)
+	}
+	out, ok := m["output"].([]any)
+	if !ok || len(out) == 0 {
+		t.Fatalf("output = %v, want one message part (body %s)", m["output"], body)
+	}
+}
+
+func TestFamilyAnthropicMessages(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: anthropicUpstreamBody}
+	gw := gatewayOn(t, fake, dialect.DialectAnthropic)
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/anthropic/v1/messages", anthropicClientBody, nil)
+	if status != 200 {
+		t.Fatalf("POST /anthropic/v1/messages = %d, want 200 (body %s)", status, body)
+	}
+	if fake.path != "/v1/messages" {
+		t.Fatalf("upstream path = %q, want /v1/messages", fake.path)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("client body not JSON: %v (%s)", err, body)
+	}
+	if m["type"] != "message" {
+		t.Fatalf("type = %v, want message (body %s)", m["type"], body)
+	}
+}
+
+// TestFamilyAnthropicBareV1Deleted pins the user ruling: the bare
+// /v1/messages registration is gone — only /anthropic/v1/messages
+// serves the anthropic dialect (openai dual-base does NOT extend to
+// anthropic). The 404 must come from NotFound, never forwarded.
+func TestFamilyAnthropicBareV1Deleted(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: anthropicUpstreamBody}
+	gw := gatewayOn(t, fake, dialect.DialectAnthropic)
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/messages", anthropicClientBody, nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("POST /v1/messages = %d, want 404 (body %s)", status, body)
+	}
+	if fake.path != "" {
+		t.Fatalf("deleted bare entry was forwarded upstream (%q)", fake.path)
+	}
+}
+
+func TestFamilyGeminiNonStream(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: geminiUpstreamBody}
+	gw := gatewayOn(t, fake, dialect.DialectGemini)
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/google/v1beta/models/gemini-test:generateContent", geminiClientBody, nil)
+	if status != 200 {
+		t.Fatalf("POST gemini generateContent = %d, want 200 (body %s)", status, body)
+	}
+	// The path model must reach the upstream URL ({model} substituted).
+	if fake.path != "/v1beta/models/gemini-test:generateContent" {
+		t.Fatalf("upstream path = %q, want /v1beta/models/gemini-test:generateContent", fake.path)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("client body not JSON: %v (%s)", err, body)
+	}
+	if m["responseId"] != "r1" {
+		t.Fatalf("responseId = %v, want r1 (body %s)", m["responseId"], body)
+	}
+}
+
+func TestFamilyGeminiStream(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: geminiStreamUpstream}
+	gw := gatewayOn(t, fake, dialect.DialectGemini)
+	status, header, body := doReq(t, http.MethodPost, gw.URL+"/google/v1beta/models/gemini-test:streamGenerateContent", geminiClientBody, nil)
+	if status != 200 {
+		t.Fatalf("POST gemini streamGenerateContent = %d, want 200 (body %s)", status, body)
+	}
+	if ct := header.Get("Content-Type"); !strings.Contains(strings.ToLower(ct), "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream (path suffix picked streaming)", ct)
+	}
+	if fake.path != "/v1beta/models/gemini-test:streamGenerateContent" {
+		t.Fatalf("upstream path = %q, want /v1beta/models/gemini-test:streamGenerateContent", fake.path)
+	}
+	if !strings.Contains(string(body), "好呀") && !strings.Contains(string(body), `"好"`) {
+		t.Fatalf("stream body carries no upstream text: %q", body)
+	}
+}
+
+// TestFamilyGeminiStreamEmptyUpstream pins the errCh single-read fix: a
+// gemini :streamGenerateContent upstream replying 200 with an EMPTY
+// body yields zero events; the zero-events branch already drained
+// errCh, so the tail read must not receive from it again (a second
+// receive would block the handler forever). The request must return
+// (with its SSE closing frame) within 2s.
+func TestFamilyGeminiStreamEmptyUpstream(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: ""}
+	gw := gatewayOn(t, fake, dialect.DialectGemini)
+	type result struct {
+		status int
+		ct     string
+		body   string
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodPost,
+			gw.URL+"/google/v1beta/models/gemini-test:streamGenerateContent",
+			strings.NewReader(geminiClientBody))
+		if err != nil {
+			resCh <- result{status: -1, body: err.Error()}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			resCh <- result{status: -1, body: err.Error()}
+			return
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		resCh <- result{status: resp.StatusCode, ct: resp.Header.Get("Content-Type"), body: string(b)}
+	}()
+	select {
+	case res := <-resCh:
+		if res.status != 200 {
+			t.Fatalf("empty gemini stream = %d (body %q), want 200", res.status, res.body)
+		}
+		if !strings.Contains(strings.ToLower(res.ct), "text/event-stream") {
+			t.Fatalf("Content-Type = %q, want text/event-stream", res.ct)
+		}
+		if !strings.Contains(res.body, "finishReason") {
+			t.Fatalf("stream body %q carries no gemini closing frame", res.body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("empty gemini stream hung the handler (>2s): forwardStream read errCh twice")
+	}
+}
+
+func TestFamilyModelsSameShape(t *testing.T) {
+	paths := []string{"/v1/models", "/openai/v1/models", "/anthropic/v1/models", "/google/v1beta/models"}
+	for _, p := range paths {
+		t.Run(p, func(t *testing.T) {
+			fake := &fakeUpstream{status: 200, body: chatUpstreamBody}
+			gw, _ := newGateway(t, fake)
+			status, _, body := doReq(t, http.MethodGet, gw.URL+p, "", nil)
+			if status != 200 {
+				t.Fatalf("GET %s = %d, want 200 (body %s)", p, status, body)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(body, &m); err != nil {
+				t.Fatalf("body not JSON: %v (%s)", err, body)
+			}
+			if m["object"] != "list" {
+				t.Fatalf("object = %v, want list (body %v)", m["object"], m)
+			}
+			if data, ok := m["data"].([]any); !ok || len(data) != 0 {
+				t.Fatalf("data = %v, want empty list (body %v)", m["data"], m)
+			}
+		})
+	}
+}
+
+// TestFamilyMismatched404: family/endpoint mismatches and unknown
+// families are never registered — they answer the chi NotFound 404
+// and are never forwarded upstream.
+func TestFamilyMismatched404(t *testing.T) {
+	cases := []struct{ method, path string }{
+		{http.MethodPost, "/anthropic/v1/chat/completions"},
+		{http.MethodPost, "/anthropic/v1/responses"},
+		{http.MethodPost, "/openai/v1/messages"},
+		{http.MethodPost, "/google/v1beta/chat/completions"},
+		{http.MethodPost, "/foo/v1/chat/completions"},
+		{http.MethodGet, "/foo/v1/models"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			fake := &fakeUpstream{status: 200, body: chatUpstreamBody}
+			gw, _ := newGateway(t, fake)
+			status, _, body := doReq(t, tc.method, gw.URL+tc.path, `{}`, nil)
+			if status != http.StatusNotFound {
+				t.Fatalf("%s %s = %d, want 404 (body %s)", tc.method, tc.path, status, body)
+			}
+			if fake.path != "" {
+				t.Fatalf("mismatched path was forwarded upstream (%q)", fake.path)
+			}
+		})
+	}
 }

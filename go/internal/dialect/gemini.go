@@ -967,15 +967,30 @@ func (c geminiCodec) EncodeStream(w io.Writer, next func() (ir.Event, bool)) err
 }
 
 // lineReader is a minimal bufio-based line splitter (avoids importing bufio
-// in this file twice; scanSSE in dialect.go covers the SSE dialects).
 type lineReader struct {
 	r   io.Reader
 	buf []byte
+	// lines holds complete lines split out of buf at reader EOF (a
+	// reader may hand the whole remaining body over in one (n>0,
+	// io.EOF) call — see next), drained by later next() calls.
+	lines []string
+	// eof is set once the reader returned an error: buf/lines are
+	// drained exactly once, then next() answers ("", false) without
+	// re-reading (a re-read could block on a live connection).
+	eof bool
 }
 
 func newLineReader(r io.Reader) *lineReader { return &lineReader{r: r} }
 
 func (l *lineReader) next() (string, bool) {
+	if len(l.lines) > 0 {
+		line := l.lines[0]
+		l.lines = l.lines[1:]
+		return line, true
+	}
+	if l.eof {
+		return "", false
+	}
 	chunk := make([]byte, 4096)
 	for {
 		if i := indexByte(l.buf, '\n'); i >= 0 {
@@ -988,13 +1003,40 @@ func (l *lineReader) next() (string, bool) {
 			l.buf = append(l.buf, chunk[:n]...)
 		}
 		if err != nil {
-			if len(l.buf) > 0 {
-				line := string(l.buf)
-				l.buf = nil
-				return strings.TrimRight(line, "\r\n"), true
+			l.eof = true
+			// Split whatever is left exactly like the in-loop branch:
+			// every '\n' ends a line, a tail without '\n' is the final
+			// line. A reader can return (n>0, io.EOF) in ONE call (an
+			// http body with an exact Content-Length does exactly
+			// this) — the whole body then lands in buf at once and
+			// must be split here, not returned as one merged line
+			// (that merge broke parseObj and yielded zero events).
+			l.splitEOF()
+			if len(l.lines) > 0 {
+				line := l.lines[0]
+				l.lines = l.lines[1:]
+				return line, true
 			}
 			return "", false
 		}
+	}
+}
+
+// splitEOF drains l.buf into complete lines at reader EOF: every '\n'
+// terminates a line (trailing '\r' trimmed, same as the in-loop split);
+// a trailing chunk without '\n' is the last line.
+func (l *lineReader) splitEOF() {
+	for {
+		i := indexByte(l.buf, '\n')
+		if i < 0 {
+			break
+		}
+		l.lines = append(l.lines, strings.TrimRight(string(l.buf[:i]), "\r"))
+		l.buf = l.buf[i+1:]
+	}
+	if len(l.buf) > 0 {
+		l.lines = append(l.lines, strings.TrimRight(string(l.buf), "\r\n"))
+		l.buf = nil
 	}
 }
 

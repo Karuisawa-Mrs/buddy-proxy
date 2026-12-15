@@ -245,7 +245,10 @@ func TestSmokeOwnershipProbeDistinguishesTokens(t *testing.T) {
 // ── ② 厂商代表路（真二进制，env 上游按方言挂载时应发生的形状） ──────────────
 
 // minimax/zcode 目标面是 Anthropic：客户端走 chat 入口、上游按 anthropic
-// 方言转发时，上游应收到 Anthropic 形状请求（/v1/messages、messages 完整）。
+// minimax/zcode 目标面是 Anthropic：客户端走 anthropic 入口
+// (/anthropic/v1/messages——bare /v1/messages 已按 2026-12-15 用户定版
+// 删除）、上游按 anthropic 方言转发时，上游应收到 Anthropic 形状请求
+// (/v1/messages、messages 完整)。
 func TestSmokeVendorAnthropicEntryForwardsShape(t *testing.T) {
 	up := fakeupstream.StartWithHandler(t, func(req fakeupstream.CapturedRequest) *fakeupstream.Response {
 		return &fakeupstream.Response{Status: 200, Body: `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"anthropic-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`}
@@ -255,10 +258,10 @@ func TestSmokeVendorAnthropicEntryForwardsShape(t *testing.T) {
 		"FACADE_UPSTREAM_DIALECT": "anthropic",
 		"FACADE_PLUGINS_DIR":      filepath.Join(repoRoot(t), "plugins"),
 	})
-	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/v1/messages",
+	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/anthropic/v1/messages",
 		map[string]any{"model": "MiniMax-M3", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
 	if status != 200 {
-		t.Fatalf("POST /v1/messages = %d, want 200 (body %s)", status, body)
+		t.Fatalf("POST /anthropic/v1/messages = %d, want 200 (body %s)", status, body)
 	}
 	m := decodeObj(t, body)
 	if m["type"] != "message" {

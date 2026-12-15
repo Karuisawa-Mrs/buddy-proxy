@@ -6,9 +6,27 @@
 //
 //	POST /v1/chat/completions   chat dialect
 //	POST /v1/responses          responses dialect
-//	POST /v1/messages           anthropic dialect
-//	GET  /v1/models             empty-list shape (this slice; real catalog later)
-//	GET  /health                200 {"status":"ok"}
+//	POST /anthropic/v1/messages anthropic dialect (ONLY base; the bare
+//	                            /v1/messages spelling was deleted — user
+//	                            ruling 2026-12-15, Anthropic base is
+//	                            anthropic/v1 only)
+//	POST /openai/v1/chat/completions, /openai/v1/responses
+//	                            chat/responses (OpenAI keeps BOTH bases)
+//	POST /google/v1beta/models/{model}:generateContent
+//	                            gemini dialect (model in the path)
+//	POST /google/v1beta/models/{model}:streamGenerateContent
+//	                            gemini streaming (path suffix decides)
+//	GET  /v1/models, /openai/v1/models, /anthropic/v1/models,
+//	     /google/v1beta/models
+//	                            same empty-list shape (per-dialect shapes
+//	                            are a later order)
+//
+// Family prefixes mirror the opencode inference API
+// (https://opencode.ai/docs/console/api/inference/:
+// /inference/openai/v1/chat/completions, /inference/anthropic/v1/messages,
+// /inference/google/v1beta/models/{model}:generateContent) minus the
+// upstream /inference segment. Unknown families and mismatched
+// family/endpoint combos are never registered and answer 404.
 //
 // TS correspondence: ts-server/lib/router/app.ts root routes ("" base form
 // of the three POST endpoints + GET /v1/models; the /:platform prefixed
@@ -120,7 +138,9 @@ func (s *Server) routingSelector() routing.Selector {
 }
 
 // publishedModel peels the published model name from the client body
-// (all three entries spell it "model").
+// (chat/responses/anthropic spell it "model"). Gemini carries the
+// model in the URL path instead — geminiForward passes that segment
+// in directly (see routedCandidatesFor).
 func publishedModel(body []byte) string {
 	var probe struct {
 		Model string `json:"model"`
@@ -135,10 +155,19 @@ func publishedModel(body []byte) string {
 // (no catalog, no candidates, resolution error) means the caller
 // stays on the static path.
 func (s *Server) routedCandidates(ctx context.Context, body []byte) ([]routing.Candidate, bool) {
+	return s.routedCandidatesFor(ctx, publishedModel(body))
+}
+
+// routedCandidatesFor is routedCandidates with the published name
+// already known: the gemini entries supply the path {model} segment
+// (the gemini body has no model field — its decoder only reads
+// body["model"], pipeline.go upstreamPath note). Everything else is
+// identical: resolution failure still falls back to the static path.
+func (s *Server) routedCandidatesFor(ctx context.Context, published string) ([]routing.Candidate, bool) {
 	if s.Routing == nil {
 		return nil, false
 	}
-	cands, err := s.Routing.Candidates(ctx, publishedModel(body))
+	cands, err := s.Routing.Candidates(ctx, published)
 	if err != nil || len(cands) == 0 {
 		if err != nil {
 			s.logger().Warn("routing: catalog resolution failed, static fallback", "error", err.Error())
@@ -171,7 +200,26 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/v1/models", s.models)
 	r.Post("/v1/chat/completions", s.forward(dialect.DialectChat))
 	r.Post("/v1/responses", s.forward(dialect.DialectResponses))
-	r.Post("/v1/messages", s.forward(dialect.DialectAnthropic))
+	// Family-prefixed bases (opencode inference API shape,
+	// https://opencode.ai/docs/console/api/inference/ — ours drops the
+	// upstream /inference segment): OpenAI keeps BOTH bases (/v1 above
+	// and /openai/v1 here); Anthropic supports ONLY anthropic/v1 — the
+	// bare /v1/messages registration is deliberately gone (user ruling
+	// 2026-12-15), so POST /v1/messages now 404s via NotFound below.
+	// Google is google/v1beta with the model in the path; the
+	// :streamGenerateContent suffix (not body.stream) selects the
+	// streaming forward — see pipeline's pathStream seam and the
+	// gemini handler below. Mismatched family/endpoint combos
+	// (/anthropic/v1/chat/completions, /foo/v1/...) are never
+	// registered and fall through to the same 404.
+	r.Get("/openai/v1/models", s.models)
+	r.Get("/anthropic/v1/models", s.models)
+	r.Get("/google/v1beta/models", s.models)
+	r.Post("/openai/v1/chat/completions", s.forward(dialect.DialectChat))
+	r.Post("/openai/v1/responses", s.forward(dialect.DialectResponses))
+	r.Post("/anthropic/v1/messages", s.forward(dialect.DialectAnthropic))
+	r.Post("/google/v1beta/models/{model}:generateContent", s.geminiForward(false))
+	r.Post("/google/v1beta/models/{model}:streamGenerateContent", s.geminiForward(true))
 	// testharness ownership probe (judgement ②): our token → 404
 	// "unimplemented"; anything else → 401. Replaced by the real Connect
 	// admin service in a later order.
@@ -422,18 +470,57 @@ func isStreamBody(body []byte) bool {
 	return probe.Stream
 }
 
-// forward is the shared POST handler for the three entries.
+// forwardOpt carries the two entry-shape facts the shared forward
+// handler cannot derive from the body alone: whether the path itself
+// selects streaming (gemini :streamGenerateContent — its body has no
+// stream field; the other three dialects peek body.stream) and the
+// published model when it rides in the path instead of the body
+// (gemini {model}). Zero value = body-peeked stream decision +
+// body-peeled model, i.e. exactly the pre-family behavior.
+type forwardOpt struct {
+	forceStream *bool
+	published   *string
+	pathModel   string
+}
+
+// geminiForward is the google/v1beta entry: DialectGemini with the
+// model (chi {model} URL param, "models/" prefix already absent) and
+// the stream decision (path suffix, not body) injected. Routing
+// resolution uses the path model; the forwarded body is normalized
+// by the pipeline decode (which reads model only from body["model"])
+// — injecting "model":"..." into the wire body here would forge a
+// field the gemini client never sent, so the path model reaches the
+// route/catalog layer only (see forwardOpt.pathModel and the gap
+// note in pipeline's upstreamPath/targetURL).
+func (s *Server) geminiForward(stream bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		model := chi.URLParam(r, "model")
+		s.forwardOpt(dialect.DialectGemini, forwardOpt{
+			forceStream: &stream,
+			published:   &model,
+			pathModel:   model,
+		})(w, r)
+	}
+}
+
+// forward is the shared POST handler for the chat/responses/anthropic
+// entries (both the bare /v1 bases and the /openai/v1 + /anthropic/v1
+// family bases route here — one handler, no copied logic).
 //
-// Non-Stream: pipeline.Forward → events → client EncodeResponse → JSON.
+// Non-stream: pipeline.Forward → events → client EncodeResponse → JSON.
 //
 // Stream: pipeline.ForwardStream runs in a goroutine pushing normalized
 // events into a channel; EncodeStream pulls from next() over that
 // channel on the handler goroutine. The first event is pulled BEFORE
 // any header is written, so an upstream error (non-2xx, zero events)
 // still reaches the client as its verbatim status/body instead of an
-// empty 200 Stream. Once headers are committed a later transport
+// empty 200 stream. Once headers are committed a later transport
 // failure can only be logged — the frames already sent stand.
 func (s *Server) forward(clientDialect dialect.Dialect) http.HandlerFunc {
+	return s.forwardOpt(clientDialect, forwardOpt{})
+}
+
+func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
 		if err != nil {
@@ -444,12 +531,31 @@ func (s *Server) forward(clientDialect dialect.Dialect) http.HandlerFunc {
 		pipe := s.pipe()
 		ctx := r.Context()
 		log := s.logger()
+		// Path-model threading (gemini): the upstream picker and the
+		// plugin reqJSON read the model from the decoded ir.Request,
+		// which the gemini decoder fills only from body["model"].
+		// Threading the path segment via ctx lets pipeline fill
+		// req.Model when the body carried none — without rewriting
+		// the client body on the wire. See pipeline.WithPathModel.
+		if opt.pathModel != "" {
+			ctx = pipeline.WithPathModel(ctx, opt.pathModel)
+		}
+		stream := isStreamBody(body)
+		if opt.forceStream != nil {
+			stream = *opt.forceStream
+		}
+		routed := func() ([]routing.Candidate, bool) {
+			if opt.published != nil {
+				return s.routedCandidatesFor(ctx, *opt.published)
+			}
+			return s.routedCandidates(ctx, body)
+		}
 
-		if !isStreamBody(body) {
+		if !stream {
 			var events []ir.Event
 			var diags []ir.ConversionDiagnostic
 			var ferr error
-			if cands, ok := s.routedCandidates(ctx, body); ok {
+			if cands, ok := routed(); ok {
 				_, ferr = routing.Select(cands, s.routingSelector(), func(c routing.Candidate) (struct{}, error) {
 					t := s.targetOf(c)
 					runCtx := pipeline.WithTarget(ctx, t)
@@ -489,18 +595,21 @@ func (s *Server) forward(clientDialect dialect.Dialect) http.HandlerFunc {
 			return
 		}
 
-		s.forwardStream(w, r, clientDialect, body, up, pipe, ctx)
+		s.forwardStream(w, r, clientDialect, body, up, pipe, ctx, routed)
 	}
 }
 
-// forwardStream implements the Streaming branch of forward.
-func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDialect dialect.Dialect, body []byte, up pipeline.Upstream, pipe *pipeline.Pipe, ctx context.Context) {
+// forwardStream implements the Streaming branch of forward. routed
+// resolves the published model to candidates (body-peeled for the
+// classic entries, path-supplied for gemini) — identical semantics
+// to the non-stream branch's inline resolution.
+func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDialect dialect.Dialect, body []byte, up pipeline.Upstream, pipe *pipeline.Pipe, ctx context.Context, routed func() ([]routing.Candidate, bool)) {
 	log := s.logger()
 	events := make(chan ir.Event, 16)
 	errCh := make(chan error, 1)
 	go func() {
 		var ferr error
-		if cands, ok := s.routedCandidates(ctx, body); ok {
+		if cands, ok := routed(); ok {
 			_, ferr = routing.Select(cands, s.routingSelector(), func(c routing.Candidate) (struct{}, error) {
 				t := s.targetOf(c)
 				runCtx := pipeline.WithTarget(ctx, t)
@@ -546,6 +655,7 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 	pull := &eventPull{ch: events}
 	// Pull the first event before committing headers (see forward doc).
 	first, ok := pull.next()
+	errRead := false
 	if !ok {
 		// Zero events: upstream error, or an empty Stream. errCh was
 		// sent before close(events), so this read does not block.
@@ -553,8 +663,11 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			s.writeForwardErr(w, err)
 			return
 		}
-		// Empty Stream: still answer SSE; the encoder emits its
-		// closing frames.
+		// errCh is drained now: the tail read below must NOT receive
+		// from it again (the producer sent exactly one value; a second
+		// receive would block the handler forever). Empty Stream:
+		// still answer SSE; the encoder emits its closing frames.
+		errRead = true
 	} else {
 		pull.pending = &first
 	}
@@ -569,9 +682,14 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 		log.Error("encode Stream failed", "error", err.Error())
 	}
 	// Producer already closed the channel (pull saw EOF) and sent errCh
-	// before closing, so this never blocks.
-	if err := <-errCh; err != nil {
+	// before closing, so this never blocks — unless the zero-events
+	// branch above already drained it (errRead), in which case there is
+	// nothing left to read and a second receive would block the handler
+	// forever.
+	if !errRead {
+		if err := <-errCh; err != nil {
 		log.Error("forward Stream failed after headers sent", "error", err.Error())
+	}
 	}
 }
 

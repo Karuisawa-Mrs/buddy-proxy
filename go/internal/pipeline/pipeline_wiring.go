@@ -189,6 +189,44 @@ func targetFromContext(ctx context.Context) (Target, bool) {
 	return t, ok
 }
 
+type pathModelCtxKey struct{}
+
+// WithPathModel binds the model segment parsed from the client URL
+// path (gemini: /google/v1beta/models/{model}:generateContent — the
+// model is NOT in the request body, and the gemini decoder fills
+// ir.Request.Model only from body["model"], see dialect/gemini.go
+// DecodeRequest). The httpapi gemini entry sets it; pipeline's
+// decode sites backfill req.Model from it when the body carried
+// none, so routing/plugin model picking sees the path model without
+// rewriting the client's wire body. Empty/absent → no backfill
+// (every other entry is byte-identical to before).
+func WithPathModel(ctx context.Context, model string) context.Context {
+	if strings.TrimSpace(model) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, pathModelCtxKey{}, model)
+}
+
+func pathModelFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	v, ok := ctx.Value(pathModelCtxKey{}).(string)
+	return v, ok && strings.TrimSpace(v) != ""
+}
+
+// backfillPathModel fills req.Model from the ctx path model when the
+// decoded body carried none (gemini path-carried model). A body model
+// always wins — the backfill never overrides what the client sent.
+func backfillPathModel(ctx context.Context, req *ir.Request) {
+	if req == nil || req.Model != "" {
+		return
+	}
+	if m, ok := pathModelFromContext(ctx); ok {
+		req.Model = m
+	}
+}
+
 // DefaultRoutingSelector is the root-route composition: fallback
 // order (weight order, fall through) with every failure kind
 // degrading except client-gone (routing.RootDegradeAll).
@@ -448,7 +486,7 @@ func (p *Pipe) pluginFetch(ctx context.Context, req *ir.Request, up Upstream, pl
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: plugin %q encode %s request: %w", pluginID, up.Dialect, err)
 	}
-	url, err := up.targetURL()
+	url, err := up.targetURL(ctx, req.Stream)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: plugin %q: %w", pluginID, err)
 	}
@@ -488,6 +526,7 @@ func (p *Pipe) ForwardViaPlugin(ctx context.Context, clientDialect dialect.Diale
 	if err != nil {
 		return 0, nil, diags, fmt.Errorf("pipeline: decode %s request: %w", clientDialect, err)
 	}
+	backfillPathModel(ctx, req)
 	req.Stream = false
 	up := p.pluginUpstream(ctx, pluginID)
 	if strings.TrimSpace(up.Base) == "" {
@@ -560,6 +599,7 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 	if err != nil {
 		return 0, diags, fmt.Errorf("pipeline: decode %s request: %w", clientDialect, err)
 	}
+	backfillPathModel(ctx, req)
 	req.Stream = true
 	up := p.pluginUpstream(ctx, pluginID)
 	if strings.TrimSpace(up.Base) == "" {
@@ -766,6 +806,7 @@ func (p *Pipe) preparePeek(ctx context.Context, clientDialect dialect.Dialect, b
 	if err != nil {
 		return nil, nil, decDiags, fmt.Errorf("pipeline: decode %s request: %w", clientDialect, err)
 	}
+	backfillPathModel(ctx, req)
 	if Stream {
 		req.Stream = true
 	}
@@ -780,7 +821,7 @@ func (p *Pipe) preparePeek(ctx context.Context, clientDialect dialect.Dialect, b
 	if err != nil {
 		return nil, nil, diags, fmt.Errorf("pipeline: encode %s request: %w", up.Dialect, err)
 	}
-	url, err := up.targetURL()
+	url, err := up.targetURL(ctx, Stream)
 	if err != nil {
 		return nil, nil, diags, err
 	}
@@ -814,7 +855,7 @@ func (p *Pipe) forwardIntercepted(ctx context.Context, req *ir.Request, up Upstr
 	if err != nil {
 		return 0, nil, diags, fmt.Errorf("pipeline: encode %s continuation: %w", up.Dialect, err)
 	}
-	url, err := up.targetURL()
+	url, err := up.targetURL(ctx, Stream)
 	if err != nil {
 		return 0, nil, diags, err
 	}
