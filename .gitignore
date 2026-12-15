@@ -87,3 +87,4 @@ ts-server/test/.tmp/
 .claude/
 .agents/skills/e2e/
 .dockerignore.local
+Dockerfile.go.local
