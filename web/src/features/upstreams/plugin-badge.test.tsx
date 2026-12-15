@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { screen } from '@testing-library/react'
 import {
+  PluginState,
   PluginStatusSchema,
   type PluginStatus,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -20,7 +21,7 @@ function plugin(fields: Partial<PluginStatus> = {}): PluginStatus {
     id: 'p1',
     registered: [],
     missing: [],
-    state: 'active',
+    state: PluginState.ACTIVE,
     why: '',
     ...fields,
   })
@@ -50,7 +51,7 @@ describe('插件状态徽章', () => {
   it('failed：红标，显示后端 why 原话', () => {
     render(
       <PluginStatusBadge
-        plugin={plugin({ state: 'failed', why: 'apply 被拒：缺函数' })}
+        plugin={plugin({ state: PluginState.FAILED, why: 'apply 被拒：缺函数' })}
       />
     )
 
@@ -59,7 +60,7 @@ describe('插件状态徽章', () => {
   })
 
   it('failed 且 why 为空：红标，用兜底文案', () => {
-    render(<PluginStatusBadge plugin={plugin({ state: 'failed', why: '' })} />)
+    render(<PluginStatusBadge plugin={plugin({ state: PluginState.FAILED, why: '' })} />)
 
     const badge = screen.getByText('插件加载失败')
     expect(badge.className).toContain('destructive')
@@ -69,7 +70,7 @@ describe('插件状态徽章', () => {
     render(
       <PluginStatusBadge
         plugin={plugin({
-          state: 'failed',
+          state: PluginState.FAILED,
           why: 'apply 被拒：缺函数',
           missing: ['forward', 'quota'],
         })}

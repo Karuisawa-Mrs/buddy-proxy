@@ -12,11 +12,13 @@ import {
   ListModelOverridesResponseSchema,
   ListModelsResponseSchema,
   ListPlatformKindsResponseSchema,
+  ListPluginsResponseSchema,
   ListPublishedModelsResponseSchema,
-  ListQuotaPluginsResponseSchema,
   ListUpstreamsResponseSchema,
   ModelBillingSchema,
   ModelOverrideSchema,
+  PluginSchema,
+  PluginState,
   SetModelOverridesRequestSchema,
   SetModelOverridesResponseSchema,
   UpstreamSchema,
@@ -1322,7 +1324,8 @@ describe('自定义模型弹窗', () => {
               label: 'WorkBuddy 中国区',
               state: UpstreamState.READY,
               // 播种出来的平台都有行：人工元数据写在那一行上。
-              fromRow: true,
+              // 播种出来的平台行归插件：plugin_id 非空，人工元数据写在那一行上。
+              pluginId: 'workbuddy',
               accounts: [],
             }),
             create(UpstreamSchema, {
@@ -1330,7 +1333,7 @@ describe('自定义模型弹窗', () => {
               kind: 'workbuddy',
               label: 'WorkBuddy 海外',
               state: UpstreamState.READY,
-              fromRow: true,
+              pluginId: 'workbuddy',
               accounts: [],
             }),
           ],
@@ -1338,8 +1341,16 @@ describe('自定义模型弹窗', () => {
       ListAccounts: () => create(ListAccountsResponseSchema, { accounts: [] }),
       ListCredentials: () =>
         create(ListCredentialsResponseSchema, { credentials: [] }),
-      ListQuotaPlugins: () =>
-        create(ListQuotaPluginsResponseSchema, { plugins: [] }),
+      ListPlugins: () =>
+        create(ListPluginsResponseSchema, {
+          plugins: [
+            create(PluginSchema, {
+              id: 'workbuddy',
+              label: 'WorkBuddy',
+              state: PluginState.ACTIVE,
+            }),
+          ],
+        }),
       ListPlatformKinds: () =>
         create(ListPlatformKindsResponseSchema, { kinds: [] }),
       ListPublishedModels: () =>

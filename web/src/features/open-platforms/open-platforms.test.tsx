@@ -10,13 +10,15 @@ import {
   ListAccountsResponseSchema,
   ListCredentialsResponseSchema,
   ListPlatformKindsResponseSchema,
+  ListPluginsResponseSchema,
   ListPublishedModelsResponseSchema,
-  ListQuotaPluginsResponseSchema,
   ListUpstreamsResponseSchema,
   OpenPlatformSchema,
   PlatformKindSchema,
+  PluginSchema,
+  PluginState,
   ProviderPolicy,
-  QuotaPluginSchema,
+  QuotaPluginFieldSchema,
   RefreshPlatformModelsResponseSchema,
   UpdatePlatformResponseSchema,
   UpstreamQuotaSchema,
@@ -82,7 +84,7 @@ function template(
     policies: [ProviderPolicy.SINGLE],
     accountCount: 1,
     hasEnabledAccount: true,
-    fromRow: true,
+    pluginId: 'minimax',
     accounts: [],
   }
   return create(UpstreamSchema, Object.assign(base, overrides))
@@ -105,9 +107,8 @@ function openPlatform(
     baseUrl: 'https://api.example.com/v1',
         models: ['gpt-4o', 'claude-3'],
     modelsFetchedAtMs: FETCHED_AT,
-    isOpenPlatform: true,
+    pluginId: '',
     // 开放平台的目录归上游：卡片上有「刷新模型目录」。
-    fromRow: true,
     accounts: [],
   }
   return create(UpstreamSchema, Object.assign(base, overrides))
@@ -124,8 +125,16 @@ function clientWith(
     ListAccounts: () => create(ListAccountsResponseSchema, { accounts: [] }),
     ListCredentials: () =>
       create(ListCredentialsResponseSchema, { credentials: [] }),
-    ListQuotaPlugins: () =>
-      create(ListQuotaPluginsResponseSchema, { plugins: [] }),
+    ListPlugins: () =>
+      create(ListPluginsResponseSchema, {
+        plugins: [
+          create(PluginSchema, {
+            id: 'minimax',
+            label: 'MiniMax Code',
+            state: PluginState.ACTIVE,
+          }),
+        ],
+      }),
     // 建平台时能选的类型：服务端现在给的那两条。
     ListPlatformKinds: () =>
       create(ListPlatformKindsResponseSchema, { kinds: twoKinds() }),
@@ -259,8 +268,16 @@ describe('面板上的开放平台', () => {
             }),
           ],
         }),
-      ListQuotaPlugins: () =>
-        create(ListQuotaPluginsResponseSchema, { plugins: [] }),
+      ListPlugins: () =>
+        create(ListPluginsResponseSchema, {
+          plugins: [
+            create(PluginSchema, {
+              id: 'minimax',
+              label: 'MiniMax Code',
+              state: PluginState.ACTIVE,
+            }),
+          ],
+        }),
       AddPlatform: (input) => {
         sent.push({
           id: input.id ?? '',
@@ -358,13 +375,25 @@ describe('面板上的开放平台', () => {
       {
         // 登记的插件声明的地址对不上这个平台的地址：没有额度接口，卡片上
         // 不摆插件行、不报错。
-        ListQuotaPlugins: () =>
-          create(ListQuotaPluginsResponseSchema, {
+        ListPlugins: () =>
+          create(ListPluginsResponseSchema, {
             plugins: [
-              create(QuotaPluginSchema, {
+              create(PluginSchema, {
+                id: 'minimax',
+                label: 'MiniMax Code',
+                state: PluginState.ACTIVE,
+              }),
+              create(PluginSchema, {
                 id: 'qiniu',
                 label: '七牛云资源包',
-                fields: [],
+                state: PluginState.ACTIVE,
+                fields: [
+                  create(QuotaPluginFieldSchema, {
+                    name: 'account',
+                    label: '额度 Cookie',
+                    secret: true,
+                  }),
+                ],
               }),
             ],
           }),
@@ -804,13 +833,25 @@ describe('面板上的开放平台', () => {
         }),
       ],
       {
-        ListQuotaPlugins: () =>
-          create(ListQuotaPluginsResponseSchema, {
+        ListPlugins: () =>
+          create(ListPluginsResponseSchema, {
             plugins: [
-              create(QuotaPluginSchema, {
+              create(PluginSchema, {
+                id: 'minimax',
+                label: 'MiniMax Code',
+                state: PluginState.ACTIVE,
+              }),
+              create(PluginSchema, {
                 id: 'qiniu',
                 label: '七牛云资源包',
-                fields: [],
+                state: PluginState.ACTIVE,
+                fields: [
+                  create(QuotaPluginFieldSchema, {
+                    name: 'account',
+                    label: '额度 Cookie',
+                    secret: true,
+                  }),
+                ],
               }),
             ],
           }),
@@ -853,13 +894,25 @@ describe('面板上的开放平台', () => {
         }),
       ],
       {
-        ListQuotaPlugins: () =>
-          create(ListQuotaPluginsResponseSchema, {
+        ListPlugins: () =>
+          create(ListPluginsResponseSchema, {
             plugins: [
-              create(QuotaPluginSchema, {
+              create(PluginSchema, {
+                id: 'minimax',
+                label: 'MiniMax Code',
+                state: PluginState.ACTIVE,
+              }),
+              create(PluginSchema, {
                 id: 'qiniu',
                 label: '七牛云资源包',
-                fields: [],
+                state: PluginState.ACTIVE,
+                fields: [
+                  create(QuotaPluginFieldSchema, {
+                    name: 'account',
+                    label: '额度 Cookie',
+                    secret: true,
+                  }),
+                ],
               }),
             ],
           }),

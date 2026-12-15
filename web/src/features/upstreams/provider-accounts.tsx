@@ -127,6 +127,7 @@ export function ProviderAccounts({
   onToggleEnabled,
   onRename,
   onWeightChange,
+  canLogin,
 }: {
   /** 这一类平台的凭据入口：能不能填、不能填的时候为什么（判据在 provider-key-fields 那一层）。 */
   access: ProviderKeyAccess
@@ -152,6 +153,12 @@ export function ProviderAccounts({
   onRename: (account: Account, alias: string) => void
   /** 改权重：大的先试。 */
   onWeightChange: (account: Account, weight: number) => void
+  /**
+   * 这个平台的插件带不带 LOGIN 能力（capabilities）。
+   * 无 LOGIN 的插件账号页不给登录按钮；有 LOGIN 时按账户登录态显隐
+   * （status=usable 视为已登录，隐藏；其余未登录显示）。
+   */
+  canLogin?: boolean
 }) {
   const { t } = useTranslation()
   const [picked, setPicked] = useState('')
@@ -174,9 +181,14 @@ export function ProviderAccounts({
   // 给不给「填 key」的入口：这一类平台的凭据有已知的格子（access.status 为
   // ready）。会话型的平台（MiniMax、Qoder、WorkBuddy、ZCode）没有格子，也不给
   // 入口 —— 它们的凭据是登录会话，贴 key 服务端会拒。
-  // 格子数还说不准的时候（开放平台的额度插件登记表没到手）入口给出来但是禁用
-  // 的：开着它去保存，短掉的那几段会被服务端当成空串清掉。
+  // 格子数还说不准的时候（登记表没到手）入口给出来但是禁用的：开着它去保存，
+  // 短掉的那几段会被服务端当成空串清掉。
   const canSetKeys = access.status !== 'none'
+  // 登录按钮按账户登录态：插件无 LOGIN 能力时整列不给；有 LOGIN 时
+  // status=usable（已登录有可用会话）隐藏，其余（missing/expired/error）显示。
+  // 与 api_key 有无解耦：api_key 只决定请求通不通，不决定登录按钮。
+  const showLoginFor = (account: Account): boolean =>
+    canLogin === true && account.status !== 'usable'
 
   // 正在动的是哪条凭据：看 mutation 的 variables，不用自己存一份状态。
   const testingId = testCredential.isPending
@@ -457,15 +469,17 @@ export function ProviderAccounts({
                     platform={platform}
                     enabled={!refreshing}
                   />
-                  {/* 登录一直在：登录会覆盖这个账号的旧会话，不需要先注销。 */}
-                  <Button
-                    size='sm'
-                    disabled={loggingIn}
-                    onClick={() => onLogin(account)}
-                  >
-                    <LogIn />
-                    {t('upstreams.login')}
-                  </Button>
+                  {/* 登录按钮按账户登录态：需要凭证且未登录才显（见 showLoginFor）。 */}
+                  {showLoginFor(account) ? (
+                    <Button
+                      size='sm'
+                      disabled={loggingIn}
+                      onClick={() => onLogin(account)}
+                    >
+                      <LogIn />
+                      {t('upstreams.login')}
+                    </Button>
+                  ) : null}
                   {/* 注销 = 删掉这个账号这一行（凭据一起删），要先确认。 */}
                   <Button
                     variant='ghost'

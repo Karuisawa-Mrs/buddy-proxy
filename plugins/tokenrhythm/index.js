@@ -29,6 +29,7 @@
 export const manifest = {
   id: "tokenrhythm",
   api: "^1",
+  version: "1.0.0",
   label: "TokenRhythm",
   // 登录链：账号密码（TS accounts.ts tokenRhythmLoginFlow.method）。
   login: "password",

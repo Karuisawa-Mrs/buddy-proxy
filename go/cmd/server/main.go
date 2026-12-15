@@ -43,11 +43,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"encoding/json"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -58,8 +58,8 @@ import (
 	"agentfacade/internal/admin"
 	"agentfacade/internal/config"
 	"agentfacade/internal/dialect"
-	"agentfacade/internal/logx"
 	"agentfacade/internal/httpapi"
+	"agentfacade/internal/logx"
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/routing"
@@ -124,18 +124,29 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		catalog.Providers = st
 	}
 
-	// Plugin host: scan plugins/ (repo-relative and data-dir-relative)
-	// plus FACADE_PLUGINS_DIR when set. Scan failure never refuses
-	// serving: the static path keeps working without plugins.
+	// Plugin host startup assembly （设计 §2.3，顺序固定）:
+	//   ① 扫本地 plugins/ 登记 plugin 表（新行 source=dir:<目录名>、state=off、
+	//      manifest=清单原文；已有行只更新 source/manifest，不覆盖用户开关）
+	//   ② 全部编译登记（只要识别到插件就编，off 也编、能力可读）
+	//   ③ 按表 state 分登记态（active 调得动、off 只登记）
+	//   ④ 启用中的模拟端插件补播种行
+	// 实现上 ①在②之后落库：manifest.id 只能编译后知道，登记行因此在 Scan
+	// 之后按编译结果写；对外的登记态在 Scan 返回时（PluginStates 预填）已经
+	// 按表分好，面板在 ①落库之前看到的也只有表里的行——顺序语义不变。
+	// Scan failure never refuses serving: the static path keeps working
+	// without plugins.
 	hostOpts := pluginrt.HostOptions{
 		Logger:        log,
 		AllowInternal: true, // local upstreams in dev/smoke; prod allowlist tightens later
 	}
+	var tableStates map[string]pluginrt.State
 	if st != nil {
 		// GAP-3: plugins read their account-scoped state through
-		// host.<MASKED_USER_ID_001>eam host.store; without a store every read misses and the
+		// host.store host.store; without a store every read misses and the
 		// quota faces collapse to unknown.
 		hostOpts.Store = pluginStoreOf(st)
+		tableStates = pluginTableStates(context.Background(), st)
+		hostOpts.PluginStates = tableStates
 	}
 	host := pluginrt.NewHost(pluginsDirs(cfg.dataDir), hostOpts)
 	pipe := &pipeline.Pipe{Upstream: up, Host: host}
@@ -144,19 +155,23 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	} else {
 		log.Info("plugins scanned", "count", len(host.List()))
 	}
+	if st != nil {
+		registerScannedPlugins(context.Background(), st, host, pluginsDirs(cfg.dataDir), log)
+		seedActiveSimulatedPlugins(context.Background(), st, host, log)
+	}
 	adminPath, adminHandler := admin.NewServer(admin.Server{
 		Token:     token,
 		Providers: st,
 		Plugins:   host,
 	})
 	srv := &httpapi.Server{
-		Pipe:       pipe,
-		Upstream:   up,
-		Routing:    catalog,
-		AdminToken: token,
-		PanelDist:  panelDistDir(),
+		Pipe:            pipe,
+		Upstream:        up,
+		Routing:         catalog,
+		AdminToken:      token,
+		PanelDist:       panelDistDir(),
 		RoutingSelector: routingSelectorOf(st, log),
-		Logger:     log,
+		Logger:          log,
 		// Routing injection point: catalog candidates + Selector
 		// resolve per request in httpapi; the static Upstream above
 		// stays as the no-catalog/no-candidate fallback.
@@ -240,7 +255,6 @@ func loadConfig(appCfg *config.Config) configPlaceholder {
 	}
 	return cfg
 }
-
 
 func envInt(key string, def int) int {
 	v := strings.TrimSpace(os.Getenv(key))
@@ -457,3 +471,76 @@ func expiryKeyOf(st *store.Store, c routing.Candidate, log *slog.Logger) (float6
 // behind every expiring one (TS orderByBalance: principal goes
 // last). Far future, past any real lot expiry.
 const permanentExpirySentinel = int64(4102444800000) // 2100-01-01T00:00:00Z ms
+
+// pluginTableStates reads the plugin table state column into the map
+// HostOptions.PluginStates carries (startup assembly step \u2462 input).
+// A read failure degrades to all-off (the safe default), never all-on.
+func pluginTableStates(ctx context.Context, st *store.Store) map[string]pluginrt.State {
+	rows, err := st.ListPlugins(ctx)
+	if err != nil {
+		return map[string]pluginrt.State{}
+	}
+	out := make(map[string]pluginrt.State, len(rows))
+	for _, r := range rows {
+		out[r.ID] = pluginrt.State(r.State)
+	}
+	return out
+}
+
+// registerScannedPlugins writes one plugin row per scanned plugin
+// (step \u2460): new rows land state=off with the manifest JSON; existing
+// rows refresh source/manifest only (UpsertPluginRow never touches the
+// state column, so a user-enabled plugin survives restarts).
+func registerScannedPlugins(ctx context.Context, st *store.Store, host *pluginrt.Host, dirs []string, log *slog.Logger) {
+	now := time.Now()
+	for _, pl := range host.List() {
+		id := pl.Manifest.ID
+		if id == "" {
+			continue
+		}
+		manifestJSON, err := json.Marshal(pl.Manifest)
+		if err != nil {
+			log.Warn("plugin manifest marshal failed", "plugin", id, "error", err.Error())
+			continue
+		}
+		if err := st.UpsertPluginRow(ctx, store.PluginRow{
+			ID: id, Source: pluginSourceOf(pl.Path), State: "off",
+			Manifest: string(manifestJSON), UpdatedAt: now,
+		}); err != nil {
+			log.Warn("plugin registringy write failed", "plugin", id, "error", err.Error())
+		}
+	}
+}
+
+// pluginSourceOf renders the plugin row source for a scanned plugin:
+// dir:<directory name> for directory plugins (the local-scan shape).
+func pluginSourceOf(path string) string {
+	base := filepath.Base(path)
+	if base == "" || base == "." {
+		return "dir:"
+	}
+	return "dir:" + base
+}
+
+// seedActiveSimulatedPlugins plants preset platform rows for every
+// FORWARD plugin the table currently enables (step \u2463).
+func seedActiveSimulatedPlugins(ctx context.Context, st *store.Store, host *pluginrt.Host, log *slog.Logger) {
+	for _, pl := range host.List() {
+		if pl.State != pluginrt.StateActive {
+			continue
+		}
+		hasForward := false
+		for _, c := range host.CapabilitiesOf(pl.Manifest.ID) {
+			if c == pluginrt.CapForward {
+				hasForward = true
+				break
+			}
+		}
+		if !hasForward {
+			continue
+		}
+		if err := admin.SeedPluginPlatforms(ctx, st, pl.Manifest.ID, pl.Manifest.Kind); err != nil {
+			log.Warn("plugin seed failed", "plugin", pl.Manifest.ID, "error", err.Error())
+		}
+	}
+}

@@ -6,14 +6,15 @@
 package store
 
 import (
-	"encoding/json"
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -80,7 +81,39 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("store: write schema version: %w", err)
 		}
 	}
+	if err := s.ensureColumn(ctx, "platform", "plugin_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("store: migrate plugin_id column: %w", err)
+	}
 	return nil
+}
+
+// ensureColumn adds a column when missing (SQLite has no ADD COLUMN IF
+// NOT EXISTS): existing rows read the column DEFAULT, which is exactly
+// the legacy meaning (platform.plugin_id ” = 用户自建行).
+func (s *Store) ensureColumn(ctx context.Context, table, decl string) error {
+	rows, err := s.db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	name := strings.Fields(decl)[0]
+	for rows.Next() {
+		var cid int
+		var colName, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if colName == name {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+decl)
+	return err
 }
 
 // Close closes the database.
@@ -109,6 +142,9 @@ type ProviderRow struct {
 	Weight    int
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// PluginID 是该账号所属平台行的播种来源（platform.plugin_id 随行读出）：
+	// '' = 用户行，非空 = 某插件播种行。只读面（JOIN），不写回 provider 表。
+	PluginID string
 }
 
 // ListProviders returns every account ordered exactly as TS
@@ -117,7 +153,7 @@ type ProviderRow struct {
 func (s *Store) ListProviders(ctx context.Context) ([]ProviderRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.platform, p.alias, p.enabled, p.weight, p.created_at, p.updated_at,
-		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, '')
+		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_id, '')
 		FROM provider p LEFT JOIN platform pl ON pl.id = p.platform
 		ORDER BY p.platform, p.weight DESC, p.created_at, p.id`)
 	if err != nil {
@@ -129,7 +165,7 @@ func (s *Store) ListProviders(ctx context.Context) ([]ProviderRow, error) {
 		var r ProviderRow
 		var enabled int64
 		var createdAt, updatedAt int64
-		if err := rows.Scan(&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL); err != nil {
+		if err := rows.Scan(&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &r.PluginID); err != nil {
 			return nil, fmt.Errorf("store: scan provider: %w", err)
 		}
 		r.Enabled = enabled != 0
@@ -237,7 +273,7 @@ func (s *Store) RecordUsage(ctx context.Context, u UsageRow) error {
 // getProviderQuery 与 ListProviders 同列序（含 platform 表的 kind/base_url join）。
 const getProviderQuery = `
 		SELECT p.id, p.platform, p.alias, p.enabled, p.weight, p.created_at, p.updated_at,
-		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, '')
+		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_id, '')
 		FROM provider p LEFT JOIN platform pl ON pl.id = p.platform
 		WHERE p.id = ?`
 
@@ -247,7 +283,7 @@ func (s *Store) GetProvider(ctx context.Context, id string) (ProviderRow, bool, 
 	var r ProviderRow
 	var enabled, createdAt, updatedAt int64
 	err := s.db.QueryRowContext(ctx, getProviderQuery, id).Scan(
-		&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL)
+		&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &r.PluginID)
 	if err == sql.ErrNoRows {
 		return ProviderRow{}, false, nil
 	}
@@ -337,10 +373,11 @@ func (s *Store) DeleteCooldown(ctx context.Context, providerID string) error {
 // row via openPlatformOf(); kind/base_url ride along for the same join
 // ListProviders already does.
 type PlatformRowLite struct {
-	ID      string
-	Label   string
-	Kind    string
-	BaseURL string
+	ID       string
+	Label    string
+	Kind     string
+	BaseURL  string
+	PluginID string
 }
 
 // GetPlatform returns one open-platform row by id (TS openPlatformOf);
@@ -349,8 +386,8 @@ type PlatformRowLite struct {
 func (s *Store) GetPlatform(ctx context.Context, id string) (PlatformRowLite, bool, error) {
 	var r PlatformRowLite
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, label, kind, base_url FROM platform WHERE id = ?", id).Scan(
-		&r.ID, &r.Label, &r.Kind, &r.BaseURL)
+		"SELECT id, label, kind, base_url, plugin_id FROM platform WHERE id = ?", id).Scan(
+		&r.ID, &r.Label, &r.Kind, &r.BaseURL, &r.PluginID)
 	if err == sql.ErrNoRows {
 		return PlatformRowLite{}, false, nil
 	}
@@ -513,16 +550,18 @@ type PlatformRow struct {
 	Headers          string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	// PluginID 是播种来源：'' = 用户自建行；非空 = 某插件播种的行（设计 §2.2）。
+	PluginID string
 }
 
 // platformCols is the shared SELECT column list (TS listOpenPlatforms).
-const platformCols = `id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at`
+const platformCols = `id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_id`
 
 func scanPlatformRow(sc interface{ Scan(...any) error }) (PlatformRow, error) {
 	var r PlatformRow
 	var traits int64
 	var createdAt, updatedAt int64
-	if err := sc.Scan(&r.ID, &r.Label, &r.BaseURL, &r.Models, &traits, &r.Kind, &r.Region, &r.Headers, &createdAt, &updatedAt); err != nil {
+	if err := sc.Scan(&r.ID, &r.Label, &r.BaseURL, &r.Models, &traits, &r.Kind, &r.Region, &r.Headers, &createdAt, &updatedAt, &r.PluginID); err != nil {
 		return PlatformRow{}, err
 	}
 	r.TraitsFromCommon = traits != 0
@@ -575,12 +614,109 @@ func (s *Store) InsertPlatform(ctx context.Context, r PlatformRow) error {
 		traits = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO platform (id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO platform (id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Label, r.BaseURL, r.Models, traits, r.Kind, r.Region, r.Headers,
-		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli())
+		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli(), r.PluginID)
 	if err != nil {
 		return fmt.Errorf("store: insert platform %q: %w", r.ID, err)
+	}
+	return nil
+}
+
+// ClaimPlatformPlugin 认领一行：已有 platform 行补 plugin_id 列（插件播种时
+// 行已存在——用户先建的或上次播种的——时用，设计 §2.2）。行不存在时无事可做。
+func (s *Store) ClaimPlatformPlugin(ctx context.Context, platformID, pluginID string) error {
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE platform SET plugin_id = ?, updated_at = ? WHERE id = ?",
+		pluginID, time.Now().UTC().UnixMilli(), platformID)
+	if err != nil {
+		return fmt.Errorf("store: claim platform %q for plugin %q: %w", platformID, pluginID, err)
+	}
+	return nil
+}
+
+// ── 插件面（设计 §2.2：plugin 表，state 一列是启停唯一真相）──
+
+// PluginRow 是一行 plugin 表。State 是枚举同词字符串（off/active），与
+// pluginrt.State 一一对应；Manifest 是清单原文 JSON。
+type PluginRow struct {
+	ID        string
+	Source    string
+	State     string
+	Manifest  string
+	UpdatedAt time.Time
+}
+
+const pluginCols = `id, source, state, manifest, updated_at`
+
+func scanPluginRow(sc interface{ Scan(...any) error }) (PluginRow, error) {
+	var r PluginRow
+	var updatedAt int64
+	if err := sc.Scan(&r.ID, &r.Source, &r.State, &r.Manifest, &updatedAt); err != nil {
+		return PluginRow{}, err
+	}
+	r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+	return r, nil
+}
+
+// ListPlugins 返回 plugin 表全行，按 id 排（ListPlugins 接口面全量回）。
+func (s *Store) ListPlugins(ctx context.Context) ([]PluginRow, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+pluginCols+" FROM plugin ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("store: list plugins: %w", err)
+	}
+	defer rows.Close()
+	out := []PluginRow{}
+	for rows.Next() {
+		r, err := scanPluginRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan plugin: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list plugins: %w", err)
+	}
+	return out, nil
+}
+
+// GetPluginRow 返回一行；不存在时 false。
+func (s *Store) GetPluginRow(ctx context.Context, id string) (PluginRow, bool, error) {
+	row := s.db.QueryRowContext(ctx, "SELECT "+pluginCols+" FROM plugin WHERE id = ?", id)
+	r, err := scanPluginRow(row)
+	if err == sql.ErrNoRows {
+		return PluginRow{}, false, nil
+	}
+	if err != nil {
+		return PluginRow{}, false, fmt.Errorf("store: get plugin %q: %w", id, err)
+	}
+	return r, true, nil
+}
+
+// UpsertPluginRow 写一行登记：不存在插入（state 照给，扫描登记时给 off）；
+// 已存在只更新 source/manifest/updated_at，不覆盖 state（启动扫描不得把用户
+// 开着的插件打回 off，设计 §2.3 顺序①）。
+func (s *Store) UpsertPluginRow(ctx context.Context, r PluginRow) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO plugin (id, source, state, manifest, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET source = excluded.source,
+			manifest = excluded.manifest, updated_at = excluded.updated_at`,
+		r.ID, r.Source, r.State, r.Manifest, r.UpdatedAt.UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: upsert plugin %q: %w", r.ID, err)
+	}
+	return nil
+}
+
+// SetPluginRowState 只改 state 列（开关面：SetPluginState 写库走这里）。
+func (s *Store) SetPluginRowState(ctx context.Context, id, state string) error {
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE plugin SET state = ?, updated_at = ? WHERE id = ?",
+		state, time.Now().UTC().UnixMilli(), id)
+	if err != nil {
+		return fmt.Errorf("store: set plugin %q state %q: %w", id, state, err)
 	}
 	return nil
 }
@@ -781,15 +917,15 @@ type AggregateTargetRow struct {
 
 // AggregateUsageRow mirrors one aggregate_usage row (TS AggregateUsage).
 type AggregateUsageRow struct {
-	ModelID         string
-	Group           string
-	UpstreamModel   string
-	Requests        int64
-	Succeeded       int64
-	Failed          int64
-	PromptTokens    int64
+	ModelID          string
+	Group            string
+	UpstreamModel    string
+	Requests         int64
+	Succeeded        int64
+	Failed           int64
+	PromptTokens     int64
 	CompletionTokens int64
-	LastUsedAt      time.Time
+	LastUsedAt       time.Time
 }
 
 // ListAggregateModels returns every published model ordered by id with
@@ -1117,28 +1253,28 @@ func (s *Store) DeleteOverridesByPlatform(ctx context.Context, platformID string
 
 // UsageEventRow mirrors one usage_event row (TS UsageEvent).
 type UsageEventRow struct {
-	ID              int64
-	Ts              int64
-	Day             string
-	Hour            int64
-	UpstreamID      string
-	UpstreamModel   string
-	AgentModel      string
-	Agent           string
-	SessionID       string
-	ParentSessionID string
-	SessionName     string
-	AgentName       string
-	Client          string
-	Ok              bool
-	Status          int64
-	PromptTokens    int64
+	ID               int64
+	Ts               int64
+	Day              string
+	Hour             int64
+	UpstreamID       string
+	UpstreamModel    string
+	AgentModel       string
+	Agent            string
+	SessionID        string
+	ParentSessionID  string
+	SessionName      string
+	AgentName        string
+	Client           string
+	Ok               bool
+	Status           int64
+	PromptTokens     int64
 	CompletionTokens int64
-	ReasoningTokens int64
-	LatencyMs       int64
-	Error           string
-	UpstreamStatus  int64
-	UpstreamMessage string
+	ReasoningTokens  int64
+	LatencyMs        int64
+	Error            string
+	UpstreamStatus   int64
+	UpstreamMessage  string
 }
 
 const usageEventCols = `id, ts, day, hour, upstream_id, upstream_model, agent_model, agent,
@@ -1210,13 +1346,13 @@ func (s *Store) ListUsageEvents(ctx context.Context, upstreamID, model string, l
 // (TS UpstreamErrorGroup stored rows; kind classification stays in the
 // admin face — the single table, usage.ts:306).
 type UpstreamErrorGroupRow struct {
-	UpstreamID      string
-	Model           string
-	UpstreamStatus  int64
-	Message         string
-	Count           int64
-	FirstTs         int64
-	LastTs          int64
+	UpstreamID     string
+	Model          string
+	UpstreamStatus int64
+	Message        string
+	Count          int64
+	FirstTs        int64
+	LastTs         int64
 }
 
 // ListUpstreamErrorGroups aggregates failures (ok = 0, upstream_status

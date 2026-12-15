@@ -32,6 +32,7 @@
 export const manifest = {
   id: "minimax",
   api: "^1",
+  version: "1.0.0",
   // TS kind.ts:143 kind、:144 label。
   kind: "minimax",
   label: "MiniMax Code",

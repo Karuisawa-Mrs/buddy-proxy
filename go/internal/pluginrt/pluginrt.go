@@ -55,8 +55,10 @@ import (
 // Manifest is a plugin's exported `manifest` object (plan §3). It is the
 // registration surface: kind/login choices and the http.fetch allowlist.
 type Manifest struct {
-	ID             string            `json:"id"`
-	API            string            `json:"api"`
+	ID  string `json:"id"`
+	API string `json:"api"`
+	// Version is the plugin's own release tag (manifest `version` key).
+	Version        string            `json:"version,omitempty"`
 	Kind           string            `json:"kind"`
 	Label          string            `json:"label"`
 	Login          string            `json:"login"`
@@ -87,8 +89,47 @@ const (
 	StateActive  State = "active"  // compiled, manifest read, hooks callable
 	StateFailed  State = "failed"  // compile/load/manifest error; see Plugin.Err
 	StatePending State = "pending" // manifest.json only, no JS entry yet
-	StateOff     State = "off"     // reserved: administratively disabled
+	StateOff     State = "off"     // compiled and registered, administratively disabled (hooks refused, capabilities still readable)
 )
+
+// Capability is one normalized plugin capability (design §2.1): derived
+// from the module's export names in exactly one place (capabilitiesOf)
+// and surfaced to the admin face as PluginCapability.
+type Capability string
+
+const (
+	CapForward    Capability = "forward"    // exports forward / forwardStream
+	CapQuota      Capability = "quota"      // exports quotaProbe or health
+	CapCredential Capability = "credential" // exports credential
+	CapLogin      Capability = "login"      // exports loginFlow
+	CapModels     Capability = "models"     // exports models
+	CapBenefits   Capability = "benefits"   // exports benefits
+)
+
+// capabilitiesOf maps a module's static export names to capabilities.
+// This is the single normalization point the admin face reads through.
+func capabilitiesOf(exports []string) []Capability {
+	has := map[string]bool{}
+	for _, n := range exports {
+		has[n] = true
+	}
+	var caps []Capability
+	add := func(c Capability, names ...string) {
+		for _, n := range names {
+			if has[n] {
+				caps = append(caps, c)
+				return
+			}
+		}
+	}
+	add(CapForward, "forward", "forwardStream")
+	add(CapQuota, "quotaProbe", "health")
+	add(CapCredential, "credential")
+	add(CapLogin, "loginFlow")
+	add(CapModels, "models")
+	add(CapBenefits, "benefits")
+	return caps
+}
 
 // Plugin is the host's view of one scanned plugin.
 type Plugin struct {
@@ -132,6 +173,14 @@ type HostOptions struct {
 	// AllowInternal permits host.http.fetch to loopback/private/link-
 	// local targets. Default false.
 	AllowInternal bool
+	// PluginStates, when non-nil, is the plugin table's state column at
+	// Host construction: Scan folds it in immediately — every compiled
+	// plugin whose state is not "active" (including ids absent from the
+	// map) is held off from the first List. Nil keeps the legacy
+	// embedded behavior (Scan publishes everything active) for hosts
+	// with no table behind them. SetPluginEnabled moves the switch
+	// afterwards; the map is copied.
+	PluginStates map[string]State
 }
 
 const defaultCallTimeout = 30 * time.Second
@@ -181,11 +230,29 @@ type Host struct {
 // entry is one registered plugin. Once published in Host.byID an entry is
 // immutable; Reload and Scan publish fresh entries.
 type entry struct {
-	plugin  Plugin
-	mod     *moejs.Module // nil unless StateActive
+	plugin Plugin
+	// caps is the normalized capability set derived from the module's
+	// static exports at load (immune to later state flips).
+	caps []Capability
+	// off is the registry enable switch (plugin table state): a compiled
+	// plugin with off=true publishes StateOff — hooks refused, manifest
+	// and capabilities still readable. SetPluginEnabled flips it in place
+	// under Host.mu; it never un-compiles the module.
+	off     bool
+	mod     *moejs.Module // nil unless compiled (StateActive or StateOff)
 	srcPath string        // directory or entry file (== plugin.Path)
 	isDir   bool
 	pool    chan *pooledRuntime
+}
+
+// state is the entry's effective published state: a compiled plugin the
+// registry switch holds off reads StateOff (hooks refused everywhere the
+// StateActive gate sits); failed/pending keep their own words.
+func (e *entry) state() State {
+	if e.off && e.mod != nil {
+		return StateOff
+	}
+	return e.plugin.State
 }
 
 // pooledRuntime is one moejs runtime bound to one entry. Only the
@@ -265,6 +332,9 @@ func (h *Host) Scan(ctx context.Context) error {
 	h.mu.Lock()
 	h.byID = found
 	h.mu.Unlock()
+	if h.opts.PluginStates != nil {
+		h.ApplyTableStates(h.opts.PluginStates)
+	}
 	return errors.Join(errs...)
 }
 
@@ -272,13 +342,19 @@ func (h *Host) Scan(ctx context.Context) error {
 // the plugin stays registered as StateFailed (keeping its previous
 // manifest) and the error is returned: calls fail until a later Reload
 // succeeds. Already checked-out runtimes of the old entry finish their
-// call undisturbed.
+// call undisturbed. Reload only serves enabled plugins: an off plugin
+// answers ErrPluginOff (design §2.3 — the panel has no Reload entry for
+// off plugins; refuse loudly instead of silently recompiling one nobody
+// can call).
 func (h *Host) Reload(ctx context.Context, id string) error {
 	h.mu.RLock()
 	old, ok := h.byID[id]
 	h.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrPluginNotFound, id)
+	}
+	if old.off && old.mod != nil {
+		return fmt.Errorf("%w: %q", ErrPluginOff, id)
 	}
 	var e *entry
 	if old.isDir {
@@ -303,12 +379,125 @@ func (h *Host) Reload(ctx context.Context, id string) error {
 	return nil
 }
 
+// ErrPluginOff: Reload named a plugin the registry switch holds off.
+var ErrPluginOff = errors.New("pluginrt: plugin is off")
+
+// PluginStateOf reports one plugin's effective registry state; the
+// second result is false for an unknown id.
+func (h *Host) PluginStateOf(id string) (State, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	e, ok := h.byID[id]
+	if !ok {
+		return "", false
+	}
+	return e.state(), true
+}
+
+// CapabilitiesOf returns one plugin's normalized capability set (the
+// export-name mapping lives in capabilitiesOf); unknown id reads nil.
+func (h *Host) CapabilitiesOf(id string) []Capability {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	e, ok := h.byID[id]
+	if !ok {
+		return nil
+	}
+	return append([]Capability(nil), e.caps...)
+}
+
+// ApplyTableStates folds the plugin table's state column into the
+// registry at startup assembly (design §2.3 step ③): every compiled
+// plugin whose table state is not "active" — off, or no row at all — is
+// held off. Failed/pending plugins keep their own state words.
+func (h *Host) ApplyTableStates(states map[string]State) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, e := range h.byID {
+		if e.mod == nil {
+			continue
+		}
+		e.off = states[id] != StateActive
+	}
+}
+
+// SetPluginEnabled flips one plugin's registry switch — the face
+// admin's SetPluginState drives after writing the table. Enabling a
+// failed plugin recompiles it first: success flips the switch and
+// failure returns the compile error verbatim (the table must not move).
+// Disabling only flips the switch: checked-out calls finish on the old
+// entry; new calls hit the StateOff gate.
+func (h *Host) SetPluginEnabled(ctx context.Context, id string, enabled bool) error {
+	h.mu.RLock()
+	e, ok := h.byID[id]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrPluginNotFound, id)
+	}
+	if !enabled {
+		h.mu.Lock()
+		e.off = true
+		h.mu.Unlock()
+		return nil
+	}
+	if e.plugin.State == StateFailed {
+		// Compile first; only a clean load earns the flip.
+		if err := h.reloadEntry(ctx, id); err != nil {
+			return err
+		}
+		h.mu.RLock()
+		e2, ok2 := h.byID[id]
+		h.mu.RUnlock()
+		if !ok2 {
+			return fmt.Errorf("%w: %q", ErrPluginNotFound, id)
+		}
+		e = e2
+	}
+	h.mu.Lock()
+	e.off = false
+	h.mu.Unlock()
+	return nil
+}
+
+// reloadEntry recompiles one plugin regardless of its switch state and
+// publishes the fresh entry with the switch cleared (it is the compile
+// leg of SetPluginEnabled; Reload's off-refusal stays the public rule).
+func (h *Host) reloadEntry(ctx context.Context, id string) error {
+	h.mu.RLock()
+	old, ok := h.byID[id]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrPluginNotFound, id)
+	}
+	var e *entry
+	if old.isDir {
+		e = h.loadDirPlugin(ctx, old.srcPath)
+	} else {
+		e = h.loadFilePlugin(ctx, old.srcPath)
+	}
+	if e == nil {
+		e = failedEntry(old.srcPath, old.isDir, old.plugin.Manifest,
+			errors.New("pluginrt: plugin entry vanished"))
+	}
+	if e.plugin.State == StateFailed {
+		e.plugin.Manifest = old.plugin.Manifest
+	}
+	h.mu.Lock()
+	h.byID[id] = e
+	h.mu.Unlock()
+	if e.plugin.Err != nil {
+		return e.plugin.Err
+	}
+	return nil
+}
+
 // List returns a snapshot of registered plugins sorted by id.
 func (h *Host) List() []Plugin {
 	h.mu.RLock()
 	out := make([]Plugin, 0, len(h.byID))
 	for _, e := range h.byID {
 		p := e.plugin
+		p.State = e.state()
 		m := p.Manifest
 		m.Regions = append([]string(nil), m.Regions...)
 		m.Policies = append([]string(nil), m.Policies...)
@@ -361,11 +550,11 @@ func (h *Host) call(ctx context.Context, pluginID, accountID, hook string, args 
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrPluginNotFound, pluginID)
 	}
-	if e.plugin.State != StateActive {
+	if e.state() != StateActive {
 		if e.plugin.Err != nil {
-			return nil, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.plugin.State, e.plugin.Err)
+			return nil, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.state(), e.plugin.Err)
 		}
-		return nil, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.plugin.State)
+		return nil, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.state())
 	}
 	parts := strings.Split(hook, ".")
 	if parts[0] == "" {
@@ -666,6 +855,7 @@ func (h *Host) loadEntry(ctx context.Context, srcPath string, isDir bool, entryP
 	}
 	e.plugin.Manifest = m
 	e.plugin.State = StateActive
+	e.caps = capabilitiesOf(mod.Exports())
 	return e
 }
 

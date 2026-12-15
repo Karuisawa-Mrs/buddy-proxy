@@ -101,9 +101,12 @@ const (
 	// AdminServiceRefreshPlatformModelsProcedure is the fully-qualified name of the AdminService's
 	// RefreshPlatformModels RPC.
 	AdminServiceRefreshPlatformModelsProcedure = "/agentfacade.admin.v1.AdminService/RefreshPlatformModels"
-	// AdminServiceListQuotaPluginsProcedure is the fully-qualified name of the AdminService's
-	// ListQuotaPlugins RPC.
-	AdminServiceListQuotaPluginsProcedure = "/agentfacade.admin.v1.AdminService/ListQuotaPlugins"
+	// AdminServiceListPluginsProcedure is the fully-qualified name of the AdminService's ListPlugins
+	// RPC.
+	AdminServiceListPluginsProcedure = "/agentfacade.admin.v1.AdminService/ListPlugins"
+	// AdminServiceSetPluginStateProcedure is the fully-qualified name of the AdminService's
+	// SetPluginState RPC.
+	AdminServiceSetPluginStateProcedure = "/agentfacade.admin.v1.AdminService/SetPluginState"
 	// AdminServiceListPlatformKindsProcedure is the fully-qualified name of the AdminService's
 	// ListPlatformKinds RPC.
 	AdminServiceListPlatformKindsProcedure = "/agentfacade.admin.v1.AdminService/ListPlatformKinds"
@@ -199,7 +202,8 @@ type AdminServiceClient interface {
 	UpdatePlatform(context.Context, *connect.Request[v1.UpdatePlatformRequest]) (*connect.Response[v1.UpdatePlatformResponse], error)
 	DeletePlatform(context.Context, *connect.Request[v1.DeletePlatformRequest]) (*connect.Response[v1.DeletePlatformResponse], error)
 	RefreshPlatformModels(context.Context, *connect.Request[v1.RefreshPlatformModelsRequest]) (*connect.Response[v1.RefreshPlatformModelsResponse], error)
-	ListQuotaPlugins(context.Context, *connect.Request[v1.ListQuotaPluginsRequest]) (*connect.Response[v1.ListQuotaPluginsResponse], error)
+	ListPlugins(context.Context, *connect.Request[v1.ListPluginsRequest]) (*connect.Response[v1.ListPluginsResponse], error)
+	SetPluginState(context.Context, *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error)
 	// 建平台时的「用哪一类适配器」下拉。
 	ListPlatformKinds(context.Context, *connect.Request[v1.ListPlatformKindsRequest]) (*connect.Response[v1.ListPlatformKindsResponse], error)
 	// 人给模型写的元数据。平台一级一份，模板平台与开放平台共用。
@@ -367,10 +371,16 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("RefreshPlatformModels")),
 			connect.WithClientOptions(opts...),
 		),
-		listQuotaPlugins: connect.NewClient[v1.ListQuotaPluginsRequest, v1.ListQuotaPluginsResponse](
+		listPlugins: connect.NewClient[v1.ListPluginsRequest, v1.ListPluginsResponse](
 			httpClient,
-			baseURL+AdminServiceListQuotaPluginsProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListQuotaPlugins")),
+			baseURL+AdminServiceListPluginsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListPlugins")),
+			connect.WithClientOptions(opts...),
+		),
+		setPluginState: connect.NewClient[v1.SetPluginStateRequest, v1.SetPluginStateResponse](
+			httpClient,
+			baseURL+AdminServiceSetPluginStateProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetPluginState")),
 			connect.WithClientOptions(opts...),
 		),
 		listPlatformKinds: connect.NewClient[v1.ListPlatformKindsRequest, v1.ListPlatformKindsResponse](
@@ -537,7 +547,8 @@ type adminServiceClient struct {
 	updatePlatform        *connect.Client[v1.UpdatePlatformRequest, v1.UpdatePlatformResponse]
 	deletePlatform        *connect.Client[v1.DeletePlatformRequest, v1.DeletePlatformResponse]
 	refreshPlatformModels *connect.Client[v1.RefreshPlatformModelsRequest, v1.RefreshPlatformModelsResponse]
-	listQuotaPlugins      *connect.Client[v1.ListQuotaPluginsRequest, v1.ListQuotaPluginsResponse]
+	listPlugins           *connect.Client[v1.ListPluginsRequest, v1.ListPluginsResponse]
+	setPluginState        *connect.Client[v1.SetPluginStateRequest, v1.SetPluginStateResponse]
 	listPlatformKinds     *connect.Client[v1.ListPlatformKindsRequest, v1.ListPlatformKindsResponse]
 	listModelOverrides    *connect.Client[v1.ListModelOverridesRequest, v1.ListModelOverridesResponse]
 	setModelOverrides     *connect.Client[v1.SetModelOverridesRequest, v1.SetModelOverridesResponse]
@@ -668,9 +679,14 @@ func (c *adminServiceClient) RefreshPlatformModels(ctx context.Context, req *con
 	return c.refreshPlatformModels.CallUnary(ctx, req)
 }
 
-// ListQuotaPlugins calls agentfacade.admin.v1.AdminService.ListQuotaPlugins.
-func (c *adminServiceClient) ListQuotaPlugins(ctx context.Context, req *connect.Request[v1.ListQuotaPluginsRequest]) (*connect.Response[v1.ListQuotaPluginsResponse], error) {
-	return c.listQuotaPlugins.CallUnary(ctx, req)
+// ListPlugins calls agentfacade.admin.v1.AdminService.ListPlugins.
+func (c *adminServiceClient) ListPlugins(ctx context.Context, req *connect.Request[v1.ListPluginsRequest]) (*connect.Response[v1.ListPluginsResponse], error) {
+	return c.listPlugins.CallUnary(ctx, req)
+}
+
+// SetPluginState calls agentfacade.admin.v1.AdminService.SetPluginState.
+func (c *adminServiceClient) SetPluginState(ctx context.Context, req *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error) {
+	return c.setPluginState.CallUnary(ctx, req)
 }
 
 // ListPlatformKinds calls agentfacade.admin.v1.AdminService.ListPlatformKinds.
@@ -816,7 +832,8 @@ type AdminServiceHandler interface {
 	UpdatePlatform(context.Context, *connect.Request[v1.UpdatePlatformRequest]) (*connect.Response[v1.UpdatePlatformResponse], error)
 	DeletePlatform(context.Context, *connect.Request[v1.DeletePlatformRequest]) (*connect.Response[v1.DeletePlatformResponse], error)
 	RefreshPlatformModels(context.Context, *connect.Request[v1.RefreshPlatformModelsRequest]) (*connect.Response[v1.RefreshPlatformModelsResponse], error)
-	ListQuotaPlugins(context.Context, *connect.Request[v1.ListQuotaPluginsRequest]) (*connect.Response[v1.ListQuotaPluginsResponse], error)
+	ListPlugins(context.Context, *connect.Request[v1.ListPluginsRequest]) (*connect.Response[v1.ListPluginsResponse], error)
+	SetPluginState(context.Context, *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error)
 	// 建平台时的「用哪一类适配器」下拉。
 	ListPlatformKinds(context.Context, *connect.Request[v1.ListPlatformKindsRequest]) (*connect.Response[v1.ListPlatformKindsResponse], error)
 	// 人给模型写的元数据。平台一级一份，模板平台与开放平台共用。
@@ -980,10 +997,16 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("RefreshPlatformModels")),
 		connect.WithHandlerOptions(opts...),
 	)
-	adminServiceListQuotaPluginsHandler := connect.NewUnaryHandler(
-		AdminServiceListQuotaPluginsProcedure,
-		svc.ListQuotaPlugins,
-		connect.WithSchema(adminServiceMethods.ByName("ListQuotaPlugins")),
+	adminServiceListPluginsHandler := connect.NewUnaryHandler(
+		AdminServiceListPluginsProcedure,
+		svc.ListPlugins,
+		connect.WithSchema(adminServiceMethods.ByName("ListPlugins")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSetPluginStateHandler := connect.NewUnaryHandler(
+		AdminServiceSetPluginStateProcedure,
+		svc.SetPluginState,
+		connect.WithSchema(adminServiceMethods.ByName("SetPluginState")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceListPlatformKindsHandler := connect.NewUnaryHandler(
@@ -1168,8 +1191,10 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceDeletePlatformHandler.ServeHTTP(w, r)
 		case AdminServiceRefreshPlatformModelsProcedure:
 			adminServiceRefreshPlatformModelsHandler.ServeHTTP(w, r)
-		case AdminServiceListQuotaPluginsProcedure:
-			adminServiceListQuotaPluginsHandler.ServeHTTP(w, r)
+		case AdminServiceListPluginsProcedure:
+			adminServiceListPluginsHandler.ServeHTTP(w, r)
+		case AdminServiceSetPluginStateProcedure:
+			adminServiceSetPluginStateHandler.ServeHTTP(w, r)
 		case AdminServiceListPlatformKindsProcedure:
 			adminServiceListPlatformKindsHandler.ServeHTTP(w, r)
 		case AdminServiceListModelOverridesProcedure:
@@ -1309,8 +1334,12 @@ func (UnimplementedAdminServiceHandler) RefreshPlatformModels(context.Context, *
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.RefreshPlatformModels is not implemented"))
 }
 
-func (UnimplementedAdminServiceHandler) ListQuotaPlugins(context.Context, *connect.Request[v1.ListQuotaPluginsRequest]) (*connect.Response[v1.ListQuotaPluginsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.ListQuotaPlugins is not implemented"))
+func (UnimplementedAdminServiceHandler) ListPlugins(context.Context, *connect.Request[v1.ListPluginsRequest]) (*connect.Response[v1.ListPluginsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.ListPlugins is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetPluginState(context.Context, *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.SetPluginState is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListPlatformKinds(context.Context, *connect.Request[v1.ListPlatformKindsRequest]) (*connect.Response[v1.ListPlatformKindsResponse], error) {

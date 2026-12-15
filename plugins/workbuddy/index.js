@@ -42,6 +42,7 @@
 export const manifest = {
   id: "workbuddy",
   api: "^1",
+  version: "1.0.0",
   // TS kind.ts workbuddyKind.kind/label。
   kind: "workbuddy",
   label: "WorkBuddy",

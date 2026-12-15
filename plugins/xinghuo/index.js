@@ -27,6 +27,7 @@
 export const manifest = {
   id: "xinghuo",
   api: "^1",
+  version: "1.0.0",
   label: "讯飞星火",
   login: "api_key",
   inferWith: "api_key",

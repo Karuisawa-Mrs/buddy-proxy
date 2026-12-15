@@ -6,6 +6,9 @@ import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
   PlatformKindSchema,
+  PluginPlatformSchema,
+  PluginSchema,
+  PluginState,
   UpstreamSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -99,10 +102,28 @@ const allKinds: PlatformKindList = {
 }
 
 /**
+ * 预置条目（现行）：来自启用中插件的 platforms，不来自 kind 注册表。
+ * kind 仍由 allKinds 的 presetId 条目回查，故 allKinds 保留五条预置 kind。
+ */
+const presetPlugins = [
+  create(PluginSchema, {
+    id: 'minimax',
+    label: 'MiniMax Code',
+    state: PluginState.ACTIVE,
+    platforms: [
+      create(PluginPlatformSchema, { platformId: 'minimax', label: 'MiniMax Code' }),
+      create(PluginPlatformSchema, { platformId: 'qoder', label: 'Qoder（全球区）' }),
+      create(PluginPlatformSchema, { platformId: 'qoder-cn', label: 'Qoder（中国区）' }),
+      create(PluginPlatformSchema, { platformId: 'workbuddy-cn', label: 'WorkBuddy（中国区）' }),
+      create(PluginPlatformSchema, { platformId: 'workbuddy-global', label: 'WorkBuddy（国际区）' }),
+    ],
+  }),
+]
+/**
  * 表里的一个预置的模拟客户端。
  *
- * 播种出来的那一行：表里有它（`fromRow`），但服务端不算它作开放平台
- * （`isOpenPlatform` 为假）—— 地址与额度插件归代码，面板不摆也不往上送。
+ * 播种出来的那一行：归插件（plugin_id 非空）—— 地址与额度插件归代码，
+ * 面板不摆也不往上送。
  */
 const simulatedPlatform = create(UpstreamSchema, {
   id: 'minimax',
@@ -110,16 +131,17 @@ const simulatedPlatform = create(UpstreamSchema, {
   label: 'MiniMax Code',
   baseUrl: '',
   models: ['MiniMax-M2'],
-  isOpenPlatform: false,
-  fromRow: true,
+  pluginId: 'minimax',
   accounts: [],
 })
 
 /**
- * 模拟客户端，但服务端给的形状里没有 `isOpenPlatform` 这一格。
+/**
+ * 模拟客户端，但服务端给的形状里没有 `plugin_id` 这一格。
  *
  * 「没说」不能当成「不是模拟客户端」:那样会给模拟客户端露出地址格，用户一
- * 填就写进那一行。真开放平台这一格一定是 true。
+ * 填就写进那一行。判据吃行本身：缺格按归插件（非空）处理，老服务端行
+ * 一律不摆地址。
  */
 function platformWithoutOpenFlag(): Upstream {
   const message = create(UpstreamSchema, {
@@ -127,10 +149,9 @@ function platformWithoutOpenFlag(): Upstream {
     kind: 'minimax',
     label: 'MiniMax Code',
     models: ['MiniMax-M2'],
-    fromRow: true,
     accounts: [],
   })
-  delete (message as { isOpenPlatform?: boolean }).isOpenPlatform
+  delete (message as { pluginId?: string }).pluginId
   return message
 }
 
@@ -161,8 +182,7 @@ const platform = create(UpstreamSchema, {
   label: '我的中转站',
   baseUrl: 'https://api.example.com/v1',
   models: ['gpt-4o', 'claude-3'],
-  isOpenPlatform: true,
-  fromRow: true,
+  pluginId: '',
   accounts: [],
 })
 
@@ -246,6 +266,7 @@ describe('新增平台：两族类型', () => {
         open
         existing={[]}
         kinds={allKinds}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -254,24 +275,23 @@ describe('新增平台：两族类型', () => {
     return submitted
   }
 
-  it('类型下拉分两组：模拟客户端在前，开放平台在后', async () => {
+  it('类型下拉平铺：方言在前、预置条目在后，没有两族分组名', async () => {
     const user = userEvent.setup({ delay: null })
     renderAdd()
 
     await user.click(screen.getByRole('combobox', { name: '类型' }))
 
-    // 组名：两族各一行，模拟客户端那一组在前。
-    expect(await screen.findByText('模拟客户端')).toBeInTheDocument()
-    expect(screen.getByText('开放平台')).toBeInTheDocument()
-    // 组里的条目：五条预置都摆出来（两个 Qoder、两个 WorkBuddy 各算一条）。
+    // 现行：category 分组已删，一平铺；方言（kind 注册表）先、预置（插件 platforms）后。
+    expect(screen.queryByText('模拟客户端')).not.toBeInTheDocument()
+    expect(await screen.findByRole('option', { name: 'OpenAI 兼容' })).toBeInTheDocument()
     expect(screen.getAllByRole('option').map((item) => item.textContent)).toEqual([
+      'OpenAI 兼容',
+      'Anthropic 兼容',
       'MiniMax Code',
       'Qoder（全球区）',
       'Qoder（中国区）',
       'WorkBuddy（中国区）',
       'WorkBuddy（国际区）',
-      'OpenAI 兼容',
-      'Anthropic 兼容',
     ])
   })
 
@@ -400,8 +420,7 @@ describe('改一个模拟客户端', () => {
       kind: 'minimax',
       label: '我的 MiniMax',
       models: ['MiniMax-M2'],
-      isOpenPlatform: false,
-      fromRow: false,
+      pluginId: 'minimax',
       accounts: [],
     })
 
@@ -506,7 +525,7 @@ describe('改平台时怎么判是不是模拟客户端', () => {
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
   })
 
-  it('清单取不到：模拟客户端（isOpenPlatform 为假）不摆地址', () => {
+  it('清单取不到：模拟客户端（plugin_id 非空）不摆地址', () => {
     renderEdit(simulatedPlatform)
 
     expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
@@ -558,6 +577,7 @@ describe('换一条类型：草稿里那几格跟着走', () => {
         open
         existing={[]}
         kinds={allKinds}
+        plugins={presetPlugins}
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -707,8 +727,7 @@ describe('正常操作点不出的错：提交前就拦住', () => {
       id: 'qoder',
       kind: 'qoder',
       label: 'Qoder',
-      isOpenPlatform: false,
-      fromRow: true,
+      pluginId: 'qoder',
       accounts: [
         create(AccountSchema, { id: 'qoder-2', platform: 'qoder' }),
       ],
@@ -935,8 +954,7 @@ describe('用共性表补模型参数', () => {
         label: '我的中转站',
         baseUrl: 'https://api.example.com/v1',
         models: [],
-        isOpenPlatform: true,
-        fromRow: true,
+        pluginId: '',
         traitsFromCommon: true,
         accounts: [],
       })
@@ -969,8 +987,7 @@ describe('用共性表补模型参数', () => {
       label: '我的中转站',
       baseUrl: 'https://api.example.com/v1',
       models: [],
-      isOpenPlatform: true,
-      fromRow: true,
+      pluginId: '',
       accounts: [],
     })
     delete (message as { traitsFromCommon?: boolean }).traitsFromCommon
@@ -1103,8 +1120,7 @@ describe('注入头', () => {
       label: '我的中转站',
       baseUrl: 'https://api.example.com/v1',
       models: [],
-      isOpenPlatform: true,
-      fromRow: true,
+      pluginId: '',
       accounts: [],
       headers: [
         { name: 'x-first', value: 'one' },

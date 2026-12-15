@@ -1,5 +1,10 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/lib/query-keys'
+import {
+  PluginState,
+  type Plugin,
+  type Upstream,
+} from '@/gen/agentfacade/admin/v1/admin_pb'
 
 /**
  * 服务端的数据分这几摊。
@@ -27,7 +32,10 @@ export type ServerData =
   | 'config'
   /** 人给模型写的元数据：自定义模型那一份。 */
   | 'modelOverrides'
-
+  /** 人给模型写的元数据：自定义模型那一份。 */
+  | 'modelOverrides'
+  /** 全部插件的登记态（开关、能力）：插件页与平台行可见性都读这一份。 */
+  | 'plugins'
 /**
  * 账号那一行牵着的查询。
  *
@@ -82,6 +90,8 @@ const readers: Record<ServerData, readonly (readonly unknown[])[]> = {
   zcodeClaim: [queryKeys.zcodeClaim.all],
   publishedModels: [queryKeys.publishedModels.all],
   config: [queryKeys.config.all, queryKeys.system.status],
+  // 插件开关变了：插件页那份要重取，平台页那份也跟着变（行藏不藏由 state 定）。
+  plugins: [queryKeys.quotaPlugins.all, queryKeys.upstreams.all],
 }
 
 /**
@@ -105,4 +115,30 @@ export function invalidateServerData(
       void queryClient.invalidateQueries({ queryKey: key })
     }
   }
+}
+
+/**
+ * 平台行在面板上显不显示：后端全量返回，藏行只由插件开关定。
+ *
+ * - 行 `plugin_id` 为空串 = 用户自建行，永不藏。
+ * - plugin_id 对应的插件 state = OFF 时不渲染该行（行还在库里）。
+ * - 插件不在登记表里（清单还没到）时当作可见：登记表未到手不能把行藏掉。
+ *
+ * 判据只此一处：平台页渲染、插件页匹配、弹窗下拉都吃它，不各造词表。
+ */
+export function platformVisibleFor(
+  row: Pick<Upstream, 'pluginId'>,
+  plugins: readonly Pick<Plugin, 'id' | 'state'>[]
+): boolean {
+  if (row.pluginId === '') return true
+  const plugin = plugins.find((item) => item.id === row.pluginId)
+  if (!plugin) return true
+  return plugin.state !== PluginState.OFF
+}
+
+/** 插件 id → 条目：各页共用一份索引，别处各自建表。 */
+export function pluginsById(
+  plugins: readonly Plugin[]
+): Map<string, Plugin> {
+  return new Map(plugins.map((plugin) => [plugin.id, plugin]))
 }

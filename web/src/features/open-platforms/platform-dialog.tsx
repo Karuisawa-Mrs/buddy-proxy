@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { PluginState as PluginStateValue, type Plugin } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -16,9 +17,7 @@ import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
@@ -26,12 +25,9 @@ import { Switch } from '@/components/ui/switch'
 import { describeErrorText } from '@/lib/errors'
 import type { PlatformKind } from '@/gen/agentfacade/admin/v1/admin_pb'
 import {
-  isSimulatedKind,
   platformKindHint,
   platformKindPlaceholder,
   platformKindReadout,
-  platformKindValue,
-  simulatedPresetOf,
   type PlatformKindList,
 } from './platform-kinds'
 import {
@@ -56,6 +52,8 @@ export type AddPlatformSubmit = {
   kind: string
   /** 转发时注入的头（有序）：开放平台每次带完整列表，模拟客户端不带这一格。 */
   headers?: HeaderField[]
+  /** 选填 api_key：填了就在同一次保存里连建账号并写入（AddPlatform→AddAccount→SetProviderKeys）。 */
+  apiKey?: string
 }
 
 /**
@@ -122,29 +120,52 @@ type Draft = {
   traitsFromCommonEdited: boolean
   /** 注入头草稿：有序，删光就是空列表（保存 = 清空）。 */
   headers: HeaderField[]
+  /** 选填 api_key 草稿（新增时）：空 = 只建平台行；非空三步连调。 */
+  apiKey: string
 }
 
 /**
- * 下拉里的两组：模拟客户端在前（能建的多半是这一类，条目也多），方言在后。
- *
- * 分组的判据只有 `category`；看不出类别的（老服务端不带这一格）算方言 —— 那种
- * 时候它也只有方言可给。
+ * 下拉条目：kind 注册表条目（方言类）＋ ListPlugins 的 platforms 条目
+ * （预置平台只有在插件启用后才有行可见性，建行入口跟着 state）。
+ * 不再按 category 分组渲染：一平铺，两类来源在同一张表里拼。
  */
-function kindGroups(
-  options: PlatformKind[]
-): { title: string; items: PlatformKind[] }[] {
-  const simulated = options.filter(isSimulatedKind)
-  const dialect = options.filter((item) => !isSimulatedKind(item))
-  const groups: { title: string; items: PlatformKind[] }[] = []
-  if (simulated.length) {
-    groups.push({ title: i18n.t('openPlatforms.kindGroupSimulated'), items: simulated })
-  }
-  if (dialect.length) {
-    groups.push({ title: i18n.t('openPlatforms.kindGroupOpen'), items: dialect })
-  }
-  return groups
+export type KindOption = {
+  /** 下拉身份：方言看 kind，预置条目看 platform_id。 */
+  value: string
+  label: string
+  /** 注册表条目（方言类才有）；预置条目靠 platforms 那份拼，kind 走插件条目。 */
+  kind?: PlatformKind
+  /** platforms 条目给出的平台行信息：platform_id/label/base_url。 */
+  preset?: { platformId: string; label: string; baseUrl: string }
 }
 
+export function kindOptionsFrom(
+  kinds: PlatformKind[],
+  plugins: readonly {
+    id: string
+    state: number
+    platforms: readonly { platformId: string; label: string; base_url?: string; baseUrl?: string }[]
+  }[]
+): KindOption[] {
+  const options: KindOption[] = []
+  for (const item of kinds) {
+    if (item.presetId) continue
+    options.push({ value: item.kind, label: item.label, kind: item })
+  }
+  for (const plugin of plugins) {
+    // 停用插件名下的预置条目不进下拉：建行入口跟着开关走。
+    if (plugin.state === PluginStateValue.OFF) continue
+    for (const entry of plugin.platforms) {
+      const baseUrl = entry.baseUrl ?? (entry as { base_url?: string }).base_url ?? ''
+      options.push({
+        value: entry.platformId,
+        label: entry.label,
+        preset: { platformId: entry.platformId, label: entry.label, baseUrl },
+      })
+    }
+  }
+  return options
+}
 /**
  * 新增或修改一个开放平台。
  *
@@ -164,6 +185,7 @@ export function PlatformDialog({
   platform,
   existing,
   kinds,
+  plugins = [],
   pending,
   error,
   onSubmit,
@@ -172,10 +194,12 @@ export function PlatformDialog({
   open: boolean
   /** 要改的平台。新增的时候不给。 */
   platform?: Upstream
-  /** 表里现有的平台（含播种的模拟客户端）：id 重不重、是不是账号名，看它。 */
+  /** 表里现有的平台（含播种的插件行）：id 重不重、是不是账号名，看它。 */
   existing: readonly Upstream[]
   /** 建平台时能选的类型清单：三档（加载中 / 取不到 / 到手）。 */
   kinds: PlatformKindList
+  /** 全部插件登记表：预置条目从这里的 platforms 拼（启用中的才进下拉）。 */
+  plugins?: readonly Plugin[]
   pending: boolean
   /** 上一次提交的错误：服务端的话，原样显示。 */
   error?: unknown
@@ -274,32 +298,45 @@ export function PlatformDialog({
     })
 
   const editing = platform !== undefined
-  // 清单到手了才有可选项；没到手、取不到的时候一个也没有。
-  const kindOptions = kinds.status === 'ready' ? kinds.kinds : []
-  const chosenKind = kindOptions.find(
-    (item) => platformKindValue(item) === draft.choice
+  // 下拉条目：kind 注册表（方言类）＋ 启用中插件的 platforms 条目，拼成一表。
+  const kindOptions = useMemo(
+    () =>
+      kindOptionsFrom(
+        kinds.status === 'ready' ? kinds.kinds : [],
+        plugins
+      ),
+    [kinds, plugins]
   )
-  // 选中的那一条是模拟客户端时的预置；是方言就是 undefined。
-  const chosenPreset =
-    chosenKind && isSimulatedKind(chosenKind) ? chosenKind : undefined
-  // 改的是不是一个模拟客户端：按 id 与 kind 认出是哪一条预置（两个 Qoder 的
-  // kind 相同，拿 kind 认不出来）。认不出来就照方言那套摆。
-  const preset = platform ? simulatedPresetOf(kinds, platform) : chosenPreset
-  // 改的时候清单可能还没到手（加载中 / 取不到），那时认不出是哪一条预置；但
-  // 是不是模拟客户端平台那一条自己说得出来：服务端没把它明确算作开放平台的，
-  // 就是那一族。地址归代码，不摆也不往上送。
-  //
-  // 判据只看族（服务端那一格说的是这个），不看「表里有没有这一行」：有没有行、
-  // 能不能改删是另一件事，掺进来就会多出一条「模拟客户端被当成开放平台 → 发
-  // 空串 → 抹掉库里那份地址」的路。
-  //
-  // 判据写成「不为 true」而不是「等于 false」：这一格缺失（老服务端 / 形状里
-  // 没有它）时不能当成「不是模拟客户端」—— 那样会给模拟客户端露出地址格，
-  // 用户一填就写进那一行。真开放平台这一格一定是 true。
+  const chosen = kindOptions.find((item) => item.value === draft.choice)
+  // 选中的那一条是预置条目（platforms 条目拼出来的）时才算「模拟客户端」形状。
+  const chosenPreset = chosen?.preset
+  // 改的时候认预置：按行本身的 plugin_id（空串 = 用户自建行，走方言那套摆）。
+  const preset = platform
+    ? platform.pluginId !== ''
+      ? {
+          presetId: platform.id,
+          label: platform.label,
+          kind: platform.kind,
+        }
+      : undefined
+    : chosenPreset
+      ? {
+          presetId: chosenPreset.platformId,
+          label: chosenPreset.label,
+          kind:
+            kinds.status === 'ready'
+              ? (kinds.kinds.find(
+                  (item) => item.presetId === chosenPreset.platformId
+                )?.kind ?? '')
+              : '',
+        }
+      : undefined
+  // 判据吃行本身：plugin_id 非空 = 插件播种行（地址归插件，不摆也不送）；
+  // 空串 = 用户自建行（开放平台那套）。新增时看选中的下拉条目是不是预置条目。
   const simulated =
     preset !== undefined ||
-    (platform !== undefined && platform.isOpenPlatform !== true)
-  // 模拟客户端的 id 由预置定死：请求路径里那一段，也是调用方 base_url 的那一段。
+    (platform !== undefined && platform.pluginId !== '')
+  // 预置条目的 id 由条目定死：请求路径里那一段，也是调用方 base_url 的那一段。
   const fixedId = simulated ? (preset?.presetId || platform?.id || '') : ''
   // 清单现在怎么了：三档各一句（加载中 / 取不到 / 一条也没有）。有得选的时候
   // 这一行不摆；占位符与这行从同一处取，两处说法一致。
@@ -368,29 +405,28 @@ export function PlatformDialog({
     // 依赖里带上 open：弹窗每开一次都把草稿重置成空的，重置完得重新选一次。
     // 只看 kinds 的话，清单早就到手了，打开弹窗时这条 effect 不会再跑，类型
     // 就会一直空着（保存一直禁用）。
-    if (!open || editing || kinds.status !== 'ready') return
-    const first = kinds.kinds[0]
-    if (!first) return
+    if (!open || editing || kindOptions.length === 0) return
+    const first = kindOptions[0]
     setDraft((prev) =>
-      kinds.kinds.some((item) => platformKindValue(item) === prev.choice)
+      kindOptions.some((item) => item.value === prev.choice)
         ? prev
         : {
             ...prev,
-            choice: platformKindValue(first),
+            choice: first.value,
             // 地址是空的才用这一类的默认地址占位；填过的不动。
-            baseUrl: isSimulatedKind(first)
+            baseUrl: first.preset
               ? ''
               : prev.baseUrlEdited
                 ? prev.baseUrl
-                : first.defaultBaseUrl,
-            // 名字空着、选中的又是预置：填它的名字（能改）。
+                : (first.kind?.defaultBaseUrl ?? ''),
+            // 名字空着、选中的又是预置条目：填它的名字（能改）。
             label:
-              isSimulatedKind(first) && !prev.labelEdited && !prev.label.trim()
+              first.preset && !prev.labelEdited && !prev.label.trim()
                 ? first.label
                 : prev.label,
           }
     )
-  }, [open, editing, kinds])
+  }, [open, editing, kindOptions])
 
   /**
    * 换一条类型。
@@ -404,14 +440,11 @@ export function PlatformDialog({
    * 的 id。
    */
   const chooseKind = (value: string) => {
-    const option = kindOptions.find((item) => platformKindValue(item) === value)
+    const option = kindOptions.find((item) => item.value === value)
     setDraft((prev) => {
-      const previous = kindOptions.find(
-        (item) => platformKindValue(item) === prev.choice
-      )
-      const simulated = option ? isSimulatedKind(option) : false
-      const leavingPreset =
-        !simulated && (previous ? isSimulatedKind(previous) : false)
+      const previous = kindOptions.find((item) => item.value === prev.choice)
+      const simulated = option?.preset !== undefined
+      const leavingPreset = !simulated && previous?.preset !== undefined
       return {
         ...prev,
         choice: value,
@@ -420,7 +453,7 @@ export function PlatformDialog({
           ? ''
           : prev.baseUrlEdited
             ? prev.baseUrl
-            : (option?.defaultBaseUrl ?? ''),
+            : (option?.kind?.defaultBaseUrl ?? ''),
         label: prev.labelEdited
           ? prev.label
           : simulated
@@ -481,14 +514,17 @@ export function PlatformDialog({
       onSubmit(update)
       return
     }
-    // 新增只建空平台：额度插件按地址匹配，不是建平台时能填的一格。
+    // 新增：kind 走注册表条目；预置条目（platforms 拼的）id 由条目定死，
+    // kind 回注册表里 presetId 对得上的那一条。api_key 选填并进这一单。
     const add: AddPlatformSubmit = {
-      // 模拟客户端：id 是预置定的那一个，不是下拉里那个值本身（方言的
-      // 下拉值是 kind，不是 id）。
       id: simulated ? fixedId : draft.id.trim(),
       label: draft.label.trim(),
       baseUrl: simulated ? '' : draft.baseUrl.trim(),
-      kind: chosenKind?.kind ?? '',
+      kind:
+        chosen?.kind?.kind ??
+        (kinds.status === 'ready'
+          ? (kinds.kinds.find((item) => item.presetId === fixedId)?.kind ?? '')
+          : ''),
       // 开放平台每次都发完整列表（空 = 没配）；模拟客户端这一格整格不出现。
       ...(simulated
         ? {}
@@ -498,6 +534,7 @@ export function PlatformDialog({
               value: item.value.trim(),
             })),
           }),
+      ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
     }
     onSubmit(add)
   }
@@ -535,7 +572,7 @@ export function PlatformDialog({
             <div className='grid gap-2'>
               <Label htmlFor='platform-kind'>{t('openPlatforms.kindLabel')}</Label>
               <Select
-                value={chosenKind ? platformKindValue(chosenKind) : ''}
+                value={chosen ? chosen.value : ''}
                 disabled={kindOptions.length === 0}
                 onValueChange={chooseKind}
               >
@@ -546,18 +583,10 @@ export function PlatformDialog({
                   <SelectValue placeholder={platformKindPlaceholder(kinds)} />
                 </SelectTrigger>
                 <SelectContent>
-                  {kindGroups(kindOptions).map((group) => (
-                    <SelectGroup key={group.title}>
-                      <SelectLabel>{group.title}</SelectLabel>
-                      {group.items.map((item) => (
-                        <SelectItem
-                          key={platformKindValue(item)}
-                          value={platformKindValue(item)}
-                        >
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
+                  {kindOptions.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -718,6 +747,26 @@ export function PlatformDialog({
               ) : null}
             </div>
           )}
+          {/* api_key 选填格（新增开放平台时）：不填只建平台行；填了在同一次
+              保存里连建账号并写入这把 key（前端连调三步，无新 RPC）。 */}
+          {!editing && !simulated ? (
+            <div className='grid gap-2'>
+              <Label htmlFor='platform-api-key'>
+                {t('openPlatforms.apiKeyLabel')}
+              </Label>
+              <Input
+                id='platform-api-key'
+                type='password'
+                value={draft.apiKey}
+                placeholder={t('openPlatforms.apiKeyPlaceholder')}
+                autoComplete='new-password'
+                onChange={(event) => patch({ apiKey: event.target.value })}
+              />
+              <p className='text-xs text-muted-foreground'>
+                {t('openPlatforms.apiKeyHint')}
+              </p>
+            </div>
+          ) : null}
 
           {/* 注入头：只有开放平台有这一区（模拟客户端的请求指纹归代码）。
               顺序就是发送顺序，上行按钮改顺序，末尾追加新行，删光保存 = 清空。
@@ -860,7 +909,7 @@ export function PlatformDialog({
             {t('openPlatforms.cancel')}
           </Button>
           <Button
-            disabled={pending || (!editing && !chosenKind) || blocked}
+            disabled={pending || (!editing && !chosen) || blocked}
             onClick={submit}
           >
             {editing ? t('openPlatforms.save') : t('openPlatforms.add')}
@@ -892,6 +941,7 @@ function toDraft(platform?: Upstream): Draft {
       traitsFromCommonEdited: false,
       // 新增：还没配注入头，模板可以在选模板那一步预填。
       headers: [],
+      apiKey: '',
     }
   }
   return {
@@ -912,6 +962,7 @@ function toDraft(platform?: Upstream): Draft {
       name: item.name,
       value: item.value,
     })),
+    apiKey: '',
   }
 }
 

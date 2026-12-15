@@ -144,13 +144,19 @@ type Target struct {
 // where the static forward could serve it (GAP-1). Registration
 // is probe-only (host.List), so this stays cheap enough to ask
 // per attempt.
+//
+// A registered-but-off plugin is not selected either (design §2.5):
+// the selector skips the target outright instead of picking it and
+// failing inside CallForward. The registry state is the same answer
+// the plugin table gives (Host construction and SetPluginState keep
+// them in step), so one check serves both.
 func (t Target) UsePlugin(host PluginHost) bool {
 	if t.PluginID == "" || host == nil {
 		return false
 	}
 	for _, pl := range host.List() {
 		if pl.Manifest.ID == t.PluginID {
-			return true
+			return pl.State != pluginrt.StateOff
 		}
 	}
 	return false

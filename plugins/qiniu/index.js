@@ -26,6 +26,7 @@
 export const manifest = {
   id: "qiniu",
   api: "^1",
+  version: "1.0.0",
   // TS index.ts qiniuPlugin.id；label 取 quota label 同名口径（见 README 出处表）。
   label: "七牛云",
   // 登录链：TS 无 login 链（apply 只登记 quota），manifest 不声明 login。

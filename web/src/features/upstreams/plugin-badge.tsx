@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import type { PluginStatus } from '@/gen/agentfacade/admin/v1/admin_pb'
+import { PluginState, type PluginStatus } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { Badge } from '@/components/ui/badge'
 
 /**
@@ -24,7 +24,7 @@ export function pluginStatusLabel(
   plugin: PluginStatus,
   t: TFunction
 ): string | null {
-  if (plugin.state === 'failed') {
+  if (plugin.state === PluginState.FAILED) {
     return plugin.why !== '' ? plugin.why : t('upstreams.pluginFailed')
   }
   if (plugin.missing.includes('forward')) {
@@ -37,12 +37,12 @@ export function pluginStatusLabel(
 export function pluginStatusVariant(
   plugin: PluginStatus
 ): 'destructive' | 'outline' {
-  return plugin.state === 'failed' ? 'destructive' : 'outline'
+  return plugin.state === PluginState.FAILED ? 'destructive' : 'outline'
 }
 
 /** 缺转发用淡黄，跟额度冷却那一档同一个颜色语言：补齐就好，不是账号坏了。 */
 export function pluginStatusClass(plugin: PluginStatus): string {
-  if (plugin.state === 'failed') return ''
+  if (plugin.state === PluginState.FAILED) return ''
   return 'border-amber-500/60 text-amber-700 dark:text-amber-300'
 }
 

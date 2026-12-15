@@ -35,19 +35,21 @@ export function platformKindsFrom(query: {
 }
 
 /**
- * 这一条是不是预置的模拟客户端。
+ * 这一条是不是「预置平台」形状（kind 注册表里带 presetId 的那一类）。
  *
- * 判据是服务端给的 `category`，不是 id 或 kind 的形状：两族的 kind 会重名
- * （`qoder` 是模拟客户端，将来也可能是别的），面板不按名字猜。
+ * 分类判据只看形状字段（presetId 非空），不再看已停报的 category：
+ * category 字段保留字段号但服务端停止上报，面板据此分组已下线。
+ * 两族 kind 会重名（`qoder` 预置与将来同名方言），故身份认 presetId
+ * 与 kind 两样合起来，不按名字猜族。
  */
 export function isSimulatedKind(item: PlatformKind): boolean {
-  return item.category === 'simulated'
+  return item.presetId !== ''
 }
 
 /**
  * 下拉里这一条的身份。
  *
- * 方言用 kind：它是「往上讲谁的格式」，一个 kind 一条。模拟客户端用 presetId：
+ * 方言用 kind：它是「往上讲谁的格式」，一个 kind 一条。预置平台用 presetId：
  * 一个 kind 名下可能有好几个平台（Qoder 的全球区与中国区 kind 都是 `qoder`），
  * 拿 kind 当身份两个 Qoder 就分不开、下拉里只能剩一个。
  */

@@ -37,7 +37,7 @@ function platform(
     policies: [ProviderPolicy.SINGLE],
     accountCount: 1,
     hasEnabledAccount: true,
-    fromRow: true,
+    pluginId: 'minimax',
     accounts: [
       create(AccountSchema, {
         id,

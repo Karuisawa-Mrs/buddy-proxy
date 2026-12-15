@@ -51,6 +51,7 @@
 export const manifest = {
   id: "qoder",
   api: "^1",
+  version: "1.0.0",
   // TS kind.ts kind/label。
   kind: "qoder",
   label: "Qoder",

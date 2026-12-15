@@ -769,7 +769,7 @@ type quotaFieldDecl struct {
 
 // quotaFieldsOf returns the quota-plugin fields for one account's
 // platform: the plugin whose BaseURLs contain the platform row's
-// base_url (ListQuotaPlugins does the same match host-side). A nil
+// base_url (host-side quota fields; the same match ListPlugins fields use). A nil
 // plugin lister, an unknown platform row, or a base_url no plugin serves
 // yields no fields — the inference key stands alone, exactly as
 // openPlatformPlan does without a platform row.

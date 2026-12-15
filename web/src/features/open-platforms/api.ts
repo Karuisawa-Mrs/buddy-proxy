@@ -2,6 +2,8 @@ import { create, type MessageInitShape } from '@bufbuild/protobuf'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
+  PluginState,
+  AddAccountRequestSchema,
   AddPlatformRequestSchema,
   HeaderTemplateListSchema,
   HeaderTemplateSchema,
@@ -9,10 +11,12 @@ import {
   DeleteModelOverrideRequestSchema,
   ListModelOverridesRequestSchema,
   ListPlatformKindsRequestSchema,
-  ListQuotaPluginsRequestSchema,
+  ListPluginsRequestSchema,
+  SetPluginStateRequestSchema,
   ModelOverrideSchema,
   RefreshPlatformModelsRequestSchema,
   SetModelOverridesRequestSchema,
+  SetProviderKeysRequestSchema,
   UpdatePlatformRequestSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import type { HeaderField } from '@/features/open-platforms/templates'
@@ -23,25 +27,52 @@ import { queryKeys } from '@/lib/query-keys'
 import { invalidateServerData } from '@/lib/server-data'
 import i18n from '@/lib/i18n'
 
-/** 额度插件登记表的查询键。键本身在 `lib/query-keys.ts` 里。 */
-export const quotaPluginKeys = queryKeys.quotaPlugins
+/** 全部插件登记表的查询键。键本身在 `lib/query-keys.ts` 里。 */
+export const pluginKeys = queryKeys.quotaPlugins
 
 /**
- * 服务端登记的额度插件。
+ * 服务端登记的全部插件（含停用与失败的清单行）。
  *
- * 面板不选插件：插件由服务端按平台地址匹配好，跟着答复走（QuotaPlugin.platforms
- * 与 Upstream.quota_plugin_*）。登记表拿来两件事：插件列表页展示每个插件与它
- * 现在用到的平台，以及凭据格子数跟着平台行走。
+ * 插件列表页、平台行可见性、新增平台下拉都读这一份；不再有
+ * 「额度插件」单独一口。凭据格子走 Plugin.fields（有 QUOTA 能力
+ * 的插件才非空）。
  */
-export function useQuotaPlugins() {
+export function usePlugins() {
   const client = useAdminClient()
   return useQuery({
     queryKey: queryKeys.quotaPlugins.all,
-    queryFn: () =>
-      client.listQuotaPlugins(create(ListQuotaPluginsRequestSchema)),
+    queryFn: () => client.listPlugins(create(ListPluginsRequestSchema)),
   })
 }
 
+/** 开/关一个插件：目标态只有 ACTIVE / OFF，失败时服务端回 ok=false 原话。 */
+export function useSetPluginState() {
+  const client = useAdminClient()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: { pluginId: string; state: PluginStateValue }) => {
+      const result = await client.setPluginState(
+        create(SetPluginStateRequestSchema, {
+          pluginId: input.pluginId,
+          state: input.state,
+        })
+      )
+      assertOk(result, i18n.t('quotaPlugins.setStateFailed'))
+      return result
+    },
+    onError: (error) => {
+      toast.error(describeErrorText(error, i18n.t))
+    },
+    onSuccess: (result) => {
+      toast.success(result.message || i18n.t('quotaPlugins.stateSaved'))
+    },
+    onSettled: () => {
+      // 开关变了：插件页与平台页（行藏不藏）都跟着变。
+      invalidateServerData(queryClient, 'plugins')
+    },
+  })
+}
+type PluginStateValue = (typeof PluginState)[keyof typeof PluginState]
 /** 平台类型的查询键。键本身在 `lib/query-keys.ts` 里。 */
 export const platformKindKeys = queryKeys.platformKinds
 
@@ -81,6 +112,8 @@ export function useAddPlatform() {
       kind: string
       /** 转发时注入的头：每次都发完整列表（开放平台才有）。 */
       headers?: HeaderField[]
+      /** 选填：填了就在同一次保存里连建账号并写入这把 api_key。 */
+      apiKey?: string
     }) => {
       const init: MessageInitShape<typeof AddPlatformRequestSchema> = {
         id: input.id,
@@ -94,14 +127,29 @@ export function useAddPlatform() {
           })
         ),
       }
-      return await client.addPlatform(create(AddPlatformRequestSchema, init))
+      const added = await client.addPlatform(
+        create(AddPlatformRequestSchema, init)
+      )
+      const apiKey = (input.apiKey ?? '').trim()
+      if (!apiKey) return added
+      // 一步到位：不再加新 RPC，前端多调两次现有口子。
+      const account = await client.addAccount(
+        create(AddAccountRequestSchema, { platform: input.id, alias: '' })
+      )
+      await client.setProviderKeys(
+        create(SetProviderKeysRequestSchema, {
+          upstreamId: account.id,
+          keys: [apiKey],
+        })
+      )
+      return added
     },
     onSuccess: () => {
       toast.success(i18n.t('openPlatforms.toastAdded'))
     },
     onSettled: () => {
-      // 平台表多了一行。
-      invalidateServerData(queryClient, 'platforms')
+      // 平台表多了一行；一步到位时账号与凭据也一并建了。
+      invalidateServerData(queryClient, 'platforms', 'accounts', 'credentials')
     },
   })
 }

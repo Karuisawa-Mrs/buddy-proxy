@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS platform (
   kind               TEXT NOT NULL DEFAULT 'openai',
   region             TEXT NOT NULL DEFAULT '',
   headers            TEXT NOT NULL DEFAULT '[]',
+  plugin_id          TEXT NOT NULL DEFAULT '',
   created_at         INTEGER NOT NULL,
   updated_at         INTEGER NOT NULL
 );
@@ -149,4 +150,14 @@ CREATE TABLE IF NOT EXISTS aggregate_usage (
   completion_tokens  INTEGER NOT NULL DEFAULT 0,
   last_used_at   INTEGER NOT NULL,
   PRIMARY KEY (model_id, group_name, upstream_model)
+);
+-- 插件启停统一（2026-12-15 设计 §2.2）：一行一个已登记插件，state 一列是唯一开关真相。
+-- source：本地扫描 'dir:<目录名>'，将来 GitHub 安装 'github:<owner/repo>'。
+-- manifest：完整清单原文 JSON（label/version/kind/login/regions/policies/baseUrl/quota 全在里面）。
+CREATE TABLE IF NOT EXISTS plugin (
+  id         TEXT PRIMARY KEY,
+  source     TEXT NOT NULL,
+  state      TEXT NOT NULL DEFAULT 'off',
+  manifest   TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
 );

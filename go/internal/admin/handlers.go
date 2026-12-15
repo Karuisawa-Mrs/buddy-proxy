@@ -35,7 +35,7 @@ type quotaFieldJSON struct {
 
 // quotaFieldToProto decodes one raw quota-manifest field descriptor
 // into the proto shape; an undecodable descriptor yields nil (the
-// caller skips it — see ListQuotaPlugins).
+// caller skips it — see ListPlugins).
 func quotaFieldToProto(raw json.RawMessage) *adminv1.QuotaPluginField {
 	var f quotaFieldJSON
 	if err := json.Unmarshal(raw, &f); err != nil {

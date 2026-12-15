@@ -81,9 +81,9 @@ export const queryKeys = {
   upstreamErrors: {
     all: (window: string) => ['upstream-errors', window] as const,
   },
-  /** 服务端登记的额度插件：插件列表页展示用，凭据格子按地址匹配出来的插件定。 */
+  /** 服务端登记的全部插件（ListPlugins）：插件列表页、平台行可见性都读这一份。 */
   quotaPlugins: {
-    all: ['quota-plugins'] as const,
+    all: ['plugins'] as const,
   },
   /** 建平台时能选的类型（方言）：新增平台那一格选类型、平台卡片说类型用。 */
   platformKinds: {

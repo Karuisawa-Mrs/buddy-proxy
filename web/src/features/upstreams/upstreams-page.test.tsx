@@ -11,9 +11,12 @@ import {
   ListAccountsResponseSchema,
   ListCredentialsResponseSchema,
   ListPlatformKindsResponseSchema,
+  ListPluginsResponseSchema,
   ListPublishedModelsResponseSchema,
   ListUpstreamsResponseSchema,
   PlatformKindSchema,
+  PluginSchema,
+  PluginState,
   ProviderPolicy,
   PublishedModelSchema,
   PublishedTargetSchema,
@@ -53,8 +56,8 @@ function platform(
     policies: [ProviderPolicy.SINGLE],
     accountCount: 1,
     hasEnabledAccount: true,
-    // 播种出来的平台，表里有它这一行：能改能删，但不算开放平台。
-    fromRow: true,
+    // 播种出来的平台行归插件：plugin_id 非空，能改能删，目录归插件。
+    pluginId: 'minimax',
     accounts: [
       create(AccountSchema, {
         id: 'minimax',
@@ -84,10 +87,8 @@ function openPlatform(
     accountCount: 0,
     hasEnabledAccount: false,
     baseUrl: 'https://api.example.com/v1',
-    isOpenPlatform: true,
-    // 开放平台的目录归上游：卡片上有「刷新模型目录」。
-    // 表里的那一行：能改能删。
-    fromRow: true,
+    pluginId: '',
+    // 开放平台的目录归上游：卡片上有「刷新模型目录」。能改能删。
     accounts: [],
   }
   return create(UpstreamSchema, Object.assign(base, overrides))
@@ -106,7 +107,7 @@ function codeOnly(
     id: 'ghost',
     kind: 'ghost',
     label: '只有代码的平台',
-    fromRow: false,
+    pluginId: '',
     accountCount: 0,
     hasEnabledAccount: false,
     accounts: [],
@@ -175,6 +176,22 @@ function clientWith(
       create(ListPublishedModelsResponseSchema, { models: [] }),
     ListPlatformKinds: () =>
       create(ListPlatformKindsResponseSchema, { kinds: platformKinds() }),
+    // 平台页按插件登记表过滤行：默认全部启用（含 minimax/qoder）。
+    ListPlugins: () =>
+      create(ListPluginsResponseSchema, {
+        plugins: [
+          create(PluginSchema, {
+            id: 'minimax',
+            label: 'MiniMax Code',
+            state: PluginState.ACTIVE,
+          }),
+          create(PluginSchema, {
+            id: 'qoder',
+            label: 'Qoder',
+            state: PluginState.ACTIVE,
+          }),
+        ],
+      }),
     ...extra,
   })
 }
@@ -211,25 +228,44 @@ describe('上游页的平台列表', () => {
     expect(screen.queryByText('2')).not.toBeInTheDocument()
     expect(screen.queryByText('账号')).not.toBeInTheDocument()
   })
+  it('插件停用（state=OFF）：其播种行不渲染，用户自建行照常渲染', async () => {
+    // platform() 的 pluginId='minimax'，登记表里把 minimax 置 off：该行应被 platformVisibleFor 藏掉；
+    // codeOnly() 的 pluginId=''（用户行）不受影响。
+    const client = clientWith([platform(), codeOnly()], {
+      ListPlugins: () =>
+        create(ListPluginsResponseSchema, {
+          plugins: [
+            create(PluginSchema, {
+              id: 'minimax',
+              label: 'MiniMax Code',
+              state: PluginState.OFF,
+            }),
+          ],
+        }),
+    })
 
-  it('只有代码没有行的平台：没有编辑、没有删掉', async () => {
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    // 自建行照常在，播种行（minimax）不在。
+    expect(await screen.findByText(/自建/)).toBeInTheDocument()
+    expect(screen.queryByText('MiniMax Code')).not.toBeInTheDocument()
+  })
+
+
+  it('用户自建行（plugin_id 空串）：有编辑、删除与自定义模型入口', async () => {
     const client = clientWith([codeOnly()])
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('只有代码的平台')
 
-    // 没展开的时候一个开关都没有（开关在账号上）。
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
-    // 表里没有它这一行：没有可改可删的东西。
     const row = screen.getByText('只有代码的平台').closest('tr')
     if (!row) throw new Error('找不到那一行')
+    expect(within(row).getByRole('button', { name: '编辑' })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '删除' })).toBeInTheDocument()
     expect(
-      within(row).queryByRole('button', { name: '编辑' })
-    ).not.toBeInTheDocument()
-    expect(
-      within(row).queryByRole('button', { name: '删除' })
-    ).not.toBeInTheDocument()
+      within(row).getByRole('button', { name: '自定义模型' })
+    ).toBeInTheDocument()
   })
 
   it('状态按后端给的 state 显示', async () => {
@@ -452,18 +488,17 @@ describe('平台的编辑与删除入口', () => {
     expect(within(row).getByRole('button', { name: '删除' })).toBeInTheDocument()
   })
 
-  it('只有代码没有行的平台：没有「自定义模型」入口', async () => {
+  it('自定义模型入口：所有平台行都有（人工元数据归行）', async () => {
     const client = clientWith([codeOnly()])
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('只有代码的平台')
-    // 人工元数据是写在平台那一行上的：没有行就没处写。
     expect(
-      within(rowOf('只有代码的平台')).queryByRole('button', {
+      within(rowOf('只有代码的平台')).getByRole('button', {
         name: '自定义模型',
       })
-    ).not.toBeInTheDocument()
+    ).toBeInTheDocument()
   })
 
   it('刷新模型目录只看是不是开放平台：模拟客户端没有，开放平台都有', async () => {
@@ -693,11 +728,17 @@ describe('上一次提交的失败不串到下一次打开', () => {
     await user.click(await screen.findByRole('button', { name: '新增平台' }))
 
     const first = await screen.findByRole('dialog')
+    // 新建空表单三格未填时「加上」被 blocked 禁用（platform-dialog 的
+    // platformProblems：id/label/baseUrl 缺一即拦），请求根本不发，
+    // 自然没有服务端失败的 alert。先把三格填满（id 用一个不与现有行
+    // 冲突的值），让请求真发出去，服务端才回「这个 id 已经有了」。
+    await user.type(within(first).getByLabelText('平台 id'), 'dup-id')
+    await user.type(within(first).getByLabelText('名字'), '重名平台')
+    await user.type(within(first).getByLabelText('地址'), 'https://api.example.com/v1')
     await user.click(within(first).getByRole('button', { name: '加上' }))
     expect(await within(first).findByRole('alert')).toHaveTextContent(
       '这个 id 已经有了'
     )
-
     await user.click(within(first).getByRole('button', { name: '取消' }))
     await waitFor(() =>
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

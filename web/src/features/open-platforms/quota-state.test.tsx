@@ -34,14 +34,26 @@ function facts(
     label: '我的中转站',
     kind: 'openai',
     baseUrl: 'https://api.example.com/v1',
-    isOpenPlatform: true,
+    pluginId: '',
     models: ['gpt-4o'],
     modelsFetchedAtMs: FETCHED_AT,
     quotaPluginId: plugin.id ?? '',
     quotaPluginLabel: plugin.label ?? '',
     quota: create(UpstreamQuotaSchema, quota),
   })
-  return <OpenPlatformFacts upstream={upstream} />
+  return (
+    <OpenPlatformFacts
+      upstream={upstream}
+      plugin={
+        plugin.id
+          ? {
+              label: plugin.label ?? '',
+              fields: [{ name: 'x', label: 'x' }] as never,
+            }
+          : undefined
+      }
+    />
+  )
 }
 
 /** 全页文字：断言「哪里都没有 0」时用它。 */
@@ -254,7 +266,7 @@ describe('模拟客户端那一行', () => {
       kind,
       label: id,
       baseUrl: '',
-      isOpenPlatform: true,
+      pluginId: 'minimax',
       models: ['MiniMax-M2'],
     })
     return <OpenPlatformFacts upstream={upstream} />

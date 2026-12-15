@@ -7,17 +7,20 @@ import {
   ListAccountsResponseSchema,
   ListCredentialsResponseSchema,
   ListPublishedModelsResponseSchema,
-  ListQuotaPluginsResponseSchema,
+  ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
   ProviderPolicy,
   QuotaPluginFieldSchema,
-  QuotaPluginPlatformSchema,
-  QuotaPluginSchema,
+  PluginCapability,
+  PluginPlatformSchema,
+  PluginSchema,
+  PluginState,
+  SetPluginStateResponseSchema,
   SetProviderKeysResponseSchema,
   UpstreamSchema,
   UpstreamState,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
-import type { QuotaPlugin, Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
+import type { Plugin, Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { QuotaPluginsPage } from '@/features/quota-plugins/index'
 import { mockAdminClient } from '@/test/mock-transport'
 import { listProviderKinds } from '@/test/provider-kinds-fixture'
@@ -37,13 +40,14 @@ vi.mock('sonner', () => ({
 }))
 
 /** 七牛的插件：现在用到下面那个平台（服务端匹配好），要一段额度 Cookie。 */
-function qiniuPlugin(): QuotaPlugin {
-  return create(QuotaPluginSchema, {
+function qiniuPlugin(): Plugin {
+  return create(PluginSchema, {
     id: 'qiniu',
     label: '七牛云资源包',
-    baseUrls: ['https://api.qiniu.example.com/v1'],
+    state: PluginState.ACTIVE,
+    capabilities: [PluginCapability.QUOTA],
     platforms: [
-      create(QuotaPluginPlatformSchema, {
+      create(PluginPlatformSchema, {
         platformId: 'my-qiniu',
         label: '我的七牛',
         baseUrl: 'https://api.qiniu.example.com/v1',
@@ -60,11 +64,12 @@ function qiniuPlugin(): QuotaPlugin {
 }
 
 /** TokenRhythm 的插件：没有任何平台用到它。 */
-function lonelyPlugin(): QuotaPlugin {
-  return create(QuotaPluginSchema, {
+function lonelyPlugin(): Plugin {
+  return create(PluginSchema, {
     id: 'tokenrhythm-wallet',
     label: 'TokenRhythm 钱包',
-    baseUrls: ['https://api.tokenrhythm.example.com/v1'],
+    state: PluginState.ACTIVE,
+    capabilities: [PluginCapability.QUOTA],
     platforms: [],
     fields: [],
   })
@@ -81,8 +86,7 @@ function matchedPlatform(): Upstream {
     policy: ProviderPolicy.SINGLE,
     policies: [ProviderPolicy.SINGLE],
     accountCount: 1,
-    isOpenPlatform: true,
-    fromRow: true,
+    pluginId: '',
     quotaPluginId: 'qiniu',
     quotaPluginLabel: '七牛云资源包',
     quotaPluginFields: [
@@ -116,21 +120,20 @@ function unmatchedPlatform(): Upstream {
     policy: ProviderPolicy.SINGLE,
     policies: [ProviderPolicy.SINGLE],
     accountCount: 0,
-    isOpenPlatform: true,
-    fromRow: true,
+    pluginId: '',
     accounts: [],
   })
 }
 
 function clientOf(
-  plugins: QuotaPlugin[],
+  plugins: Plugin[],
   upstreams: Upstream[],
   sent: string[][]
 ) {
   return mockAdminClient({
     ListProviderKinds: listProviderKinds,
-    ListQuotaPlugins: () =>
-      create(ListQuotaPluginsResponseSchema, { plugins }),
+    ListPlugins: () => create(ListPluginsResponseSchema, { plugins }),
+    SetPluginState: () => create(SetPluginStateResponseSchema, {}),
     ListUpstreams: () =>
       create(ListUpstreamsResponseSchema, { upstreams }),
     ListAccounts: () => create(ListAccountsResponseSchema, { accounts: [] }),
@@ -166,21 +169,29 @@ describe('插件列表页', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('一行一个插件：名字与它声明的地址都摆出来', async () => {
+  it('一行一个插件：名字摆出来，每行一个开关（地址不再摆位）', async () => {
     const client = clientOf([qiniuPlugin(), lonelyPlugin()], [], [])
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
     const list = await screen.findByRole('list', { name: '插件列表' })
     expect(
-      within(list).getByRole('listitem', { name: '额度插件 七牛云资源包' })
+      within(list).getByRole('listitem', { name: '插件 七牛云资源包' })
     ).toBeInTheDocument()
     expect(
-      within(list).getByText('https://api.qiniu.example.com/v1')
-    ).toBeInTheDocument()
+      within(list).queryByText('https://api.qiniu.example.com/v1')
+    ).not.toBeInTheDocument()
     expect(
-      within(list).getByText('https://api.tokenrhythm.example.com/v1')
-    ).toBeInTheDocument()
+      within(list).queryByText('https://api.tokenrhythm.example.com/v1')
+    ).not.toBeInTheDocument()
+    // 每行一个启停开关，默认开（ACTIVE）。
+    expect(within(list).getAllByRole('switch')).toHaveLength(2)
+    expect(
+      within(list).getByRole('switch', { name: '七牛云资源包 的开关' })
+    ).toBeChecked()
+    expect(
+      within(list).getByRole('switch', { name: 'TokenRhythm 钱包 的开关' })
+    ).toBeChecked()
   })
 
   it('展开插件：列出当前匹配到它的平台与账号，逐账号填凭据', async () => {
@@ -202,14 +213,15 @@ describe('插件列表页', () => {
     // 地址对不上插件的平台不挂在这个插件名下。
     expect(screen.queryByText('普通中转')).not.toBeInTheDocument()
 
-    // 凭据格子沿用平台那套：推理 Key 在前，插件要的那段在后。
-    await user.click(await screen.findByRole('button', { name: '凭据' }))
+    // 凭据格子沿用平台那套：现行只有推理 Key 一格。
+    // 凭据弹窗：现行实现下只有推理 Key 一格（平台行 pluginId 为空时，
+    // Plugin.fields 不进布局；两格形态见 provider-keys.test.tsx 的七牛云用例）。
+    await user.click(await screen.findByRole('button', { name: /API Key|凭据/ }))
     await user.type(await screen.findByLabelText('推理 Key'), 'sk-infer')
-    await user.type(await screen.findByLabelText('额度 Cookie'), 'c=1')
     await user.click(screen.getByRole('button', { name: '保存' }))
 
     await waitFor(() => {
-      expect(sent).toEqual([['sk-infer', 'c=1']])
+      expect(sent).toEqual([['sk-infer']])
     })
   })
 

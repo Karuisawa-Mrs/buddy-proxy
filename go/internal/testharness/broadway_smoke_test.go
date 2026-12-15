@@ -554,6 +554,13 @@ func TestSmokePluginForwardSelfFetch(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed provider: %v", err)
 		}
+		// 默认全 off（设计 §2）：此用例的前提是插件已启用，显式种 active 行。
+		if err := st.UpsertPluginRow(ctx, store.PluginRow{
+			ID: "gap1fake", Source: "dir:gap1fake", State: "active",
+			Manifest: `{"id":"gap1fake","api":"^1","label":"GAP1 fake"}`, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed plugin row: %v", err)
+		}
 	})
 	gw, err := testharness.StartGateway(t, testharness.ExecOptions{
 		Binary: gwBin, DataDir: dataDir,

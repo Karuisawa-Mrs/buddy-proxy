@@ -31,20 +31,24 @@ export type RefreshOutcome = {
 export function OpenPlatformFacts({
   upstream,
   refresh,
+  plugin,
 }: {
   upstream: Upstream
   /** 上一次刷新模型目录的结果。 */
   refresh?: RefreshOutcome
+  /** 按地址匹配到的插件（ListPlugins 那一份）：fields/label 都从这里来。 */
+  plugin?: { label: string; fields: readonly unknown[] }
 }) {
-  // quota_plugin_id 空 = 没有额度接口：额度区整块不摆（不显示、不报错、不提示）。
-  const hasPlugin = upstream.quotaPluginId !== ''
+  // fields 非空 = 这个平台有额度接口（与 Plugin.fields 同一答案）。
+  const hasPlugin = (plugin?.fields.length ?? 0) > 0
   return (
     <div className='grid gap-0.5 text-xs whitespace-normal text-muted-foreground'>
       <span>{modelLine(upstream)}</span>
       {/* 注入头：只摆行数与头名，值不铺出来（可能是 {session-id} 这类占位符）。
           没配的时候整块不摆，不画一个空框。 */}
       {upstream.headers.length ? <span>{headersLine(upstream)}</span> : null}
-      {hasPlugin ? quotaLine(upstream, upstream.quotaPluginLabel) : null}
+      {upstream.headers.length ? <span>{headersLine(upstream)}</span> : null}
+      {hasPlugin ? quotaLine(upstream, plugin?.label ?? '') : null}
       {refresh ? (
         <span className={refresh.ok ? undefined : 'text-destructive'}>
           {i18n.t('openPlatforms.refreshPrefix', { message: refresh.message })}

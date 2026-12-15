@@ -2,7 +2,7 @@
 // (proto/agentfacade/admin/v1/admin.proto): the Connect service the
 // panel talks to. Message shapes come from the buf-generated code under
 // go/gen (regenerate with `buf generate --template buf.gen.go.yaml`);
-// this package wires the read faces (ListUpstreams, ListQuotaPlugins)
+// this package wires the read faces (ListUpstreams, ListPlugins)
 // plus the account write face (accounts.go: AddAccount / UpdateProvider /
 // SetAccountEnabled / DeleteAccount / ListAccounts / TestCredential /
 // RefreshCredential / LogoutAccount / SetProviderKeys) to that handler
@@ -19,7 +19,7 @@
 // (path, handler)`; v2 replaces it with connect.Server +
 // RegisterXHandler). The closest real counterparts — ListUpstreams
 // (store read face → upstreams with their accounts) and
-// ListQuotaPlugins (pluginrt read face → quota plugins) — are what
+// ListPlugins (plugin table + pluginrt read face → quota plugins) — are what
 // this order implements, for real. The shapes below therefore deviate
 // from the brief's sketch: NewServer takes the deps struct and
 // returns the (path, handler) pair the generated registation
@@ -48,10 +48,13 @@ type ProviderReader interface {
 	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
 }
 
-// PluginLister is the pluginrt read face ListQuotaPlugins forwards
-// to. *pluginrt.Host satisfies it.
+// PluginLister is the pluginrt face the plugin RPCs forward to.
+// *pluginrt.Host satisfies it.
 type PluginLister interface {
 	List() []pluginrt.Plugin
+	CapabilitiesOf(id string) []pluginrt.Capability
+	PluginStateOf(id string) (pluginrt.State, bool)
+	SetPluginEnabled(ctx context.Context, id string, enabled bool) error
 }
 
 // Server carries the minimal injected dependencies. Either field may
@@ -65,7 +68,7 @@ type Server struct {
 	// (fail-closed) rather than letting an unwired face open unauthenticated
 	// — TS has no such state, adminToken() generates on demand, so there is
 	// no "unconfigured ⇒ open" behavior to mirror.
-	Token string
+	Token     string
 	Providers ProviderReader
 	Plugins   PluginLister
 	// RestartHook, when set, replaces the process exit RestartSystem
@@ -173,9 +176,10 @@ func (s *service) ListUpstreams(
 		up, ok := byPlatform[r.Platform]
 		if !ok {
 			up = &adminv1.Upstream{
-				Id:      r.Platform,
-				Kind:    r.Kind,
-				BaseUrl: r.BaseURL,
+				Id:       r.Platform,
+				Kind:     r.Kind,
+				BaseUrl:  r.BaseURL,
+				PluginId: r.PluginID,
 			}
 			byPlatform[r.Platform] = up
 			out.Upstreams = append(out.Upstreams, up)
@@ -187,44 +191,6 @@ func (s *service) ListUpstreams(
 			up.EnabledAccounts++
 		}
 		up.Accounts = append(up.Accounts, accountToProto(r))
-	}
-	return connect.NewResponse(out), nil
-}
-
-// ListQuotaPlugins answers one QuotaPlugin per registed plugin
-// carrying a quota manifest (Manifest.Quota): id/label from the
-// manifest, base URLs it serves, and its credential fields (decoded
-// from the manifest's raw JSON field descriptors; an undecodable
-// descriptor is skipped, not an error — a malformed manifest field
-// must not take the whole list down, mirrors pluginrt's "scan never
-// fails on one bad plugin" rule). Platforms (which platforms use
-// this plugin) need the platform rows' base_url join and stay empty
-// until then. A nil lister answers an empty list.
-func (s *service) ListQuotaPlugins(
-	ctx context.Context,
-	req *connect.Request[adminv1.ListQuotaPluginsRequest],
-) (*connect.Response[adminv1.ListQuotaPluginsResponse], error) {
-	out := &adminv1.ListQuotaPluginsResponse{Plugins: []*adminv1.QuotaPlugin{}}
-	if s.deps.Plugins == nil {
-		return connect.NewResponse(out), nil
-	}
-	for _, p := range s.deps.Plugins.List() {
-		q := p.Manifest.Quota
-		if q == nil {
-			continue
-		}
-		qp := &adminv1.QuotaPlugin{
-			Id:       q.ID,
-			Label:    q.Label,
-			BaseUrls: append([]string(nil), q.BaseURLs...),
-			Platforms: []*adminv1.QuotaPluginPlatform{},
-		}
-		for _, raw := range q.Fields {
-			if f := quotaFieldToProto(raw); f != nil {
-				qp.Fields = append(qp.Fields, f)
-			}
-		}
-		out.Plugins = append(out.Plugins, qp)
 	}
 	return connect.NewResponse(out), nil
 }

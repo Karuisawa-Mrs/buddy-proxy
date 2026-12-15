@@ -333,6 +333,11 @@ describe('平台上的每日签到', () => {
     await expand(user, 'minimax')
 
     expect(await screen.findByText(/网关炸了/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /重试/ })).toBeInTheDocument()
+    // 签到区自己那块的重试（页面还有凭据区的错误重试按钮，名字相同）：
+    // 按区收窄，别数到别的区的按钮上。
+    const region = await screen.findByRole('region', { name: '每日签到' })
+    expect(
+      within(region).getByRole('button', { name: /重试/ })
+    ).toBeInTheDocument()
   })
 })

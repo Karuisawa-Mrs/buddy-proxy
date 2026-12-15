@@ -46,6 +46,7 @@ import { AddAccountDialog } from '@/features/upstreams/add-account-dialog'
 import {
   useAddPlatform,
   useListPlatformKinds,
+  usePlugins,
   useRefreshPlatformModels,
   useUpdatePlatform,
 } from '@/features/open-platforms/api'
@@ -81,9 +82,11 @@ import {
   useOrderedPlatforms,
   writePlatformOrder,
 } from '@/lib/platform-order'
+import { platformVisibleFor, pluginsById } from '@/lib/server-data'
 import { useAccountLogin } from '@/features/login/use-account-login'
 import { LoginDialog } from '@/features/login/login-dialog'
 import {
+  PluginCapability,
   UpstreamState,
   type Account,
   type RunBenefitNowResponse,
@@ -278,12 +281,18 @@ export function UpstreamsPage() {
 
   // 平台列表：次序照操作者自己排的那一份（存在浏览器里），服务端次序作后备。
   // 用 useMemo 稳住这份清单：重排拿它当依赖，每次渲染新建一份会白排一次。
+  const pluginsQuery = usePlugins()
+  const allPlugins = pluginsQuery.data?.plugins ?? []
+  const byId = useMemo(() => pluginsById(allPlugins), [allPlugins])
+  // 后端全量返回；插件 OFF 的行前端不渲染（判据在 platformVisibleFor）。
   const platforms = useMemo(
-    () => upstreams.data?.upstreams ?? [],
-    [upstreams.data]
+    () =>
+      (upstreams.data?.upstreams ?? []).filter((row) =>
+        platformVisibleFor(row, allPlugins)
+      ),
+    [upstreams.data, allPlugins]
   )
   const list = useOrderedPlatforms(platforms)
-
   if (upstreams.isPending) {
     return <LoadingState />
   }
@@ -303,16 +312,19 @@ export function UpstreamsPage() {
   })
   // 那一类平台的凭据入口：能不能填凭据、填哪几格（位置就是顺序，
   // SetProviderKeys 按位置读）。
-  const accessOf = (upstream: Upstream) =>
-    providerKeyAccess({
+  const accessOf = (upstream: Upstream) => {
+    const plugin = upstream.pluginId ? byId.get(upstream.pluginId) : undefined
+    return providerKeyAccess({
       kind: upstream.kind,
-      isOpenPlatform: upstream.isOpenPlatform,
+      // 开放平台的含义：用户自建行（plugin_id 空串）。插件播种行走 kind 声明那条路。
+      isOpenPlatform: upstream.pluginId === '',
       platformLabel: upstream.label || upstream.id,
-      // 插件那几段服务端已经按地址匹配好，跟着平台行走。
-      quotaPluginFields: upstream.quotaPluginFields,
-      quotaPluginLabel: upstream.quotaPluginLabel,
+      // 凭据格吃 Plugin.fields（有 QUOTA 能力的插件才非空）。
+      quotaPluginFields: plugin?.fields ?? [],
+      quotaPluginLabel: plugin?.label ?? '',
       kinds: providerKinds,
     })
+  }
   const keysTarget = keysFor ? findAccount(list, keysFor) : undefined
   const keysAccess = keysTarget ? accessOf(keysTarget.upstream) : undefined
   // 弹窗只在格子数说得准的时候开：说不准就发上去一个短一截的 keys 数组，
@@ -373,10 +385,10 @@ export function UpstreamsPage() {
               <TableBody>
                 {list.map((upstream) => {
                   const isExpanded = expanded === upstream.id
-                  // 刷新模型目录摆不摆：只看这个平台是不是开放平台（开放平台的
-                  // 目录一律从上游拉，模拟客户端的目录归代码）。
+                  // 刷新模型目录摆不摆：开放平台（用户自建行）目录从上游拉；
+                  // 插件播种行（plugin_id 非空）的目录归插件，不摆。
                   const refreshControl = refreshModelsControl(
-                    upstream.isOpenPlatform
+                    upstream.pluginId === ''
                   )
                   return (
                     <Fragment key={upstream.id}>
@@ -425,10 +437,15 @@ export function UpstreamsPage() {
                               </span>
                               {/* 开放平台的配置：模型目录与额度。有没有额度
                                   区由服务端给的 quota_plugin_id 说了算。 */}
-                              {upstream.isOpenPlatform ? (
+                              {upstream.pluginId === '' ? (
                                 <OpenPlatformFacts
                                   upstream={upstream}
                                   refresh={refreshOutcomes[upstream.id]}
+                                  plugin={
+                                    upstream.quotaPluginId
+                                      ? byId.get(upstream.quotaPluginId)
+                                      : undefined
+                                  }
                                 />
                               ) : null}
                             </div>
@@ -492,20 +509,16 @@ export function UpstreamsPage() {
                             {/* 自定义模型：写的是平台那一行上的人工元数据，所以跟
                                 「有行才能改」同一个判据。模板平台的目录在代码里，
                                 人写的那一份一样能覆盖它。 */}
-                            {upstream.fromRow ? (
-                              <PlatformModelsButton platform={upstream} />
-                            ) : null}
+                            <PlatformModelsButton platform={upstream} />
                             {/* 能改能删看的是表里有没有它这一行：开放平台与模拟客户
                                 端都有行，只有代码没有行的才只能开关（在账号上）。 */}
-                            {upstream.fromRow ? (
-                              <Button
-                                size='sm'
-                                variant='outline'
-                                onClick={() => openEditPlatform(upstream)}
-                              >
-                                {t('upstreams.edit')}
-                              </Button>
-                            ) : null}
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              onClick={() => openEditPlatform(upstream)}
+                            >
+                              {t('upstreams.edit')}
+                            </Button>
                             {/* 刷新模型目录只给开放平台：开放平台的目录一律从
                                 上游拉，模拟客户端的目录归代码。 */}
                             {refreshControl ? (
@@ -552,9 +565,7 @@ export function UpstreamsPage() {
                             ) : null}
                             {/* 删平台之前要先扫主路由模型：指向它的那些
                                 模型会跟着一起删，这事得在弹框里说清楚。 */}
-                            {upstream.fromRow ? (
-                              <DeletePlatformButton platform={upstream} />
-                            ) : null}
+                            <DeletePlatformButton platform={upstream} />
                             <Button
                               size='sm'
                               onClick={() => setAdding(upstream)}
@@ -587,6 +598,15 @@ export function UpstreamsPage() {
                                 onRetry={() => void benefits.refetch()}
                               />
                               <ProviderAccounts
+                                canLogin={
+                                  upstream.pluginId
+                                    ? (byId
+                                        .get(upstream.pluginId)
+                                        ?.capabilities.includes(
+                                          PluginCapability.LOGIN
+                                        ) ?? false)
+                                    : false
+                                }
                                 access={accessOf(upstream)}
                                 platform={upstream.id}
                                 accounts={upstream.accounts}

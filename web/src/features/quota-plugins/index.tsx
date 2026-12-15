@@ -10,6 +10,7 @@ import {
   LoadingState,
 } from '@/components/async-state'
 import { Card, CardContent } from '@/components/ui/card'
+import { Switch } from '@/components/ui/switch'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,7 +29,7 @@ import {
   useUpdateProvider,
   useUpstreams,
 } from '@/features/upstreams/api'
-import { useQuotaPlugins } from '@/features/open-platforms/api'
+import { usePlugins, useSetPluginState } from '@/features/open-platforms/api'
 import { ProviderAccounts } from '@/features/upstreams/provider-accounts'
 import { ProviderKeysDialog } from '@/features/accounts/provider-keys-dialog'
 import {
@@ -38,19 +39,24 @@ import {
 import { useSetProviderKeys } from '@/features/accounts/api'
 import { useAccountLogin } from '@/features/login/use-account-login'
 import { LoginDialog } from '@/features/login/login-dialog'
-import type { Account, QuotaPluginPlatform, Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
-
+import { platformVisibleFor, pluginsById } from '@/lib/server-data'
+import {
+  PluginCapability,
+  PluginState,
+  type Account,
+  type PluginPlatform,
+  type Upstream,
+} from '@/gen/agentfacade/admin/v1/admin_pb'
 /**
- * 插件列表页：服务端登记的额度插件，一行一个。
+ * 插件列表页：服务端登记的全部插件，一行一个，带开关。
  *
- * 插件按平台地址自动匹配，匹配结果由服务端算好跟着答复走（QuotaPlugin.platforms
- * 与 Upstream.quota_plugin_*）：这一页把对应关系摆出来 —— 每个插件现在用到它的
- * 平台与账号。逐账号填凭据沿用平台页那套（ProviderAccounts + 凭据格子跟平台行
- * 走），不另造表单。
+ * 每行 Switch 直接改插件 state（OFF/ACTIVE）；成功后失效 plugins/
+ * upstreams 两键（失效表在 server-data.ts，这里不手写 key）。
+ * 展开区列出该插件名下的平台与账号；凭据格子吃 Plugin.fields。
  */
 export function QuotaPluginsPage() {
   const { t } = useTranslation()
-  const pluginsQuery = useQuotaPlugins()
+  const pluginsQuery = usePlugins()
   const upstreams = useUpstreams()
   const providerKindsQuery = useProviderKinds()
 
@@ -59,6 +65,7 @@ export function QuotaPluginsPage() {
   const deleteAccount = useDeleteAccount()
   const setKeys = useSetProviderKeys()
   const login = useAccountLogin()
+  const setPluginState = useSetPluginState()
 
   /** 展开着的那个插件：点一行看匹配到它的平台与账号。 */
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -109,23 +116,30 @@ export function QuotaPluginsPage() {
     error: providerKindsQuery.error,
     kinds: providerKindsQuery.data?.kinds,
   })
-  const accessOf = (upstream: Upstream) =>
-    providerKeyAccess({
+  const byId = pluginsById(plugins)
+  const accessOf = (upstream: Upstream) => {
+    const plugin = upstream.pluginId ? byId.get(upstream.pluginId) : undefined
+    return providerKeyAccess({
       kind: upstream.kind,
-      isOpenPlatform: upstream.isOpenPlatform,
+      // 开放平台的含义：用户自建行（plugin_id 空串）。插件播种行走 kind 声明那条路。
+      isOpenPlatform: upstream.pluginId === '',
       platformLabel: upstream.label || upstream.id,
-      quotaPluginFields: upstream.quotaPluginFields,
-      quotaPluginLabel: upstream.quotaPluginLabel,
+      // 凭据格吃 Plugin.fields；组件不另判 capable 集合。
+      quotaPluginFields: plugin?.fields ?? [],
+      quotaPluginLabel: plugin?.label ?? '',
       kinds: providerKinds,
     })
+  }
 
-  // 每个插件现在用到它的平台：插件自带的清单原样拿来，回平台表里补齐
-  // 账号与凭据格子。行不在表里（刚删掉的那种瞬间）就跳过。
+  // 每个插件名下的平台：插件自带清单 ∩ 可见行（off 时前端不渲染它的行，
+  // 与平台页同一判据）。行不在表里就跳过。
   const matchedOf = (pluginId: string): Upstream[] =>
-    (plugins.find((plugin) => plugin.id === pluginId)?.platforms ?? [])
-      .map((entry: QuotaPluginPlatform) => upstreamOf.get(entry.platformId))
-      .filter((row): row is Upstream => row !== undefined)
-
+    (byId.get(pluginId)?.platforms ?? [])
+      .map((entry: PluginPlatform) => upstreamOf.get(entry.platformId))
+      .filter(
+        (row): row is Upstream =>
+          row !== undefined && platformVisibleFor(row, plugins)
+      )
   const loginTarget = login.target
   const restartLogin = loginTarget
     ? () =>
@@ -170,44 +184,48 @@ export function QuotaPluginsPage() {
                     })}
                     className='border-b last:border-b-0'
                   >
-                    <button
-                      type='button'
-                      aria-expanded={isExpanded}
-                      aria-label={t('quotaPlugins.expandAria', {
-                        action: t(
-                          isExpanded
-                            ? 'quotaPlugins.collapse'
-                            : 'quotaPlugins.expand'
-                        ),
-                        label: plugin.label,
-                      })}
-                      onClick={() =>
-                        setExpanded(isExpanded ? null : plugin.id)
-                      }
-                      className='flex w-full items-center gap-2 px-4 py-3 text-left hover:bg-accent'
-                    >
-                      <ChevronRight
-                        className={`size-4 shrink-0 transition-transform ${
-                          isExpanded ? 'rotate-90' : ''
-                        }`}
+                    <div className='flex items-center gap-2 px-4 py-3'>
+                      <button
+                        type='button'
+                        aria-expanded={isExpanded}
+                        aria-label={t('quotaPlugins.expandAria', {
+                          action: t(
+                            isExpanded
+                              ? 'quotaPlugins.collapse'
+                              : 'quotaPlugins.expand'
+                          ),
+                          label: plugin.label,
+                        })}
+                        onClick={() =>
+                          setExpanded(isExpanded ? null : plugin.id)
+                        }
+                        className='flex min-w-0 flex-1 items-center gap-2 text-left hover:bg-accent'
+                      >
+                        <ChevronRight
+                          className={`size-4 shrink-0 transition-transform ${
+                            isExpanded ? 'rotate-90' : ''
+                          }`}
+                        />
+                        <span className='font-medium'>{plugin.label}</span>
+                      </button>
+                      <Switch
+                        checked={plugin.state === PluginState.ACTIVE}
+                        disabled={
+                          setPluginState.isPending &&
+                          setPluginState.variables?.pluginId === plugin.id
+                        }
+                        onCheckedChange={(checked) =>
+                          setPluginState.mutate({
+                            pluginId: plugin.id,
+                            state: checked
+                              ? PluginState.ACTIVE
+                              : PluginState.OFF,
+                          })
+                        }
+                        aria-label={t('quotaPlugins.switchAria', {
+                          label: plugin.label,
+                        })}
                       />
-                      <span className='font-medium'>{plugin.label}</span>
-                    </button>
-                    <div className='grid gap-1 px-4 pb-3 ps-10'>
-                      {plugin.baseUrls.length ? (
-                        plugin.baseUrls.map((base) => (
-                          <span
-                            key={base}
-                            className='font-mono text-xs break-all text-muted-foreground'
-                          >
-                            {base}
-                          </span>
-                        ))
-                      ) : (
-                        <span className='text-xs text-muted-foreground'>
-                          {t('quotaPlugins.noBaseUrl')}
-                        </span>
-                      )}
                     </div>
                     {isExpanded ? (
                       <div className='grid gap-4 px-4 pb-4 ps-10'>
@@ -228,7 +246,17 @@ export function QuotaPluginsPage() {
                                 <span className='font-mono text-xs break-all text-muted-foreground'>
                                   {upstream.baseUrl}
                                 </span>
-                              </div>                              <ProviderAccounts
+                              </div>
+                              <ProviderAccounts
+                                canLogin={
+                                  upstream.pluginId
+                                    ? (byId
+                                        .get(upstream.pluginId)
+                                        ?.capabilities.includes(
+                                          PluginCapability.LOGIN
+                                        ) ?? false)
+                                    : false
+                                }
                                 access={accessOf(upstream)}
                                 platform={upstream.id}
                                 accounts={upstream.accounts}

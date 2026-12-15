@@ -11,9 +11,13 @@ import {
   GetLoginStatusResponseSchema,
   ListAccountsResponseSchema,
   ListCredentialsResponseSchema,
+  ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
   LoginSessionSchema,
   LogoutAccountResponseSchema,
+  PluginCapability,
+  PluginSchema,
+  PluginState,
   ProviderPolicy,
   SetAccountEnabledResponseSchema,
   UpstreamQuotaSchema,
@@ -74,6 +78,8 @@ function platform(accounts: Account[]): Upstream {
     policies: [ProviderPolicy.SINGLE],
     accountCount: accounts.length,
     hasEnabledAccount: accounts.some((row) => row.enabled),
+    // 插件播种行：plugin_id 非空，登记表按它查 LOGIN 能力与可见性。
+    pluginId: 'minimax',
     accounts,
   })
 }
@@ -95,6 +101,18 @@ function clientWith(
     ListUpstreams: () =>
       create(ListUpstreamsResponseSchema, { upstreams: [platform(accounts)] }),
     ListAccounts: () => create(ListAccountsResponseSchema, { accounts }),
+    // 登记表：minimax 插件带 LOGIN 能力（登录按钮的判据面）且启用（行可见）。
+    ListPlugins: () =>
+      create(ListPluginsResponseSchema, {
+        plugins: [
+          create(PluginSchema, {
+            id: 'minimax',
+            label: 'MiniMax Code',
+            state: PluginState.ACTIVE,
+            capabilities: [PluginCapability.LOGIN],
+          }),
+        ],
+      }),
     ListCredentials: (input) =>
       create(ListCredentialsResponseSchema, {
         credentials: [
@@ -230,7 +248,9 @@ describe('平台下的账号', () => {
     const user = userEvent.setup({ delay: null })
     const began: { upstreamId: string; accountId: string }[] = []
     const client = clientWith(
-      [account()],
+      // 新口径：登录按钮只在 LOGIN 能力插件且账号未登录（status≠usable）时显。
+      // 默认 account() 是 usable（已登录），需显式改成未登录态才有按钮可点。
+      [account({ status: 'missing' })],
       {
         BeginLogin: (input) => {
           began.push({

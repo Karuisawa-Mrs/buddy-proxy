@@ -104,11 +104,11 @@ func (h *Host) CallStream(ctx context.Context, pluginID string, reqJSON []byte, 
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrPluginNotFound, pluginID)
 	}
-	if e.plugin.State != StateActive {
+	if e.state() != StateActive {
 		if e.plugin.Err != nil {
-			return fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.plugin.State, e.plugin.Err)
+			return fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.state(), e.plugin.Err)
 		}
-		return fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.plugin.State)
+		return fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.state())
 	}
 	hk, err := e.mod.Hook("forwardStream")
 	if err != nil {
@@ -419,13 +419,14 @@ var ErrHookMissing = errors.New("pluginrt: hook not exported")
 // It reads the module's static export list (moejs Module.Exports) —
 // no runtime checkout, no hook execution — so a caller can probe
 // "does this plugin export forward?" before choosing a surface.
-// Unknown plugin: false. A failed (non-active) plugin also reports
-// false: its exports are not trustworthy until Reload fixes it.
+// A compiled-but-off plugin still answers (its capability face must stay
+// readable while disabled — ListPlugins shows it). Unknown, failed, or
+// pending plugins report false: their exports are not trustworthy.
 func (h *Host) HasHook(pluginID, hook string) bool {
 	h.mu.RLock()
 	e, ok := h.byID[pluginID]
 	h.mu.RUnlock()
-	if !ok || e.plugin.State != StateActive || e.mod == nil {
+	if !ok || e.mod == nil || e.plugin.State == StateFailed || e.plugin.State == StatePending {
 		return false
 	}
 	for _, name := range e.mod.Exports() {
@@ -476,11 +477,11 @@ func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte,
 	if !ok {
 		return 0, fmt.Errorf("%w: %q", ErrPluginNotFound, pluginID)
 	}
-	if e.plugin.State != StateActive {
+	if e.state() != StateActive {
 		if e.plugin.Err != nil {
-			return 0, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.plugin.State, e.plugin.Err)
+			return 0, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.state(), e.plugin.Err)
 		}
-		return 0, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.plugin.State)
+		return 0, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.state())
 	}
 	hk, err := e.mod.Hook("forward")
 	if err != nil {

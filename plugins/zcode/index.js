@@ -37,6 +37,7 @@
 export const manifest = {
   id: "zcode",
   api: "^1",
+  version: "1.0.0",
   // TS kind.ts:318 kind、:319 label。
   kind: "zcode",
   label: "ZCode",

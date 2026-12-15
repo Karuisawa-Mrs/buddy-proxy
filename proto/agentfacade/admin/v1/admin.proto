@@ -48,7 +48,8 @@ enum UpstreamState {
 //
 // 一个平台下面可以有多个账号（`accounts`），账号才是 provider 表里的行。
 message Upstream {
-  reserved 23, 26, 30;
+  reserved 23, 24, 26, 29, 30;
+  reserved "is_open_platform", "from_row";
   reserved "models_auto", "models_source", "models_from_upstream";
   // 平台的 id，也是路径里那一段。
   string id = 1;
@@ -95,17 +96,12 @@ message Upstream {
   reserved "state_reason";
   reserved 22;
   reserved "quota_plugin";
-  // 这是不是一个开放平台（表里的那一行，不是代码里的模板）。
-  bool is_open_platform = 24;
   // 模型目录（模型名）：值来自上游，不改。
   repeated string models = 25;
   // 上次拉目录的时刻（Unix 毫秒）。0 = 没拉过。模板平台没有这一格，0。
   int64 models_fetched_at_ms = 27;
   // 人给这些模型写的元数据（见 ModelOverride）。open 平台与模板平台都可能有。
   repeated ModelOverride model_overrides = 28;
-  // 这个平台在数据库里有没有属于它的那一行（模拟客户端与自建平台都有；
-  // 只存在于代码里的那一族没有）。有行的平台才能在面板上改与删。
-  bool from_row = 29;
   // 平台自己给的信息不足时，从共性表（模型 id → 能力参数）里补。
   // 默认关：只有用户明确打开才用。人工元数据仍然优先于它。
   bool traits_from_common = 31;
@@ -142,6 +138,10 @@ message Upstream {
   // 登记有没有失败。插件根本没登记时这一格不填（空比一个「全都缺」的假状态
   // 诚实）。
   PluginStatus plugin = 44;
+  // 这行是哪个插件播种的（platform.plugin_id）：空串 = 用户自建行，永不藏；
+  // 非空 = 该插件名下行，插件 OFF 时面板不渲染（后端仍全量返回）。号 45 是
+  // 本 message 现行空缺最大号（44）之后的下一个。
+  string plugin_id = 45;
 }
 
 // 一个平台插件的状态。插件是平台这一层的声明：登记了哪些能力、缺了哪些、
@@ -156,7 +156,7 @@ message PluginStatus {
   // 缺哪些扩展点。空 = 一个都不缺。
   repeated string missing = 3;
   // active / failed。failed 只有 apply 抛错才会出现。
-  string state = 4;
+  PluginState state = 4;
   // failed 时 apply 的原话；其余情况空。
   string why = 5;
 }
@@ -758,9 +758,6 @@ message RefreshPlatformModelsResponse {
   repeated string models = 3;
 }
 
-// 面板能选的额度插件。
-message ListQuotaPluginsRequest {}
-
 // 一个插件要的一段凭据。
 //
 // name 不是给人看的名字（那是 label）：它是这段凭据在库里的 id 后缀。
@@ -771,29 +768,72 @@ message QuotaPluginField {
   bool secret = 3;
 }
 
-message QuotaPlugin {
-  string id = 1;
-  string label = 2;
-  repeated QuotaPluginField fields = 3;
-  // 这个插件服务哪些平台地址：平台行按 base_url 对上其中一个，额度插件就是它。
-  // 面板不用它选插件（没有「选」这一说），拿它展示插件与平台的对应关系。
-  repeated string base_urls = 4;
-  // 现在用到这个插件的平台：服务端按同一套地址匹配算好（与 Upstream 上的
-  // quota_plugin_id 是同一个答案），面板照着摆，不自己算地址。
-  repeated QuotaPluginPlatform platforms = 5;
+// 插件的开关态：唯一开关面，用户开关即写 plugin 表这一列。
+enum PluginState {
+  PLUGIN_STATE_UNSPECIFIED = 0;
+  // 已编、钩子可调。
+  PLUGIN_STATE_ACTIVE = 1;
+  // 用户关停（默认态：没登记行 = off）。
+  PLUGIN_STATE_OFF = 2;
+  // 编译/加载失败。
+  PLUGIN_STATE_FAILED = 3;
+  // 只有清单、无 JS 入口。
+  PLUGIN_STATE_PENDING = 4;
 }
 
-// 一个用到某个额度插件的开放平台。
-message QuotaPluginPlatform {
+// 插件能力：按导出名归一（宿主在 pluginrt 一处映射），不按使用场景分口。
+enum PluginCapability {
+  PLUGIN_CAPABILITY_UNSPECIFIED = 0;
+  // 导出 forward / forwardStream。
+  PLUGIN_CAPABILITY_FORWARD = 1;
+  // 导出 quotaProbe，或 health 快照格（模拟端是超集）。
+  PLUGIN_CAPABILITY_QUOTA = 2;
+  // 导出 credential。
+  PLUGIN_CAPABILITY_CREDENTIAL = 3;
+  // 导出 loginFlow。
+  PLUGIN_CAPABILITY_LOGIN = 4;
+  // 导出 models。
+  PLUGIN_CAPABILITY_MODELS = 5;
+  // 导出 benefits。
+  PLUGIN_CAPABILITY_BENEFITS = 6;
+}
+
+// 一个已登记插件（off 也清单可见、能力可读）。
+message Plugin {
+  // 插件 id（manifest.id）。
+  string id = 1;
+  // 展示名（manifest.label，缺失时回 id）。
+  string label = 2;
+  PluginState state = 3;
+  // 按 hook 能力区分，不按场景分口。
+  repeated PluginCapability capabilities = 4;
+  // 现在用到这个插件的平台（服务端按 platform.plugin_id 现算）。
+  repeated PluginPlatform platforms = 5;
+  // 额度探测面的凭据格子：有 QUOTA 能力的插件才非空。
+  repeated QuotaPluginField fields = 6;
+}
+
+// 一个用到某个插件的平台行。
+message PluginPlatform {
   string platform_id = 1;
   string label = 2;
   string base_url = 3;
 }
 
-message ListQuotaPluginsResponse {
-  repeated QuotaPlugin plugins = 1;
+message ListPluginsRequest {}
+
+message ListPluginsResponse { repeated Plugin plugins = 1; }
+
+message SetPluginStateRequest {
+  string plugin_id = 1;
+  PluginState state = 2;
 }
 
+message SetPluginStateResponse {
+  bool ok = 1;
+  string message = 2;
+  Plugin plugin = 3;
+}
 // 建平台时能选的一类适配器。
 message PlatformKind {
   reserved 4;
@@ -1543,7 +1583,8 @@ service AdminService {
   rpc UpdatePlatform(UpdatePlatformRequest) returns (UpdatePlatformResponse);
   rpc DeletePlatform(DeletePlatformRequest) returns (DeletePlatformResponse);
   rpc RefreshPlatformModels(RefreshPlatformModelsRequest) returns (RefreshPlatformModelsResponse);
-  rpc ListQuotaPlugins(ListQuotaPluginsRequest) returns (ListQuotaPluginsResponse);
+  rpc ListPlugins(ListPluginsRequest) returns (ListPluginsResponse);
+  rpc SetPluginState(SetPluginStateRequest) returns (SetPluginStateResponse);
   // 建平台时的「用哪一类适配器」下拉。
   rpc ListPlatformKinds(ListPlatformKindsRequest) returns (ListPlatformKindsResponse);
   // 人给模型写的元数据。平台一级一份，模板平台与开放平台共用。

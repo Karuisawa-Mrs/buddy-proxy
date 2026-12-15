@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
-  ListQuotaPluginsResponseSchema,
+  ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
-  QuotaPluginSchema,
+  PluginSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { QuotaPluginsPage } from '@/features/quota-plugins/index'
 import { setLang } from '@/lib/i18n'
@@ -22,17 +22,16 @@ describe('插件列表（英文）', () => {
   function client(plugins: ReturnType<typeof createPlugin>[]) {
     return mockAdminClient({
       ListProviderKinds: listProviderKinds,
-      ListQuotaPlugins: () =>
-        create(ListQuotaPluginsResponseSchema, { plugins }),
+      ListPlugins: () =>
+        create(ListPluginsResponseSchema, { plugins }),
       ListUpstreams: () => create(ListUpstreamsResponseSchema, {}),
     })
   }
 
   function createPlugin() {
-    return create(QuotaPluginSchema, {
+    return create(PluginSchema, {
       id: 'demo',
       label: 'Demo Plugin',
-      baseUrls: [],
       platforms: [],
       fields: [],
     })
@@ -45,7 +44,7 @@ describe('插件列表（英文）', () => {
       children: <QuotaPluginsPage />,
     })
     expect(
-      await screen.findByText('The gateway registered no quota plugins')
+      await screen.findByText('The gateway registered no plugins')
     ).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Plugins' })).toBeInTheDocument()
     expect(screen.queryByText('插件列表')).not.toBeInTheDocument()
@@ -61,10 +60,9 @@ describe('插件列表（英文）', () => {
 
     const list = await screen.findByRole('list', { name: 'Plugin list' })
     const item = within(list).getByRole('listitem', {
-      name: 'Quota plugin Demo Plugin',
+      name: 'Plugin Demo Plugin',
     })
     expect(within(item).getByText('Demo Plugin')).toBeInTheDocument()
-    expect(within(item).getByText('No base URL declared')).toBeInTheDocument()
     await user.click(
       within(item).getByRole('button', {
         name: 'Expand platforms and accounts for Demo Plugin',

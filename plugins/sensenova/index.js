@@ -27,6 +27,7 @@
 export const manifest = {
   id: "sensenova",
   api: "^1",
+  version: "1.0.0",
   // TS index.ts sensenovaPlugin.id；label 取平台行名（见 README 出处表）。
   label: "SenseNova",
   // 登录链：账号密码（TS auth/flow.ts:31）。
