@@ -1,0 +1,800 @@
+// Package pluginrt is the in-process JavaScript plugin host (plan §3-§4):
+// it scans plugin directories, compiles each plugin with moejs, reads its
+// exported manifest, and dispatches non-streaming hooks (health, quota,
+// credential, login, models, jobs, ...) into per-plugin runtime pools.
+//
+// Build constraint: build the final binary with `-tags purego`. moejs uses
+// a SIMD fast path (moego) on amd64/arm64; the purego tag selects the pure
+// Go path and must stay locked in the build (plan §4: the moego SIMD crash
+// SIGILL on rc.50). This package does not set the tag itself — the build
+// side owns it.
+//
+// Runtime discipline (magpie): runtimes install no fetch/process/require/
+// Bun/Deno/navigator globals. The only global is `host` with the primitives
+// http.fetch, store.get/set, config.get, log.*, now and uuid (see
+// hostapi.go). Intrinsics stay moejs's shared deeply-frozen copies
+// (Options.MemLimit is the only isolation knob; MutableIntrinsics is never
+// set). Trusted-plugin boundary only (plan D4): this stops accidents
+// (infinite loops, runaway allocation), it is not a security sandbox.
+//
+// Every Call runs under a deadline: context.AfterFunc interrupts the
+// moejs runtime (rt.Interrupt(context.Cause)) so a hook that loops forever
+// returns context.DeadlineExceeded in bounded time. A runtime that was
+// interrupted (or hit the memory limit, or panicked) is discarded, never
+// returned to the pool; later calls compile a fresh runtime and succeed.
+//
+// Streaming hooks (forward) are not exposed yet. The planned entry point
+// is a CallStream sibling of Call: the host installs a sink callback
+// global for the call, the plugin's forward hook emits events into it,
+// and host.http.fetch hands the plugin the upstream body frame by frame
+// (plan §4 A-path). Until then forward hooks are reachable through Call
+// like any other hook, returning their first result value as JSON.
+package pluginrt
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MoeForge/moejs"
+)
+
+// Manifest is a plugin's exported `manifest` object (plan §3). It is the
+// registration surface: kind/login choices and the http.fetch allowlist.
+type Manifest struct {
+	ID             string            `json:"id"`
+	API            string            `json:"api"`
+	Kind           string            `json:"kind"`
+	Label          string            `json:"label"`
+	Login          string            `json:"login"`
+	InferWith      string            `json:"inferWith,omitempty"`
+	Regions        []string          `json:"regions,omitempty"`
+	Policies       []string          `json:"policies,omitempty"`
+	DefaultBaseURL string            `json:"defaultBaseUrl,omitempty"`
+	AllowedHosts   []string          `json:"allowedHosts,omitempty"`
+	ConfigGroups   []json.RawMessage `json:"configGroups,omitempty"`
+	// Quota is the quota-plugin registration surface (plan §3): present
+	// only on open-platform quota plugins. Additive to the §5.1 shape.
+	Quota *QuotaManifest `json:"quota,omitempty"`
+}
+
+// QuotaManifest is Manifest.Quota: how the host matches a platform row to
+// this plugin's probe hook and which fields the panel shows.
+type QuotaManifest struct {
+	ID       string            `json:"id"`
+	BaseURLs []string          `json:"baseUrls"`
+	Label    string            `json:"label"`
+	Fields   []json.RawMessage `json:"fields,omitempty"`
+}
+
+// State is a plugin's load state.
+type State string
+
+const (
+	StateActive  State = "active"  // compiled, manifest read, hooks callable
+	StateFailed  State = "failed"  // compile/load/manifest error; see Plugin.Err
+	StatePending State = "pending" // manifest.json only, no JS entry yet
+	StateOff     State = "off"     // reserved: administratively disabled
+)
+
+// Plugin is the host's view of one scanned plugin.
+type Plugin struct {
+	Manifest Manifest
+	State    State
+	Err      error
+	// Path is the plugin directory, or the entry file for a
+	// single-file plugin.
+	Path string
+}
+
+// StoreIface is the account-scoped key/value store behind host.store.
+// Implementations decrypt at rest; plugins only ever see their own
+// account's values (bound per call, see CallForAccount).
+type StoreIface interface {
+	Get(ctx context.Context, accountID, key string) (json.RawMessage, error)
+	Set(ctx context.Context, accountID, key string, v json.RawMessage) error
+}
+
+// HostOptions configures a Host. The zero value is usable: 30s call
+// timeout, no memory limit, http.DefaultClient-derived fetch, no store
+// (host.store calls then throw), slog.Default().
+type HostOptions struct {
+	// CallTimeout bounds one hook call (and one plugin load). <=0
+	// means 30s.
+	CallTimeout time.Duration
+	// MemLimit is passed to moejs per runtime; 0 means no limit.
+	MemLimit int64
+	// Fetch is the HTTP client behind host.http.fetch. Redirects are
+	// followed manually (<=10) so every hop passes the allowlist and
+	// SSRF checks; a custom CheckRedirect on Fetch is ignored.
+	Fetch *http.Client
+	// Store backs host.store; nil disables it.
+	Store StoreIface
+	// ConfigGet backs host.config.get(key): read-only, per plugin and
+	// key. nil makes config.get return null. (Additive field; the
+	// config wiring lands with the admin/store packages.)
+	ConfigGet func(ctx context.Context, pluginID, key string) (json.RawMessage, error)
+	// Logger receives host.log.* and host diagnostics.
+	Logger *slog.Logger
+	// AllowInternal permits host.http.fetch to loopback/private/link-
+	// local targets. Default false.
+	AllowInternal bool
+}
+
+const defaultCallTimeout = 30 * time.Second
+
+// Errors returned by the host.
+var (
+	// ErrPluginNotFound: Call/Reload named an unknown plugin id.
+	ErrPluginNotFound = errors.New("pluginrt: plugin not found")
+	// ErrHookPending: the hook returned a promise that never settled
+	// within the call (it awaited something the host has no job source
+	// for, e.g. a timer). The runtime is discarded.
+	ErrHookPending = errors.New("pluginrt: hook returned a pending promise")
+)
+
+type ctxAccountKey struct{}
+
+// WithAccount binds an account id to ctx for Call: host.store is then
+// scoped to it. CallForAccount is the explicit form of the same binding.
+func WithAccount(ctx context.Context, accountID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, ctxAccountKey{}, accountID)
+}
+
+func accountFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(ctxAccountKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// Host is the plugin registry plus runtime pools.
+type Host struct {
+	dirs   []string
+	opts   HostOptions
+	logger *slog.Logger
+	client *http.Client
+
+	mu   sync.RWMutex
+	byID map[string]*entry
+}
+
+// entry is one registered plugin. Once published in Host.byID an entry is
+// immutable; Reload and Scan publish fresh entries.
+type entry struct {
+	plugin  Plugin
+	mod     *moejs.Module // nil unless StateActive
+	srcPath string        // directory or entry file (== plugin.Path)
+	isDir   bool
+	pool    chan *pooledRuntime
+}
+
+// pooledRuntime is one moejs runtime bound to one entry. Only the
+// goroutine that checked it out may use it (Interrupt excepted).
+type pooledRuntime struct {
+	rt     *moejs.Runtime
+	holder *callHolder
+	pool   chan *pooledRuntime // pool captured at checkout
+}
+
+// NewHost prepares a host over pluginsDirs (each scanned for plugin
+// subdirectories and single .js/.ts files). Call Scan before use.
+func NewHost(pluginsDirs []string, opts HostOptions) *Host {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	client := opts.Fetch
+	if client == nil {
+		client = &http.Client{}
+	}
+	base := *client
+	base.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// Redirects are followed manually in hostapi.go so each hop
+		// is validated against the calling plugin's allowlist.
+		return http.ErrUseLastResponse
+	}
+	return &Host{
+		dirs:   append([]string(nil), pluginsDirs...),
+		opts:   opts,
+		logger: logger,
+		client: &base,
+		byID:   map[string]*entry{},
+	}
+}
+
+func (h *Host) callTimeout() time.Duration {
+	if h.opts.CallTimeout > 0 {
+		return h.opts.CallTimeout
+	}
+	return defaultCallTimeout
+}
+
+// Scan (re)discovers every plugin under the host's directories and
+// replaces the registry. A plugin that fails to compile/load/match its
+// manifest is recorded as StateFailed — it never fails the scan itself.
+// Scan fails only when a plugins directory cannot be read at all.
+func (h *Host) Scan(ctx context.Context) error {
+	found := map[string]*entry{}
+	var errs []error
+	for _, dir := range h.dirs {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pluginrt: scan %s: %w", dir, err))
+			continue
+		}
+		for _, ent := range ents {
+			path := filepath.Join(dir, ent.Name())
+			var e *entry
+			if ent.IsDir() {
+				e = h.loadDirPlugin(ctx, path)
+			} else if isJSFile(ent.Name()) {
+				e = h.loadFilePlugin(ctx, path)
+			}
+			if e == nil {
+				continue
+			}
+			id := e.plugin.Manifest.ID
+			if _, dup := found[id]; dup {
+				h.logger.WarnContext(ctx, "pluginrt: duplicate plugin id, keeping first",
+					"plugin", id, "path", e.plugin.Path)
+				continue
+			}
+			found[id] = e
+		}
+	}
+	h.mu.Lock()
+	h.byID = found
+	h.mu.Unlock()
+	return errors.Join(errs...)
+}
+
+// Reload recompiles one plugin from its path and swaps it in. On failure
+// the plugin stays registered as StateFailed (keeping its previous
+// manifest) and the error is returned: calls fail until a later Reload
+// succeeds. Already checked-out runtimes of the old entry finish their
+// call undisturbed.
+func (h *Host) Reload(ctx context.Context, id string) error {
+	h.mu.RLock()
+	old, ok := h.byID[id]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrPluginNotFound, id)
+	}
+	var e *entry
+	if old.isDir {
+		e = h.loadDirPlugin(ctx, old.srcPath)
+	} else {
+		e = h.loadFilePlugin(ctx, old.srcPath)
+	}
+	if e == nil {
+		e = failedEntry(old.srcPath, old.isDir, old.plugin.Manifest,
+			errors.New("pluginrt: plugin entry vanished"))
+	}
+	if e.plugin.State == StateFailed {
+		// Keep the last good manifest visible in List.
+		e.plugin.Manifest = old.plugin.Manifest
+	}
+	h.mu.Lock()
+	h.byID[id] = e
+	h.mu.Unlock()
+	if e.plugin.Err != nil {
+		return e.plugin.Err
+	}
+	return nil
+}
+
+// List returns a snapshot of registered plugins sorted by id.
+func (h *Host) List() []Plugin {
+	h.mu.RLock()
+	out := make([]Plugin, 0, len(h.byID))
+	for _, e := range h.byID {
+		p := e.plugin
+		m := p.Manifest
+		m.Regions = append([]string(nil), m.Regions...)
+		m.Policies = append([]string(nil), m.Policies...)
+		m.AllowedHosts = append([]string(nil), m.AllowedHosts...)
+		m.ConfigGroups = append([]json.RawMessage(nil), m.ConfigGroups...)
+		if m.Quota != nil {
+			q := *m.Quota
+			q.BaseURLs = append([]string(nil), q.BaseURLs...)
+			q.Fields = append([]json.RawMessage(nil), q.Fields...)
+			m.Quota = &q
+		}
+		p.Manifest = m
+		out = append(out, p)
+	}
+	h.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Manifest.ID < out[j].Manifest.ID })
+	return out
+}
+
+// Call invokes a hook of a plugin: hook is an export name, optionally
+// dotted ("credential.test", "quota.probe"). args is converted to JSON
+// (json.RawMessage/[]byte pass through raw; nil passes no argument).
+// The result is the hook's return value as JSON (undefined becomes
+// null); a promise the hook returns is awaited through moejs's job
+// drain and its fulfillment value used. The account for host.store
+// comes from WithAccount(ctx); see CallForAccount.
+//
+// Forward (streaming) hooks are callable this way for now; the
+// streaming entry point is CallStream, planned per the package doc.
+func (h *Host) Call(ctx context.Context, pluginID, hook string, args any) (json.RawMessage, error) {
+	return h.call(ctx, pluginID, accountFromContext(ctx), hook, args)
+}
+
+// CallForAccount is Call with the host.store account bound explicitly.
+// This is the account-binding access point: runtimes are pooled, so the
+// account is installed on the pooled runtime's holder for the duration
+// of the call and cleared afterwards; a plugin can never name another
+// account — host.store.get/set take only a key.
+func (h *Host) CallForAccount(ctx context.Context, pluginID, accountID, hook string, args any) (json.RawMessage, error) {
+	return h.call(ctx, pluginID, accountID, hook, args)
+}
+
+func (h *Host) call(ctx context.Context, pluginID, accountID, hook string, args any) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.mu.RLock()
+	e, ok := h.byID[pluginID]
+	h.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrPluginNotFound, pluginID)
+	}
+	if e.plugin.State != StateActive {
+		if e.plugin.Err != nil {
+			return nil, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.plugin.State, e.plugin.Err)
+		}
+		return nil, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.plugin.State)
+	}
+	parts := strings.Split(hook, ".")
+	if parts[0] == "" {
+		return nil, fmt.Errorf("pluginrt: empty hook name")
+	}
+	hk, err := e.mod.Hook(parts[0], parts[1:]...)
+	if err != nil {
+		return nil, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, hook, err)
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, h.callTimeout())
+	defer cancel()
+
+	pr, err := h.checkout(callCtx, e)
+	if err != nil {
+		return nil, fmt.Errorf("pluginrt: plugin %q runtime: %w", pluginID, err)
+	}
+	// Bind per-call state on the pooled runtime, clear it on return so
+	// no account or context leaks into the next call on this runtime.
+	pr.holder.ctx = callCtx
+	pr.holder.accountID = accountID
+	defer func() {
+		pr.holder.ctx = nil
+		pr.holder.accountID = ""
+	}()
+
+	argVals, err := pr.rtArgs(args)
+	if err != nil {
+		h.returnRuntime(pr, true)
+		return nil, fmt.Errorf("pluginrt: plugin %q hook %q args: %w", pluginID, hook, err)
+	}
+
+	stop := context.AfterFunc(callCtx, func() { pr.rt.Interrupt(callCtx.Err()) })
+	res, err := pr.rt.Call(hk, argVals...)
+	stop()
+	if err != nil {
+		// Interrupted/memory/internal errors poison the runtime;
+		// ordinary JS exceptions leave it reusable.
+		h.returnRuntime(pr, discardAfter(err))
+		return nil, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, hook, err)
+	}
+
+	// Await a promise the hook returned, as far as moejs's job drain
+	// settled it.
+	if state, result, isPromise := moejs.PromiseResult(res); isPromise {
+		switch state {
+		case moejs.PromiseFulfilled:
+			res = result
+		case moejs.PromiseRejected:
+			h.returnRuntime(pr, false)
+			return nil, fmt.Errorf("pluginrt: plugin %q hook %q rejected: %s",
+				pluginID, hook, rejectReason(pr.rt, result))
+		default: // pending
+			h.returnRuntime(pr, true)
+			return nil, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, hook, ErrHookPending)
+		}
+	}
+
+	out, err := pr.rt.AppendJSON(nil, res)
+	h.returnRuntime(pr, err != nil)
+	if err != nil {
+		return nil, fmt.Errorf("pluginrt: plugin %q hook %q result: %w", pluginID, hook, err)
+	}
+	// AppendJSON of undefined is an error in moejs; a hook that returns
+	// nothing reads as null to Go callers.
+	if res.IsUndefined() {
+		out = []byte("null")
+	}
+	return json.RawMessage(out), nil
+}
+
+// checkout takes a pooled runtime for e or builds one (load included).
+func (h *Host) checkout(ctx context.Context, e *entry) (*pooledRuntime, error) {
+	for {
+		select {
+		case pr := <-e.pool:
+			if pr.holder.entry == e {
+				return pr, nil
+			}
+			// Stale runtime from a previous entry incarnation.
+			continue
+		default:
+			return h.newRuntime(ctx, e)
+		}
+	}
+}
+
+// returnRuntime puts pr back in its pool unless discard is set.
+func (h *Host) returnRuntime(pr *pooledRuntime, discard bool) {
+	if discard {
+		return
+	}
+	pr.rt.ClearInterrupt()
+	select {
+	case pr.pool <- pr:
+	default:
+		// Pool full or entry superseded: drop it.
+	}
+}
+
+// discardAfter reports whether err poisons a runtime beyond reuse.
+func discardAfter(err error) bool {
+	var ie *moejs.InterruptedError
+	var internal *moejs.InternalError
+	return errors.As(err, &ie) || errors.As(err, &internal) || errors.Is(err, moejs.ErrMemoryLimit)
+}
+
+// rtArgs converts args to one JS value (or none for nil).
+func (pr *pooledRuntime) rtArgs(args any) ([]moejs.Value, error) {
+	switch a := args.(type) {
+	case nil:
+		return nil, nil
+	case json.RawMessage:
+		v, err := pr.rt.ParseJSON(a)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{v}, nil
+	case []byte:
+		v, err := pr.rt.ParseJSON(a)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{v}, nil
+	default:
+		b, err := json.Marshal(a)
+		if err != nil {
+			return nil, err
+		}
+		v, err := pr.rt.ParseJSON(b)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{v}, nil
+	}
+}
+
+// rejectReason renders a promise rejection value for a Go error.
+func rejectReason(rt *moejs.Runtime, v moejs.Value) string {
+	if v.IsString() {
+		return v.AsString().GoString()
+	}
+	if v.IsObject() {
+		if mv, err := rt.Get(v, "message"); err == nil && mv.IsString() {
+			if msg := mv.AsString().GoString(); msg != "" {
+				return msg
+			}
+		}
+		if nv, err := rt.Get(v, "name"); err == nil && nv.IsString() {
+			if name := nv.AsString().GoString(); name != "" {
+				return name
+			}
+		}
+	}
+	if b, err := rt.AppendJSON(nil, v); err == nil && len(b) > 0 && string(b) != "null" {
+		return string(b)
+	}
+	return v.String()
+}
+
+// --- scanning / loading ---
+
+func isJSFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".js", ".mjs", ".ts", ".mts":
+		return true
+	}
+	return false
+}
+
+func isTSFile(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".ts", ".mts":
+		return true
+	}
+	return false
+}
+
+// entryFile picks a plugin directory's entry module.
+func entryFile(dir string) (string, bool) {
+	for _, name := range []string{"index.js", "index.mjs", "index.ts", "index.mts"} {
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p, true
+		}
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+	for _, ent := range ents {
+		if !ent.IsDir() && isJSFile(ent.Name()) {
+			return filepath.Join(dir, ent.Name()), true
+		}
+	}
+	return "", false
+}
+
+func failedEntry(path string, isDir bool, m Manifest, err error) *entry {
+	if m.ID == "" {
+		m.ID = fallbackID(path, isDir)
+	}
+	return &entry{
+		plugin:  Plugin{Manifest: m, State: StateFailed, Err: err, Path: path},
+		srcPath: path,
+		isDir:   isDir,
+		pool:    make(chan *pooledRuntime, 4),
+	}
+}
+
+func fallbackID(path string, isDir bool) string {
+	if isDir {
+		return filepath.Base(path)
+	}
+	name := filepath.Base(path)
+	return strings.TrimSuffix(name, filepath.Ext(name))
+}
+
+// loadDirPlugin loads a plugin directory; nil means "not a plugin"
+// (no entry file and no manifest.json).
+func (h *Host) loadDirPlugin(ctx context.Context, dir string) *entry {
+	manifestJSON := readFileBytes(filepath.Join(dir, "manifest.json"))
+	entryPath, hasEntry := entryFile(dir)
+	if !hasEntry {
+		if len(manifestJSON) == 0 {
+			return nil
+		}
+		var m Manifest
+		if err := json.Unmarshal(manifestJSON, &m); err != nil {
+			return failedEntry(dir, true, m, fmt.Errorf("pluginrt: %s: %w", dir, err))
+		}
+		if err := checkManifest(&m, dir, true); err != nil {
+			return failedEntry(dir, true, m, err)
+		}
+		return &entry{
+			plugin:  Plugin{Manifest: m, State: StatePending, Path: dir},
+			srcPath: dir,
+			isDir:   true,
+			pool:    make(chan *pooledRuntime, 4),
+		}
+	}
+	return h.loadEntry(ctx, dir, true, entryPath, manifestJSON)
+}
+
+// loadFilePlugin loads a single-file plugin.
+func (h *Host) loadFilePlugin(ctx context.Context, file string) *entry {
+	return h.loadEntry(ctx, file, false, file, nil)
+}
+
+func readFileBytes(path string) []byte {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// loadEntry compiles one plugin entry, probes it in a fresh runtime to
+// read the manifest, and returns the registry entry (StateFailed on any
+// error, with the partial manifest kept for List).
+func (h *Host) loadEntry(ctx context.Context, srcPath string, isDir bool, entryPath string, manifestJSON []byte) *entry {
+	loadCtx, cancel := context.WithTimeout(ctx, h.callTimeout())
+	defer cancel()
+
+	mod, err := h.compileGraph(loadCtx, entryPath)
+	if err != nil {
+		return failedEntry(srcPath, isDir, Manifest{}, fmt.Errorf("pluginrt: compile %s: %w", entryPath, err))
+	}
+	e := &entry{
+		plugin:  Plugin{State: StatePending, Path: srcPath},
+		mod:     mod,
+		srcPath: srcPath,
+		isDir:   isDir,
+		pool:    make(chan *pooledRuntime, 4),
+	}
+	pr, err := h.newRuntime(loadCtx, e)
+	if err != nil {
+		return failedEntry(srcPath, isDir, Manifest{}, fmt.Errorf("pluginrt: load %s: %w", entryPath, err))
+	}
+	// The probe runtime doubles as the pool's first runtime.
+	e.pool <- pr
+
+	m, found, err := readManifestExport(pr)
+	if err != nil {
+		return failedEntry(srcPath, isDir, Manifest{}, err)
+	}
+	if !found && len(manifestJSON) > 0 {
+		if err := json.Unmarshal(manifestJSON, &m); err != nil {
+			return failedEntry(srcPath, isDir, m, fmt.Errorf("pluginrt: %s manifest.json: %w", srcPath, err))
+		}
+		found = true
+	}
+	if !found {
+		return failedEntry(srcPath, isDir, m, fmt.Errorf("pluginrt: %s: no manifest export or manifest.json", entryPath))
+	}
+	if err := checkManifest(&m, srcPath, isDir); err != nil {
+		return failedEntry(srcPath, isDir, m, err)
+	}
+	e.plugin.Manifest = m
+	e.plugin.State = StateActive
+	return e
+}
+
+// checkManifest fills a missing id from the path and enforces the api
+// version ("^1" major line).
+func checkManifest(m *Manifest, srcPath string, isDir bool) error {
+	if m.ID == "" {
+		m.ID = fallbackID(srcPath, isDir)
+	}
+	return checkAPIVersion(m.API)
+}
+
+func checkAPIVersion(api string) error {
+	s := strings.TrimSpace(api)
+	if s == "" {
+		return nil
+	}
+	s = strings.TrimPrefix(s, "^")
+	s = strings.TrimPrefix(s, "~")
+	major := s
+	if i := strings.IndexAny(major, ".<>=! "); i >= 0 {
+		major = major[:i]
+	}
+	if major == "" || major != "1" {
+		return fmt.Errorf("pluginrt: unsupported manifest api %q (host speaks ^1)", api)
+	}
+	return nil
+}
+
+// readManifestExport JSON-round-trips the module's `manifest` export.
+func readManifestExport(pr *pooledRuntime) (Manifest, bool, error) {
+	var m Manifest
+	v, ok := pr.rt.Export("manifest")
+	if !ok || v.IsUndefined() || v.IsNull() {
+		return m, false, nil
+	}
+	b, err := pr.rt.AppendJSON(nil, v)
+	if err != nil {
+		return m, true, fmt.Errorf("pluginrt: manifest export is not JSON: %w", err)
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return m, true, fmt.Errorf("pluginrt: manifest export: %w", err)
+	}
+	return m, true, nil
+}
+
+// compileGraph compiles entryPath and links its relative imports,
+// resolving them against the importing file's directory. Bare
+// specifiers (node_modules, URLs) are refused: plugins are single
+// directories of JS/TS.
+func (h *Host) compileGraph(ctx context.Context, entryPath string) (*moejs.Module, error) {
+	cache := map[string]*moejs.Module{}
+	var compileFile func(path string) (*moejs.Module, error)
+	compileFile = func(path string) (*moejs.Module, error) {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		if m, ok := cache[abs]; ok {
+			return m, nil
+		}
+		src, err := os.ReadFile(abs)
+		if err != nil {
+			return nil, err
+		}
+		var m *moejs.Module
+		if isTSFile(abs) {
+			m, err = moejs.CompileTS(abs, string(src))
+		} else if isJSFile(abs) {
+			m, err = moejs.Compile(abs, string(src))
+		} else {
+			return nil, fmt.Errorf("pluginrt: unsupported module type %s", abs)
+		}
+		if err != nil {
+			return nil, err
+		}
+		cache[abs] = m
+		return m, nil
+	}
+	_ = ctx // compile itself is bounded by the caller's patience; see below
+	entry, err := compileFile(entryPath)
+	if err != nil {
+		return nil, err
+	}
+	resolve := func(referrer moejs.Referrer, specifier string) (*moejs.Module, error) {
+		if strings.Contains(specifier, "://") || strings.HasPrefix(specifier, "node:") {
+			return nil, fmt.Errorf("pluginrt: import %q refused (bare/URL specifiers unsupported)", specifier)
+		}
+		base := filepath.Dir(referrer.Name())
+		cand := specifier
+		if !filepath.IsAbs(cand) {
+			cand = filepath.Join(base, specifier)
+		}
+		for _, p := range resolveCandidates(cand) {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return compileFile(p)
+			}
+		}
+		return nil, fmt.Errorf("pluginrt: cannot resolve import %q from %s", specifier, base)
+	}
+	return moejs.Link(entry, resolve)
+}
+
+func resolveCandidates(cand string) []string {
+	out := []string{cand}
+	for _, ext := range []string{".js", ".mjs", ".ts", ".mts"} {
+		out = append(out, cand+ext)
+	}
+	for _, name := range []string{"index.js", "index.mjs", "index.ts", "index.mts"} {
+		out = append(out, filepath.Join(cand, name))
+	}
+	return out
+}
+
+// newRuntime builds a runtime for e: installs the host global and loads
+// the module under a deadline. The loadCtx bounds the top level.
+func (h *Host) newRuntime(ctx context.Context, e *entry) (*pooledRuntime, error) {
+	rt := moejs.NewRuntime(moejs.Options{MemoryLimit: h.opts.MemLimit})
+	holder := &callHolder{host: h, entry: e, rt: rt}
+	if err := rt.SetGlobal("host", h.hostObject(holder)); err != nil {
+		return nil, err
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, h.callTimeout())
+	defer cancel()
+	stop := context.AfterFunc(loadCtx, func() { rt.Interrupt(loadCtx.Err()) })
+	err := rt.Load(e.mod)
+	stop()
+	if err != nil {
+		if errors.Is(err, moejs.ErrModulePending) {
+			return nil, fmt.Errorf("pluginrt: top-level await is not supported: %w", err)
+		}
+		return nil, err
+	}
+	pr := &pooledRuntime{rt: rt, holder: holder, pool: e.pool}
+	return pr, nil
+}

@@ -1,0 +1,513 @@
+// Host primitives installed into every plugin runtime (plan §4). The
+// single global is `host`:
+//
+//	host.http.fetch(url, opts) -> Promise<{status, headers, body}>
+//	host.store.get(key) / host.store.set(key, value)     -> Promise<json|null>
+//	host.config.get(key)                                 -> json|null
+//	host.log.info/warn/error/debug(msg, ...fields)
+//	host.now() -> epoch ms; host.uuid() -> string
+//
+// http.fetch and store are promise-returning; the IO runs on the JS
+// goroutine and the promise is settled before the host function returns
+// (moejs v0.1.1 settlers are bound to the runtime's goroutine — see the
+// note on promise()). store.get of a missing key resolves null;
+// store.set resolves the value written.
+//
+// The account for store is bound by the host per call (callHolder): the
+// JS surface takes only a key, so a plugin cannot address another
+// account. Calls made outside a host Call (top level) fail store/config.
+package pluginrt
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MoeForge/moejs"
+)
+
+// Limits for host.http.fetch (plan §4: size/timeout caps on the host).
+const (
+	maxFetchBody    = 8 << 20 // 8 MiB response body
+	maxFetchReqBody = 8 << 20 // 8 MiB request body
+	maxRedirects    = 10
+)
+
+// callHolder is the per-runtime Go state behind the `host` global.
+// ctx/accountID are written by the goroutine that checked the runtime
+// out, before calling into JS, and cleared when it returns; the JS
+// goroutine (the same goroutine, inside Call) reads them. The async
+// workers capture their own copies at dispatch time.
+type callHolder struct {
+	host      *Host
+	entry     *entry
+	rt        *moejs.Runtime
+	ctx       context.Context
+	accountID string
+}
+
+func (c *callHolder) pluginID() string { return c.entry.plugin.Manifest.ID }
+
+func (c *callHolder) callCtx() context.Context {
+	if c.ctx != nil {
+		return c.ctx
+	}
+	return context.Background()
+}
+
+// hostObject builds the `host` global value for this runtime.
+func (h *Host) hostObject(c *callHolder) map[string]any {
+	nf := func(name string, fn moejs.NativeFunc) moejs.NativeFunc { return fn }
+	_ = nf
+	return map[string]any{
+		"http": map[string]any{
+			"fetch": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				return c.fetch(r, args)
+			}),
+		},
+		"store": map[string]any{
+			"get": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				return c.storeGet(r, args)
+			}),
+			"set": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				return c.storeSet(r, args)
+			}),
+		},
+		"config": map[string]any{
+			"get": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				return c.configGet(r, args)
+			}),
+		},
+		"log": map[string]any{
+			"debug": c.logFn("debug"),
+			"info":  c.logFn("info"),
+			"warn":  c.logFn("warn"),
+			"error": c.logFn("error"),
+		},
+		"now": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			return moejs.Int(time.Now().UnixMilli()), nil
+		}),
+		"uuid": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			return moejs.String(newUUID()), nil
+		}),
+	}
+}
+
+// promise runs work and settles a fresh promise with its result before
+// returning it. Work runs synchronously on the JS goroutine: moejs
+// v0.1.1's NewPromise settlers must be called from the goroutine that
+// uses the runtime, so off-thread settling is not available; the work
+// is bounded by the call deadline and the fetch/store timeouts. This
+// matches plan §4's "synchronous semantics via host promise".
+func (c *callHolder) promise(r *moejs.Realm, work func() (moejs.Value, error)) (moejs.Value, error) {
+	p, resolve, reject := c.rt.NewPromise()
+	v, err := work()
+	if err != nil {
+		if serr := reject(c.thrown(err)); serr != nil {
+			return moejs.Null(), serr
+		}
+	} else {
+		if serr := resolve(v); serr != nil {
+			return moejs.Null(), serr
+		}
+	}
+	return p, nil
+}
+
+// thrown maps a Go error to the JS value a host function would throw.
+func (c *callHolder) thrown(err error) moejs.Value {
+	if v, ok := c.rt.ThrownValue(err); ok {
+		return v
+	}
+	return moejs.String(err.Error())
+}
+
+// --- host.http.fetch ---
+
+func (c *callHolder) fetch(r *moejs.Realm, args []moejs.Value) (moejs.Value, error) {
+	rawURL := ""
+	if a := moejs.Arg(args, 0); a.IsString() {
+		rawURL = a.AsString().GoString()
+	}
+	if rawURL == "" {
+		return moejs.Null(), errors.New("host.http.fetch: url required")
+	}
+	opts := fetchOpts{}
+	if o := moejs.Arg(args, 1); o.IsObject() {
+		opts = readFetchOpts(c.rt, o)
+	}
+	return c.promise(r, func() (moejs.Value, error) {
+		return c.doFetch(c.callCtx(), c.entry.plugin.Manifest, rawURL, opts)
+	})
+}
+
+type fetchOpts struct {
+	method  string
+	headers map[string]string
+	body    []byte
+}
+
+func readFetchOpts(rt *moejs.Runtime, o moejs.Value) fetchOpts {
+	opts := fetchOpts{method: http.MethodGet, headers: map[string]string{}}
+	if v, err := rt.Get(o, "method"); err == nil && v.IsString() {
+		if m := strings.ToUpper(v.AsString().GoString()); m != "" {
+			opts.method = m
+		}
+	}
+	if v, err := rt.Get(o, "headers"); err == nil && v.IsObject() {
+		opts.headers = readStringMap(rt, v)
+	}
+	if v, err := rt.Get(o, "body"); err == nil {
+		switch {
+		case v.IsString():
+			opts.body = []byte(v.AsString().GoString())
+		case v.IsNull() || v.IsUndefined():
+		default:
+			if b, err := rt.AppendJSON(nil, v); err == nil {
+				opts.body = b
+			}
+		}
+	}
+	return opts
+}
+
+func readStringMap(rt *moejs.Runtime, o moejs.Value) map[string]string {
+	out := map[string]string{}
+	gv, err := rt.ToGo(o)
+	if err != nil {
+		return out
+	}
+	m, ok := gv.(map[string]any)
+	if !ok {
+		return out
+	}
+	for k, v := range m {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+// doFetch performs the request with manual redirect hops, validating
+// every URL against the plugin allowlist and the SSRF rules.
+func (c *callHolder) doFetch(ctx context.Context, m Manifest, rawURL string, opts fetchOpts) (moejs.Value, error) {
+	if len(opts.body) > maxFetchReqBody {
+		return moejs.Null(), fmt.Errorf("host.http.fetch: request body too large (%d > %d bytes)", len(opts.body), maxFetchReqBody)
+	}
+	urlStr := rawURL
+	for hop := 0; ; hop++ {
+		u, err := url.Parse(urlStr)
+		if err != nil {
+			return moejs.Null(), fmt.Errorf("host.http.fetch: bad url: %w", err)
+		}
+		if err := c.host.checkFetchURL(m, u); err != nil {
+			return moejs.Null(), err
+		}
+		var body io.Reader
+		if len(opts.body) > 0 {
+			body = bytes.NewReader(opts.body)
+		}
+		req, err := http.NewRequestWithContext(ctx, opts.method, urlStr, body)
+		if err != nil {
+			return moejs.Null(), fmt.Errorf("host.http.fetch: %w", err)
+		}
+		for k, v := range opts.headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := c.host.client.Do(req)
+		if err != nil {
+			return moejs.Null(), c.fetchErr(err)
+		}
+		if isRedirect(resp.StatusCode) {
+			loc := resp.Header.Get("Location")
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if loc == "" || hop >= maxRedirects {
+				return moejs.Null(), fmt.Errorf("host.http.fetch: too many redirects")
+			}
+			next, err := u.Parse(loc)
+			if err != nil {
+				return moejs.Null(), fmt.Errorf("host.http.fetch: bad redirect: %w", err)
+			}
+			urlStr = next.String()
+			if resp.StatusCode == http.StatusSeeOther || resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusMovedPermanently {
+				// 303 and legacy 301/302 POSTs become GET with no body.
+				if opts.method != http.MethodGet && opts.method != http.MethodHead {
+					opts.method = http.MethodGet
+					opts.body = nil
+				}
+			}
+			continue
+		}
+		defer func() { resp.Body.Close() }()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBody+1))
+		if err != nil {
+			return moejs.Null(), c.fetchErr(err)
+		}
+		if len(data) > maxFetchBody {
+			return moejs.Null(), fmt.Errorf("host.http.fetch: response body too large (>%d bytes)", maxFetchBody)
+		}
+		return c.rt.FromGo(map[string]any{
+			"status":  resp.Status,
+			"headers": headerMap(resp.Header),
+			"body":    string(data),
+		})
+	}
+}
+
+func headerMap(h http.Header) map[string]string {
+	out := make(map[string]string, len(h))
+	for k, vs := range h {
+		out[strings.ToLower(k)] = strings.Join(vs, ", ")
+	}
+	return out
+}
+
+func isRedirect(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
+}
+
+func (c *callHolder) fetchErr(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("host.http.fetch: %w", err)
+}
+
+// checkFetchURL enforces the SSRF discipline: https (http only for
+// allowlisted localhost when internal is on), host in AllowedHosts
+// (empty = deny all), literal IPs and resolved addresses private/
+// loopback/link-local denied unless AllowInternal.
+func (h *Host) checkFetchURL(m Manifest, u *url.URL) error {
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("host.http.fetch: scheme %q refused", u.Scheme)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return errors.New("host.http.fetch: missing host")
+	}
+	if !hostAllowed(m.AllowedHosts, host) {
+		return fmt.Errorf("host.http.fetch: host %q not in manifest allowedHosts", host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !h.opts.AllowInternal && isNonPublicIP(ip) {
+			return fmt.Errorf("host.http.fetch: %s is a non-public address", host)
+		}
+		return nil
+	}
+	if !h.opts.AllowInternal {
+		if isLoopbackName(host) {
+			return fmt.Errorf("host.http.fetch: %s is loopback", host)
+		}
+		// Resolve and check every answer; a DNS answer that points
+		// inward is refused even though the name is allowlisted.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err == nil && len(addrs) > 0 {
+			for _, a := range addrs {
+				if isNonPublicIP(a.IP) {
+					return fmt.Errorf("host.http.fetch: %s resolves to non-public address %s", host, a.IP)
+				}
+			}
+		}
+	}
+	if u.Scheme == "http" && !h.opts.AllowInternal {
+		return errors.New("host.http.fetch: plain http refused (https required)")
+	}
+	return nil
+}
+
+func hostAllowed(list []string, host string) bool {
+	host = strings.ToLower(host)
+	for _, pat := range list {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		if p == "*" || p == host {
+			return true
+		}
+		if strings.HasPrefix(p, "*.") {
+			suffix := p[1:] // ".example.com"
+			if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLoopbackName(host string) bool {
+	h := strings.ToLower(host)
+	return h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal")
+}
+
+func isNonPublicIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+// --- host.store ---
+
+func (c *callHolder) storeGet(r *moejs.Realm, args []moejs.Value) (moejs.Value, error) {
+	return c.promise(r, func() (moejs.Value, error) {
+		key, err := storeKey(args)
+		if err != nil {
+			return moejs.Null(), err
+		}
+		v, err := c.store().Get(c.callCtx(), c.accountID, key)
+		if err != nil {
+			return moejs.Null(), err
+		}
+		if len(v) == 0 {
+			return moejs.Null(), nil
+		}
+		return c.rt.ParseJSON(v)
+	})
+}
+
+func (c *callHolder) storeSet(r *moejs.Realm, args []moejs.Value) (moejs.Value, error) {
+	return c.promise(r, func() (moejs.Value, error) {
+		key, err := storeKey(args)
+		if err != nil {
+			return moejs.Null(), err
+		}
+		v := moejs.Arg(args, 1)
+		var raw []byte
+		if v.IsString() || v.IsNumber() || v.IsBool() || v.IsNull() {
+			// Scalars store as their JSON encoding (parseable on get).
+			b, err := c.rt.AppendJSON(nil, v)
+			if err != nil {
+				return moejs.Null(), err
+			}
+			raw = b
+		} else {
+			b, err := c.rt.AppendJSON(nil, v)
+			if err != nil {
+				return moejs.Null(), fmt.Errorf("host.store.set: value is not JSON: %w", err)
+			}
+			raw = b
+		}
+		if err := c.store().Set(c.callCtx(), c.accountID, key, json.RawMessage(raw)); err != nil {
+			return moejs.Null(), err
+		}
+		return c.rt.ParseJSON(raw)
+	})
+}
+
+func (c *callHolder) store() StoreIface {
+	if c.host.opts.Store == nil {
+		// Disabled store: gets miss, sets throw via errStoreOff below.
+		return errStore{}
+	}
+	return c.host.opts.Store
+}
+
+type errStore struct{}
+
+func (errStore) Get(ctx context.Context, accountID, key string) (json.RawMessage, error) {
+	return nil, nil
+}
+func (errStore) Set(ctx context.Context, accountID, key string, v json.RawMessage) error {
+	return errors.New("host.store: no store configured on this host")
+}
+
+func storeKey(args []moejs.Value) (string, error) {
+	a := moejs.Arg(args, 0)
+	if !a.IsString() {
+		return "", errors.New("host.store: key must be a string")
+	}
+	key := a.AsString().GoString()
+	if key == "" {
+		return "", errors.New("host.store: key must not be empty")
+	}
+	return key, nil
+}
+
+// --- host.config / host.log / now / uuid ---
+
+func (c *callHolder) configGet(r *moejs.Realm, args []moejs.Value) (moejs.Value, error) {
+	a := moejs.Arg(args, 0)
+	if !a.IsString() {
+		return moejs.Null(), nil
+	}
+	key := a.AsString().GoString()
+	get := c.host.opts.ConfigGet
+	if get == nil {
+		return moejs.Null(), nil
+	}
+	v, err := get(c.callCtx(), c.pluginID(), key)
+	if err != nil || len(v) == 0 {
+		return moejs.Null(), nil
+	}
+	jv, err := c.rt.ParseJSON(v)
+	if err != nil {
+		return moejs.Null(), nil
+	}
+	return jv, nil
+}
+
+func (c *callHolder) logFn(level string) moejs.NativeFunc {
+	return func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		msg := ""
+		if a := moejs.Arg(args, 0); a.IsString() {
+			msg = a.AsString().GoString()
+		} else if !a.IsUndefined() {
+			msg = a.String()
+		}
+		attrs := []any{"plugin", c.pluginID()}
+		for i := 1; i < len(args); i++ {
+			attrs = append(attrs, "arg"+strconv.Itoa(i), args[i].String())
+		}
+		ctx := c.callCtx()
+		switch level {
+		case "debug":
+			c.host.logger.DebugContext(ctx, msg, attrs...)
+		case "warn":
+			c.host.logger.WarnContext(ctx, msg, attrs...)
+		case "error":
+			c.host.logger.ErrorContext(ctx, msg, attrs...)
+		default:
+			c.host.logger.InfoContext(ctx, msg, attrs...)
+		}
+		return moejs.Undefined(), nil
+	}
+}
+
+func newUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d-%d", time.Now().UnixNano(), time.Now().Unix())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	var buf [36]byte
+	hex.Encode(buf[0:8], b[0:4])
+	buf[8] = '-'
+	hex.Encode(buf[9:13], b[4:6])
+	buf[13] = '-'
+	hex.Encode(buf[14:18], b[6:8])
+	buf[18] = '-'
+	hex.Encode(buf[19:23], b[8:10])
+	buf[23] = '-'
+	hex.Encode(buf[24:36], b[10:16])
+	return string(buf[:])
+}

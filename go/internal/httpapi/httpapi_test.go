@@ -1,0 +1,384 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"agentfacade/internal/dialect"
+	"agentfacade/internal/pipeline"
+)
+
+// 口径源（派单）：/health 200 {status:ok}、/v1/models 空列表形状、
+// chat 非流转发 200、chat 流式 SSE 帧序、专用端点口子 404 形状、
+// 上游错误透传 status。
+
+const chatClientBody = `{"model":"m","messages":[{"role":"user","content":"你好"}]}`
+const chatStreamClientBody = `{"model":"m","stream":true,"messages":[{"role":"user","content":"你好"}]}`
+const chatUpstreamBody = `{"id":"chatcmpl-1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"查到了。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`
+const chatUpstreamSSE = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n" +
+	"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"查到了。\"},\"finish_reason\":null}]}\n\n" +
+	"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" +
+	"data: [DONE]\n\n"
+
+// fakeUpstream records what the gateway sent it and replies canned.
+type fakeUpstream struct {
+	status    int
+	body      string
+	path      string
+	bodyBytes []byte
+}
+
+func (f *fakeUpstream) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.path = r.URL.Path
+		f.bodyBytes, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(f.status)
+		_, _ = w.Write([]byte(f.body))
+	})
+}
+
+func newGateway(t *testing.T, fake *fakeUpstream) (*httptest.Server, *Server) {
+	t.Helper()
+	up := httptest.NewServer(fake.handler())
+	t.Cleanup(up.Close)
+	s := &Server{Upstream: pipeline.Upstream{Base: up.URL, Dialect: dialect.DialectChat}}
+	gw := httptest.NewServer(s.Handler())
+	t.Cleanup(gw.Close)
+	return gw, s
+}
+
+func doReq(t *testing.T, method, url, body string, headers map[string]string) (int, http.Header, []byte) {
+	t.Helper()
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, rdr)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return resp.StatusCode, resp.Header, b
+}
+
+// TestHealth: GET /health -> 200 {"status":"ok"}.
+func TestHealth(t *testing.T) {
+	gw, _ := newGateway(t, &fakeUpstream{status: 200, body: chatUpstreamBody})
+	status, header, body := doReq(t, http.MethodGet, gw.URL+"/health", "", nil)
+	if status != 200 {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	if ct := header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("body not JSON: %v (%s)", err, body)
+	}
+	if m["status"] != "ok" {
+		t.Fatalf("body = %v, want {status:ok}", m)
+	}
+}
+
+// TestModelsEmptyListShape: GET /v1/models -> 200 {"object":"list","data":[]}.
+func TestModelsEmptyListShape(t *testing.T) {
+	gw, _ := newGateway(t, &fakeUpstream{status: 200, body: chatUpstreamBody})
+	status, _, body := doReq(t, http.MethodGet, gw.URL+"/v1/models", "", nil)
+	if status != 200 {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("body not JSON: %v (%s)", err, body)
+	}
+	if m["object"] != "list" {
+		t.Fatalf("object = %v, want list (body %v)", m["object"], m)
+	}
+	data, ok := m["data"].([]any)
+	if !ok || len(data) != 0 {
+		t.Fatalf("data = %v, want empty list (body %v)", m["data"], m)
+	}
+}
+
+// TestChatNonStreamForward: POST /v1/chat/completions reaches the
+// upstream at its default path and the client gets a chat.completion
+// with the upstream text, finish_reason and usage.
+func TestChatNonStreamForward(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: chatUpstreamBody}
+	gw, _ := newGateway(t, fake)
+
+	status, header, body := doReq(t, http.MethodPost, gw.URL+"/v1/chat/completions", chatClientBody, nil)
+	if status != 200 {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	if ct := header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+	if fake.path != "/v1/chat/completions" {
+		t.Fatalf("upstream path = %q, want /v1/chat/completions", fake.path)
+	}
+	if !strings.Contains(string(fake.bodyBytes), "你好") {
+		t.Fatalf("upstream body = %s, want user text forwarded", fake.bodyBytes)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("client body not JSON: %v (%s)", err, body)
+	}
+	if m["object"] != "chat.completion" {
+		t.Fatalf("object = %v, want chat.completion (body %s)", m["object"], body)
+	}
+	if m["id"] != "chatcmpl-1" || m["model"] != "m" {
+		t.Fatalf("id/model = %v/%v, want chatcmpl-1/m", m["id"], m["model"])
+	}
+	choices, ok := m["choices"].([]any)
+	if !ok || len(choices) != 1 {
+		t.Fatalf("choices = %v, want one choice (body %s)", m["choices"], body)
+	}
+	ch := choices[0].(map[string]any)
+	if ch["finish_reason"] != "stop" {
+		t.Fatalf("finish_reason = %v, want stop", ch["finish_reason"])
+	}
+	msg, _ := ch["message"].(map[string]any)
+	if msg["content"] != "查到了。" {
+		t.Fatalf("message.content = %v, want 查到了。 (body %s)", msg["content"], body)
+	}
+	usage, _ := m["usage"].(map[string]any)
+	if usage["prompt_tokens"] == nil || usage["completion_tokens"] == nil {
+		t.Fatalf("usage = %v, want prompt/completion tokens (body %s)", m["usage"], body)
+	}
+}
+
+// TestChatStreamSSEFrameOrder: stream:true -> SSE frames: opening
+// chunk (role), content chunk, final chunk with finish_reason=stop
+// carrying usage, then [DONE].
+func TestChatStreamSSEFrameOrder(t *testing.T) {
+	fake := &fakeUpstream{status: 200, body: chatUpstreamSSE}
+	gw, _ := newGateway(t, fake)
+
+	status, header, body := doReq(t, http.MethodPost, gw.URL+"/v1/chat/completions", chatStreamClientBody, nil)
+	if status != 200 {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	if ct := header.Get("Content-Type"); !strings.Contains(strings.ToLower(ct), "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+	}
+	if !strings.Contains(string(fake.bodyBytes), `"stream":true`) {
+		t.Fatalf("upstream body did not request stream: %s", fake.bodyBytes)
+	}
+
+	frames := sseDataPayloads(string(body))
+	if len(frames) < 3 {
+		t.Fatalf("got %d SSE data frames, want >=3: %q", len(frames), body)
+	}
+	if frames[len(frames)-1] != "[DONE]" {
+		t.Fatalf("last frame = %q, want [DONE] (body %q)", frames[len(frames)-1], body)
+	}
+	// Frame 0: opening chunk with role assistant.
+	first := decodeFrame(t, frames[0])
+	if first["object"] != "chat.completion.chunk" {
+		t.Fatalf("first frame object = %v, want chat.completion.chunk (%s)", first["object"], frames[0])
+	}
+	firstChoices := first["choices"].([]any)
+	firstDelta := firstChoices[0].(map[string]any)["delta"].(map[string]any)
+	if firstDelta["role"] != "assistant" {
+		t.Fatalf("first delta = %v, want role=assistant", firstDelta)
+	}
+	// Some content frame carries the upstream text.
+	foundText := false
+	for _, f := range frames[:len(frames)-1] {
+		m := decodeFrame(t, f)
+		for _, c := range m["choices"].([]any) {
+			d := c.(map[string]any)["delta"].(map[string]any)
+			if d["content"] == "查到了。" {
+				foundText = true
+			}
+		}
+	}
+	if !foundText {
+		t.Fatalf("no content frame carries 查到了。 (body %q)", body)
+	}
+	// Final chunk before [DONE]: finish_reason stop + usage present.
+	final := decodeFrame(t, frames[len(frames)-2])
+	finalChoices := final["choices"].([]any)
+	if got := finalChoices[0].(map[string]any)["finish_reason"]; got != "stop" {
+		t.Fatalf("final finish_reason = %v, want stop (%s)", got, frames[len(frames)-2])
+	}
+	if _, ok := final["usage"]; !ok {
+		t.Fatalf("final frame has no usage (%s)", frames[len(frames)-2])
+	}
+}
+
+// TestDedicatedEndpointStubs404: dedicated endpoints answer 404 in the
+// local error shape and are never forwarded upstream.
+func TestDedicatedEndpointStubs404(t *testing.T) {
+	cases := []struct{ method, path string }{
+		{http.MethodPost, "/v1/images/generations"},
+		{http.MethodPost, "/v1/embeddings"},
+		{http.MethodGet, "/v1/files"},
+		{http.MethodPost, "/v1/audio/speech"},
+		{http.MethodGet, "/no/such/route"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			fake := &fakeUpstream{status: 200, body: chatUpstreamBody}
+			gw, _ := newGateway(t, fake)
+			status, _, body := doReq(t, tc.method, gw.URL+tc.path, `{}`, nil)
+			if status != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404 (body %s)", status, body)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(body, &m); err != nil {
+				t.Fatalf("body not JSON: %v (%s)", err, body)
+			}
+			errObj, ok := m["error"].(map[string]any)
+			if !ok || errObj["type"] != "not_found_error" || errObj["message"] == nil || errObj["message"] == "" {
+				t.Fatalf("body = %v, want error.type=not_found_error with message", m)
+			}
+			if fake.path != "" {
+				t.Fatalf("stub path was forwarded upstream (%q)", fake.path)
+			}
+		})
+	}
+}
+
+// TestUpstreamErrorPassthroughStatus: a non-2xx upstream reply reaches
+// the client with its status and body verbatim — non-stream and
+// stream alike (stream must not degrade into an empty 200).
+func TestUpstreamErrorPassthroughStatus(t *testing.T) {
+	cases := []struct {
+		name       string
+		upStatus   int
+		upBody     string
+		clientBody string
+		path       string
+	}{
+		{name: "non-stream 429 verbatim", upStatus: 429, upBody: `{"error":"slow down"}`, clientBody: chatClientBody, path: "/v1/chat/completions"},
+		{name: "stream 503 verbatim not empty 200", upStatus: 503, upBody: "upstream down", clientBody: chatStreamClientBody, path: "/v1/chat/completions"},
+		{name: "non-stream 401 verbatim", upStatus: 401, upBody: `{"error":"bad key"}`, clientBody: chatClientBody, path: "/v1/chat/completions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeUpstream{status: tc.upStatus, body: tc.upBody}
+			gw, _ := newGateway(t, fake)
+			status, _, body := doReq(t, http.MethodPost, gw.URL+tc.path, tc.clientBody, nil)
+			if status != tc.upStatus {
+				t.Fatalf("status = %d, want upstream %d (body %s)", status, tc.upStatus, body)
+			}
+			if string(body) != tc.upBody {
+				t.Fatalf("body = %q, want verbatim %q", body, tc.upBody)
+			}
+		})
+	}
+}
+
+// TestNoUpstreamConfigured502: without a base the gateway answers 502
+// in the local error shape instead of hanging or 500-ing.
+func TestNoUpstreamConfigured502(t *testing.T) {
+	s := &Server{} // no Upstream at all
+	gw := httptest.NewServer(s.Handler())
+	defer gw.Close()
+
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/chat/completions", chatClientBody, nil)
+	if status != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 (body %s)", status, body)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("body not JSON: %v (%s)", err, body)
+	}
+	errObj, ok := m["error"].(map[string]any)
+	if !ok || errObj["type"] != "api_error" {
+		t.Fatalf("body = %v, want error.type=api_error", m)
+	}
+}
+
+// TestAdminProbeShape: the testharness ownership probe — right token
+// gets 404 unimplemented; wrong/absent token (or unconfigured) gets 401.
+func TestAdminProbeShape(t *testing.T) {
+	probePath := "/agentfacade.admin.v1.AdminService/__harness_probe__"
+	cases := []struct {
+		name     string
+		token    string // configured on server; "" = unconfigured
+		header   string // Authorization header sent; "" = none
+		wantCode int
+		wantBody string // substring required in body
+	}{
+		{name: "right token -> 404 unimplemented", token: "adm-1", header: "Bearer adm-1", wantCode: 404, wantBody: "unimplemented"},
+		{name: "wrong token -> 401", token: "adm-1", header: "Bearer nope", wantCode: 401, wantBody: "unauthenticated"},
+		{name: "no header -> 401", token: "adm-1", header: "", wantCode: 401},
+		{name: "unconfigured token -> 401 even with header", token: "", header: "Bearer adm-1", wantCode: 401},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeUpstream{status: 200, body: chatUpstreamBody}
+			_, s := newGateway(t, fake)
+			s.AdminToken = tc.token
+			// Handler was already built by newGateway without the token;
+			// rebuild a fresh server around the same upstream instead.
+			_ = s
+			gw2 := httptest.NewServer((&Server{
+				Upstream:   pipeline.Upstream{Base: fakeBase(t, fake), Dialect: dialect.DialectChat},
+				AdminToken: tc.token,
+			}).Handler())
+			defer gw2.Close()
+
+			headers := map[string]string{}
+			if tc.header != "" {
+				headers["Authorization"] = tc.header
+			}
+			status, _, body := doReq(t, http.MethodPost, gw2.URL+probePath, `{}`, headers)
+			if status != tc.wantCode {
+				t.Fatalf("status = %d, want %d (body %s)", status, tc.wantCode, body)
+			}
+			if tc.wantBody != "" && !strings.Contains(string(body), tc.wantBody) {
+				t.Fatalf("body %q does not contain %q", body, tc.wantBody)
+			}
+		})
+	}
+}
+
+func fakeBase(t *testing.T, fake *fakeUpstream) string {
+	t.Helper()
+	srv := httptest.NewServer(fake.handler())
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func sseDataPayloads(body string) []string {
+	var out []string
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "data:") {
+			out = append(out, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	return out
+}
+
+func decodeFrame(t *testing.T, payload string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(payload), &m); err != nil {
+		t.Fatalf("SSE frame not JSON: %v (%q)", err, payload)
+	}
+	return m
+}
