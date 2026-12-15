@@ -1183,7 +1183,7 @@ func TestSealedAndSignatureFidelity(t *testing.T) {
 				// SignedBy="gemini"（SignatureDialectGemini）；同方言编码回
 				// functionCall part 的 thoughtSignature 字段原样。
 				req, _, err := newGeminiDecoder().DecodeRequest([]byte(
-					`{"contents":[{"role":"model","parts":[{"thoughtSignature":"THOUGHTSIG1","functionCall":{"name":"shell","args":{"cmd":"ls"}}}]},{"role":"user","parts":[{"text":"继续"}}]}]`))
+					`{"contents":[{"role":"model","parts":[{"thoughtSignature":"THOUGHTSIG1","functionCall":{"name":"shell","args":{"cmd":"ls"}}}]},{"role":"user","parts":[{"text":"继续"}]}]}`))
 				if err != nil {
 					t.Fatalf("err: %v", err)
 				}
@@ -1262,7 +1262,7 @@ func TestSealedAndSignatureFidelity(t *testing.T) {
 			run: func(t *testing.T) {
 				// gemini.go: thought_signature 是同一字段的 snake 写法的。
 				req, _, err := newGeminiDecoder().DecodeRequest([]byte(
-					`{"contents":[{"role":"model","parts":[{"thought_signature":"SNAKESIG","functionCall":{"name":"shell","args":{}}}]},{"role":"user","parts":[{"text":"继续"}}]}]`))
+					`{"contents":[{"role":"model","parts":[{"thought_signature":"SNAKESIG","functionCall":{"name":"shell","args":{}}}]},{"role":"user","parts":[{"text":"继续"}]}]}`))
 				if err != nil {
 					t.Fatalf("err: %v", err)
 				}
