@@ -415,6 +415,9 @@ func (s *service) LogoutAccount(
 			Message: fmt.Sprintf("没有这个账号：%s", id),
 		}), nil
 	}
+	if lst := s.loginStoreOf(); lst != nil {
+		s.forgetLoginsOf(ctx, lst, id)
+	}
 	removed, err := s.forgetAccountRecords(ctx, st, id)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
@@ -450,6 +453,9 @@ func (s *service) DeleteAccount(
 		return connect.NewResponse(&adminv1.DeleteAccountResponse{
 			Message: fmt.Sprintf("没有这个账号：%s", id),
 		}), nil
+	}
+	if lst := s.loginStoreOf(); lst != nil {
+		s.forgetLoginsOf(ctx, lst, id)
 	}
 	removed, err := s.forgetAccountRecords(ctx, st, id)
 	if err != nil {

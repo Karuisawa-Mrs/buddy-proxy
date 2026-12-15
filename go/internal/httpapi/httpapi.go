@@ -25,9 +25,15 @@
 // StartGateway passes end-to-end on this slice. The real Connect admin
 // service replaces probe later.
 //
-// Dedicated endpoints (images / embeddings / audio / …) are route stubs
-// only: they answer 404 in the local error shape and log, never forward.
-// chi's NotFound covers them plus any other unmatched path.
+// Dedicated endpoints (plan §5.1 直通分界, C 档): route stubs only —
+// they answer 501 with an explicit "not implemented in this step" body
+// and log, never forward and never bill (the passthrough skeleton lights
+// up only when a real client needs it). Covered families: images,
+// embeddings, rerank, audio, decisions — plus the existing moderation/
+// files/batches/fine-tuning stubs. Chi's NotFound covers paths no
+// dedicated stub claims, plus any other unmatched path, and stays 404
+// — a known-but-unimplemented endpoint (501) and an unknown path (404)
+// must not be conflated.
 //
 // Selection (routing) is NOT wired here: Server.Upstream is the single
 // placeholder target main.go fills from env. Injection point: set
@@ -162,11 +168,22 @@ func (s *Server) Handler() http.Handler {
 	// "unimplemented"; anything else → 401. Replaced by the real Connect
 	// admin service in a later order.
 	r.Post("/agentfacade.admin.v1.AdminService/{method}", s.probe)
-	// Dedicated endpoints: route stubs only (404 + log), never forwarded.
+	// Dedicated endpoints (plan §5.1 直通分界, C 档): route stubs only
+	// (501 + log), never forwarded, never billed. The five named
+	// families first — images / embeddings / rerank / audio / decisions —
+	// then the pre-existing moderation/files/batches/fine-tuning stubs.
+	// Decisions has no stable vendor path yet; /v1/decisions is the
+	// plan's named spelling and the only one registered (no invented
+	// aliases). Rerank is registered bare as /v1/rerank (the OpenAI-
+	// style spelling the plan's family name implies).
 	for _, p := range []string{
 		"/v1/images/generations", "/v1/images/edits", "/v1/images/variations",
-		"/v1/embeddings", "/v1/audio/speech", "/v1/audio/transcriptions",
-		"/v1/audio/translations", "/v1/moderations", "/v1/files",
+		"/v1/embeddings",
+		"/v1/rerank",
+		"/v1/audio/speech", "/v1/audio/transcriptions",
+		"/v1/audio/translations",
+		"/v1/decisions",
+		"/v1/moderations", "/v1/files",
 		"/v1/batches", "/v1/fine_tuning/jobs",
 	} {
 		r.Post(p, s.stub)
@@ -259,18 +276,32 @@ func validBearer(r *http.Request, token string) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 }
-
+// stub is the C 档 dedicated-endpoint placeholder (plan §5.1 直通分界):
+// a known-but-unimplemented endpoint answers 501 in the local error
+// shape with an explicit "this step only leaves the opening" message —
+// never forwarded, never billed. The passthrough skeleton (selection +
+// verbatim forward + unified billing, no IR translation) lights up only
+// when a real client needs it.
 func (s *Server) stub(w http.ResponseWriter, r *http.Request) {
-	s.logger().Warn("stub endpoint hit (not implemented in this slice)",
+	s.logger().Warn("stub dedicated endpoint hit (not implemented in this step; opening only)",
+		"method", r.Method, "path", r.URL.Path)
+	writeJSON(w, http.StatusNotImplemented, map[string]any{
+		"error": map[string]string{
+			"type":    "not_implemented",
+			"message": fmt.Sprintf("%s %s is not implemented in this step (route opening only; forwarding and billing land when a real client needs it)", r.Method, r.URL.Path),
+		},
+	})
+}
+
+// notFound is chi's catch-all for unmatched paths: 404 in the local
+// error shape (deliberately distinct from a registered dedicated stub's
+// 501 — unknown path vs known-but-unimplemented endpoint).
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
+	s.logger().Warn("not found",
 		"method", r.Method, "path", r.URL.Path)
 	writeErr(w, http.StatusNotFound, "not_found_error",
-		fmt.Sprintf("%s %s is not implemented", r.Method, r.URL.Path))
+		fmt.Sprintf("%s %s not found", r.Method, r.URL.Path))
 }
-
-func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
-	s.stub(w, r)
-}
-
 // isStreamBody reports whether the client body asks for Streaming. The
 // dialect decoders also set ir.Request.Stream, but the HTTP layer must
 // choose Forward vs ForwardStream before the call, so it peeks the wire

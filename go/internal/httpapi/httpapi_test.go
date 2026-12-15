@@ -227,31 +227,37 @@ func TestChatStreamSSEFrameOrder(t *testing.T) {
 	}
 }
 
-// TestDedicatedEndpointStubs404: dedicated endpoints answer 404 in the
-// local error shape and are never forwarded upstream.
+// TestDedicatedEndpointStubs404: dedicated endpoints answer 501
+// not_implemented (route opening only) and are never forwarded
+// upstream; unknown paths still answer 404 not_found_error.
 func TestDedicatedEndpointStubs404(t *testing.T) {
-	cases := []struct{ method, path string }{
-		{http.MethodPost, "/v1/images/generations"},
-		{http.MethodPost, "/v1/embeddings"},
-		{http.MethodGet, "/v1/files"},
-		{http.MethodPost, "/v1/audio/speech"},
-		{http.MethodGet, "/no/such/route"},
+	type tc struct {
+		method, path string
+		wantStatus   int
+		wantType     string
+	}
+	cases := []tc{
+		{http.MethodPost, "/v1/images/generations", http.StatusNotImplemented, "not_implemented"},
+		{http.MethodPost, "/v1/embeddings", http.StatusNotImplemented, "not_implemented"},
+		{http.MethodGet, "/v1/files", http.StatusNotImplemented, "not_implemented"},
+		{http.MethodPost, "/v1/audio/speech", http.StatusNotImplemented, "not_implemented"},
+		{http.MethodGet, "/no/such/route", http.StatusNotFound, "not_found_error"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			fake := &fakeUpstream{status: 200, body: chatUpstreamBody}
 			gw, _ := newGateway(t, fake)
 			status, _, body := doReq(t, tc.method, gw.URL+tc.path, `{}`, nil)
-			if status != http.StatusNotFound {
-				t.Fatalf("status = %d, want 404 (body %s)", status, body)
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", status, tc.wantStatus, body)
 			}
 			var m map[string]any
 			if err := json.Unmarshal(body, &m); err != nil {
 				t.Fatalf("body not JSON: %v (%s)", err, body)
 			}
 			errObj, ok := m["error"].(map[string]any)
-			if !ok || errObj["type"] != "not_found_error" || errObj["message"] == nil || errObj["message"] == "" {
-				t.Fatalf("body = %v, want error.type=not_found_error with message", m)
+			if !ok || errObj["type"] != tc.wantType || errObj["message"] == nil || errObj["message"] == "" {
+				t.Fatalf("body = %v, want error.type=%s with message", m, tc.wantType)
 			}
 			if fake.path != "" {
 				t.Fatalf("stub path was forwarded upstream (%q)", fake.path)

@@ -93,6 +93,7 @@ export QODER_CN_INFER_BASE="$UPSTREAM"
 
 APP_PID=""
 WATCHER_PID=""
+GO_TMP_BIN=""
 
 # 收尾：停子进程（等它自己退，等不到就硬杀），再删数据目录与 marker。
 # marker 那条路径 `.e2e/tmp/panel-data-dir` 是 `tests/panel.ts` 写死的，所以只
@@ -121,15 +122,39 @@ cleanup() {
   rm -rf "$DATA_DIR"
   rm -f "$DATA_DIR_MARKER"
   rmdir "$MARKER_DIR" 2>/dev/null || true
+  # Go 目标自建的临时二进制（PANEL_E2E_GO_BIN 外部给出时不删，那是调用方的）。
+  if [ -n "${GO_TMP_BIN:-}" ]; then
+    rm -f "$GO_TMP_BIN"
+  fi
   exit "$code"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-node --experimental-strip-types ts-server/router-proxy.ts &
+# ── 目标切换：PANEL_E2E_TARGET=go 时起 Go 网关二进制，默认（未设/其他值）仍起 TS ──
+# 数据目录 + marker 纪律本段不碰：上面已建好并写好，下面两个分支共用。
+# Go 目标的缺口记账（阶段 4 前置）：Go 网关（go/cmd/server）现未托管面板静态文件
+# （ts-server/lib/runtime/console.ts 的 staticMiddleware 在 /admin/ 下发 web/dist，
+# Go 侧 httpapi/main.go 没有对应面）——所以本面只验 spawn/收尾形状（数据目录建立、
+# marker 写入、收尾删除三件），面板浏览器用例在本面不跑、不要指望 http://127.0.0.1:$ROUTER_PORT/admin/
+# 有面板可看。Go 侧补上面板托管面后这一条再划掉。
+PANEL_E2E_TARGET="${PANEL_E2E_TARGET:-ts}"
+if [ "$PANEL_E2E_TARGET" = "go" ]; then
+  echo "  面板 e2e 目标：go（go/cmd/server 二进制；Go 网关未托管面板静态面，面板用例在本面不跑，只验 spawn/收尾形状）"
+  # 二进制兜底：PANEL_E2E_GO_BIN 未设时构建当前 checkout 的 go/cmd/server 到临时文件。
+  # 构建失败要明确报错，不能静默回落到 TS（那会把「Go 面没验」伪装成「跑过了」）。
+  GO_BIN="${PANEL_E2E_GO_BIN:-}"
+  if [ -z "$GO_BIN" ]; then
+    GO_BIN="$(mktemp /tmp/buddy-panel-e2e-go-bin.XXXXXX)"; GO_TMP_BIN="$GO_BIN"
+    echo "  构建 Go 网关二进制：$GO_BIN"
+    (cd go && CGO_ENABLED=0 go build -o "$GO_BIN" ./cmd/server)
+  fi
+  "$GO_BIN" &
+else
+  node --experimental-<MASKED_USER_ID_001>ip-types ts-server/router-proxy.ts &
+fi
 APP_PID=$!
-
 # 看门狗：e2e 中途被硬杀（SIGKILL 掉整个 worker，来不及给任何信号）时，网关会
 # 变成孤儿一直活着、数据目录也跟着留下。所以这条脚本的命跟着把它拉起来的进程走：
 # 监工一没，就按 Ctrl-C 处理（发自己 TERM，走下面的 trap）。

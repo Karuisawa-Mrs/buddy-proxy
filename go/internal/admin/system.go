@@ -1,0 +1,534 @@
+package admin
+
+// system.go — the system face of AdminService (收尾单):
+// GetSystemStatus / RestartSystem / ListConfig / SetConfig / TailLog.
+//
+// Semantics follow the TS system surface:
+//   - lib/admin/service/system.ts — RPC shapes (restart: accept first,
+//     exit after 500ms; setConfig: ok/message bodies, never Connect
+//     errors for bad keys).
+//   - lib/admin/config.ts — the 16 user-facing settings (labels,
+//     descriptions, units, bounds, secret masking), configItems
+//     (env > DB > default resolution, overrideValue), setConfigValue
+//     (stream-limit cap note, env-fixed note, USAGE_RETENTION_DAYS
+//     prune), pendingRestart.
+//   - lib/system/config.ts — groupOf (gateway/benefits/general by
+//     prefix; plugin rules are empty in Go until the kinds order).
+//   - lib/admin/log.ts — tailLog (auth.log tail, 4MB read cap, 2000
+//     line cap, case-insensitive substring filter).
+//
+// The Go config package only carries host/port/loglevel today; the
+// settings table below is the admin face's own registry (TS keeps the
+// same split: lib/system/config.ts is the registry, the snapshot is
+// built from asked-for settings). Values resolve env > DB override >
+// fallback on every read — the TS process caches at startup and a
+// SetConfig reloads hot keys; Go reads live, so resolved values never
+// disagree with the database. pendingRestart mirrors TS: a DB row
+// whose value differs from the value seen at process start (the Go
+// service records its startup view on first use).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect"
+
+	adminv1 "agentfacade/gen/agentfacade/admin/v1"
+	"agentfacade/internal/store"
+)
+
+// configStore is the store face the system RPCs forward to.
+type systemStore interface {
+	ListConfigRows(ctx context.Context) ([]store.ConfigRow, error)
+	SetConfigValue(ctx context.Context, key, value string) error
+	DeleteConfigValue(ctx context.Context, key string) error
+	PruneUsageOlderThan(ctx context.Context, beforeMs int64) (int, error)
+	ListAggregateModels(ctx context.Context) ([]store.AggregateModelRow, error)
+	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
+}
+
+func (s *service) systemStoreOf() systemStore {
+	st, ok := s.deps.Providers.(systemStore)
+	if !ok {
+		return nil
+	}
+	return st
+}
+
+// ── the 16 user-facing settings (lib/admin/config.ts) ──
+
+const (
+	streamFirstFrameDefaultMs = 300_000
+	streamIdleDefaultMs       = 180_000
+	streamLimitMaxMs          = 600_000
+)
+
+type settingDef struct {
+	Key         string
+	Type        string // string/number/boolean
+	Fallback    string
+	Label       string
+	Description string
+	Hot         bool
+}
+
+// userSettings is USER_FACING in TS order with its labels/descriptions.
+var userSettings = []settingDef{
+	{Key: "REQUIRE_API_KEY", Type: "boolean", Fallback: "false", Label: "是否开启 API KEY 验证", Description: "开启后，调用网关的 agent 必须带 API KEY；关闭则任何请求都放行", Hot: true},
+	{Key: "ADMIN_CORS_ORIGINS", Type: "string", Fallback: "", Label: "允许的跨域来源", Description: "允许跨域访问管理接口的来源，逗号分隔。空表示不允许（面板和网关同源）", Hot: true},
+	{Key: "USAGE_RETENTION_DAYS", Type: "number", Fallback: "30", Label: "用量保留天数", Description: "用量记录保留多少天", Hot: true},
+	{Key: "ROUTER_FIRST_FRAME_MS", Type: "number", Fallback: "300000", Label: "等首字时限", Description: "等不到第一个字就把同一请求重发给同一个上游（秒）；这是等首字的上限", Hot: true},
+	{Key: "ROUTER_STREAM_IDLE_MS", Type: "number", Fallback: "180000", Label: "多久算静默", Description: "正文或 thinking 停这么久就算静默（秒）；之后见下面三项", Hot: true},
+	{Key: "ROUTER_RETRY_BUDGET_MS", Type: "number", Fallback: "180000", Label: "重试总时限", Description: "一次请求的重试总时限（秒）"},
+	{Key: "ROUTER_IDLE_ERROR_RETRYABLE", Type: "boolean", Fallback: "false", Label: "静默时报可重试", Description: "静默改报可重试超时，让客户端整回合重发"},
+	{Key: "ROUTER_IDLE_FINISH_TOOL_ARGS", Type: "boolean", Fallback: "false", Label: "静默时补收尾帧", Description: "静默超时但工具参数已收全时，补收尾帧当成功（不再报错）"},
+	{Key: "PERIODIC_ENABLED", Type: "boolean", Fallback: "true", Label: "后台定时任务", Description: "后台定时任务总开关。关闭后不换令牌、不签到、不扫余额"},
+	{Key: "HEALTH_CACHE_MS", Type: "number", Fallback: "300000", Label: "快照刷新间隔", Description: "额度与状态快照多久刷新（秒）"},
+	{Key: "BENEFITS_DISABLED", Type: "boolean", Fallback: "false", Label: "关闭签到与领奖", Description: "关闭每日签到与领奖。关闭后积分不会自动到账", Hot: true},
+	{Key: "BENEFITS_INTERVAL_MS", Type: "number", Fallback: "3600000", Label: "签到间隔", Description: "签到任务多久跑一次（秒）"},
+	{Key: "QODER_LEGACY_RETRY_MS", Type: "number", Fallback: "10000", Label: "排队重试间隔", Description: "Qoder 旧协议排队后隔多久重试（秒）"},
+	{Key: "QODER_SKIP_QUEUE_WAIT", Type: "boolean", Fallback: "false", Label: "排队时不等待", Description: "开着时排队不等待，直接交给下一个目标。关着时先等一次再放弃", Hot: true},
+	{Key: "UPSTREAM_BREAKER_ENABLED", Type: "boolean", Fallback: "false", Label: "上游级熔断", Description: "开着时某个上游连续失败几次就暂时不往它发请求，到点放一个探测进去"},
+	{Key: "SESSION_HEADER", Type: "string", Fallback: "", Label: "自定义会话头", Description: "balance 策略的自定义会话头名（可逗号分隔多个，按顺序试）。它是追加在内置头之后，不会覆盖内置头。空表示不用", Hot: true},
+}
+
+var userSettingByKey = func() map[string]settingDef {
+	m := map[string]settingDef{}
+	for _, d := range userSettings {
+		m[d.Key] = d
+	}
+	return m
+}()
+
+// millisecondUnits are the panel's declared-ms keys (TS UNITS).
+var millisecondUnits = map[string]bool{
+	"ROUTER_FIRST_FRAME_MS": true, "ROUTER_STREAM_IDLE_MS": true,
+	"ROUTER_RETRY_BUDGET_MS": true, "HEALTH_CACHE_MS": true,
+	"BENEFITS_INTERVAL_MS": true, "QODER_LEGACY_RETRY_MS": true,
+}
+
+func isStreamLimitKey(key string) bool {
+	return key == "ROUTER_FIRST_FRAME_MS" || key == "ROUTER_STREAM_IDLE_MS"
+}
+
+func isSecretKey(key string) bool {
+	if key == "REQUIRE_API_KEY" {
+		return false
+	}
+	for _, suffix := range []string{"_KEY", "_PASSWORD", "_SECRET", "_TOKEN"} {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// groupOfKey is TS groupOf without plugin rules (Go kinds order owns
+// those rules; gateway prefixes stay here).
+func groupOfKey(key string) string {
+	switch {
+	case strings.HasPrefix(key, "ROUTER_"), strings.HasPrefix(key, "HEALTH_"),
+		strings.HasPrefix(key, "REQUIRE_"), strings.HasPrefix(key, "USAGE_"),
+		strings.HasPrefix(key, "PERIODIC_"):
+		return "gateway"
+	case strings.HasPrefix(key, "BENEFITS_"):
+		return "benefits"
+	default:
+		return "general"
+	}
+}
+
+// startupView records each setting's resolved raw value the first time
+// the face reads it (TS startup map), for pendingRestart.
+var startupView = struct {
+	mu sync.Mutex
+	m  map[string]string
+}{m: map[string]string{}}
+
+func recordStartup(key, raw string) {
+	startupView.mu.Lock()
+	defer startupView.mu.Unlock()
+	if _, ok := startupView.m[key]; !ok {
+		startupView.m[key] = raw
+	}
+}
+
+// pendingRestartOf mirrors configPendingRestart: any DB override whose
+// value differs from the startup view means something changed and has
+// not been picked up by a startup-constant reader.
+func pendingRestartOf(ctx context.Context, st systemStore) bool {
+	rows, err := st.ListConfigRows(ctx)
+	if err != nil {
+		return false
+	}
+	startupView.mu.Lock()
+	defer startupView.mu.Unlock()
+	for _, r := range rows {
+		if atStart, ok := startupView.m[r.Key]; ok && atStart != r.Value {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveSetting is TS resolve(): env > DB > fallback.
+func resolveSetting(def settingDef, overrides map[string]string) (raw, source string) {
+	if v, ok := os.LookupEnv(def.Key); ok {
+		raw, source = v, "environment"
+	} else if v, ok := overrides[def.Key]; ok {
+		raw, source = v, "database"
+	} else {
+		raw, source = def.Fallback, "default"
+	}
+	recordStartup(def.Key, raw)
+	return raw, source
+}
+
+func parseBoolValue(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	}
+	return false, false
+}
+
+// effectiveSettingValue is TS effectiveValue: boolean settings show
+// the parsed value (unparseable → fallback).
+func effectiveSettingValue(def settingDef, raw string) string {
+	if def.Type != "boolean" {
+		return raw
+	}
+	if v, ok := parseBoolValue(raw); ok {
+		return strconv.FormatBool(v)
+	}
+	return def.Fallback
+}
+
+func clampStreamLimit(n int64) int64 {
+	if n > streamLimitMaxMs {
+		return streamLimitMaxMs
+	}
+	return n
+}
+
+func streamLimitWasCapped(n int64) bool { return n > streamLimitMaxMs }
+
+// ── ListConfig ──
+
+func (s *service) ListConfig(
+	ctx context.Context,
+	req *connect.Request[adminv1.ListConfigRequest],
+) (*connect.Response[adminv1.ListConfigResponse], error) {
+	st := s.systemStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: system face not wired"))
+	}
+	rows, err := st.ListConfigRows(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	overrides := map[string]string{}
+	for _, r := range rows {
+		overrides[r.Key] = r.Value
+	}
+	out := &adminv1.ListConfigResponse{Items: []*adminv1.ConfigItem{}, PendingRestart: pendingRestartOf(ctx, st)}
+	for _, def := range userSettings {
+		raw, source := resolveSetting(def, overrides)
+		secret := isSecretKey(def.Key)
+		override := overrides[def.Key]
+		hasValue := false
+		if _, has := overrides[def.Key]; has {
+			hasValue = len(override) > 0
+		} else {
+			hasValue = len(raw) > 0
+		}
+		shown := effectiveSettingValue(def, raw)
+		if isStreamLimitKey(def.Key) {
+			if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && streamLimitWasCapped(n) {
+				capped := clampStreamLimit(n)
+				slog.Warn("[CONFIG] stream limit capped on read", "key", def.Key, "value", n, "effective", capped)
+				shown = itoa(int(capped))
+			}
+		}
+		if secret {
+			shown = ""
+		}
+		item := &adminv1.ConfigItem{
+			Key: def.Key, Label: def.Label, Value: shown, Source: source,
+			Fallback: def.Fallback, Group: groupOfKey(def.Key),
+			Description: def.Description, Secret: secret, HasValue: hasValue,
+		}
+		switch def.Type {
+		case "number":
+			item.Kind = adminv1.ConfigKind_CONFIG_KIND_NUMBER
+		case "boolean":
+			item.Kind = adminv1.ConfigKind_CONFIG_KIND_BOOLEAN
+		default:
+			item.Kind = adminv1.ConfigKind_CONFIG_KIND_STRING
+		}
+		if millisecondUnits[def.Key] {
+			item.Unit = adminv1.ConfigUnit_CONFIG_UNIT_MILLISECONDS
+		}
+		if isStreamLimitKey(def.Key) {
+			item.HasMax = true
+			item.MaxValue = streamLimitMaxMs
+		}
+		if !secret {
+			item.OverrideValue = override
+		}
+		out.Items = append(out.Items, item)
+	}
+	return connect.NewResponse(out), nil
+}
+
+// ── SetConfig ──
+
+func (s *service) SetConfig(
+	ctx context.Context,
+	req *connect.Request[adminv1.SetConfigRequest],
+) (*connect.Response[adminv1.SetConfigResponse], error) {
+	st := s.systemStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: system face not wired"))
+	}
+	key := strings.TrimSpace(req.Msg.GetKey())
+	if key == "" {
+		return connect.NewResponse(&adminv1.SetConfigResponse{
+			Ok: false, PendingRestart: pendingRestartOf(ctx, st), Message: "需要提供键名",
+		}), nil
+	}
+	def, known := userSettingByKey[key]
+	if !known {
+		return connect.NewResponse(&adminv1.SetConfigResponse{
+			Ok: false, PendingRestart: pendingRestartOf(ctx, st),
+			Message: fmt.Sprintf("无法识别的配置项：%s", key),
+		}), nil
+	}
+	value := req.Msg.GetValue()
+	if req.Msg.GetClear() {
+		if err := st.DeleteConfigValue(ctx, key); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		slog.Info("[ADMIN] config cleared", "key", key)
+		return connect.NewResponse(&adminv1.SetConfigResponse{
+			Ok: true, PendingRestart: pendingRestartOf(ctx, st),
+			Message: fmt.Sprintf("已清除 %s 的覆盖值，已生效", key),
+		}), nil
+	}
+	stored := value
+	cappedNote := ""
+	if isStreamLimitKey(key) {
+		if n, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && streamLimitWasCapped(int64(n)) {
+			capped := clampStreamLimit(int64(n))
+			stored = itoa(int(capped))
+			cappedNote = fmt.Sprintf("上限 %d，填的值已按上限收下（填 %s，存 %s）", streamLimitMaxMs, value, stored)
+		}
+	}
+	if err := st.SetConfigValue(ctx, key, stored); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	// Env-pinned setting: the panel value waits in the DB (TS message).
+	if _, pinned := os.LookupEnv(key); pinned {
+		msg := fmt.Sprintf("已保存 %s，但这个设置被环境变量固定，当前生效的仍是环境变量的值；环境变量撤销后才会使用这一份。", key)
+		if cappedNote != "" {
+			msg += fmt.Sprintf("（%s）", cappedNote)
+		}
+		slog.Info("[ADMIN] config saved (env-pinned)", "key", key)
+		return connect.NewResponse(&adminv1.SetConfigResponse{
+			Ok: true, PendingRestart: pendingRestartOf(ctx, st),
+			Message: msg + "，已生效",
+		}), nil
+	}
+	if key == "USAGE_RETENTION_DAYS" {
+		days := def.Fallback
+		if n, err := strconv.Atoi(strings.TrimSpace(stored)); err == nil && n > 0 {
+			days = itoa(n)
+			before := time.Now().AddDate(0, 0, -n).UnixMilli()
+			if dropped, err := st.PruneUsageOlderThan(ctx, before); err == nil && dropped > 0 {
+				slog.Info("[USAGE] pruned old usage rows", "dropped", dropped, "days", n)
+			}
+		}
+		_ = days
+	}
+	msg := fmt.Sprintf("已保存 %s", key)
+	if cappedNote != "" {
+		msg = fmt.Sprintf("已保存 %s：%s", key, cappedNote)
+	}
+	slog.Info("[ADMIN] config saved", "key", key)
+	return connect.NewResponse(&adminv1.SetConfigResponse{
+		Ok: true, PendingRestart: pendingRestartOf(ctx, st),
+		Message: msg + "，已生效",
+	}), nil
+}
+
+// ── GetSystemStatus / RestartSystem ──
+
+var processStartTime = time.Now()
+
+// GetSystemStatus mirrors TS getSystemStatus: version, upstreams,
+// pendingRestart, uptime, published count, admin-token fact.
+// Upstream rows come from the read face the service already has
+// (ListUpstreams builds them); published count counts models whose
+// computed view is published (TS publishedModels().filter).
+func (s *service) GetSystemStatus(
+	ctx context.Context,
+	req *connect.Request[adminv1.GetSystemStatusRequest],
+) (*connect.Response[adminv1.GetSystemStatusResponse], error) {
+	st := s.systemStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: system face not wired"))
+	}
+	var published int32
+	if models, err := st.ListAggregateModels(ctx); err == nil {
+		// Cheap published test without the full view computation: an
+		// enabled model with at least one enabled target pointing at a
+		// group that has an enabled account. (Full blocker semantics
+		// live in ListPublishedModels; the status counter only needs
+		// the publishable shape.)
+		providers, _ := st.ListProviders(ctx)
+		enabledPlatforms := map[string]bool{}
+		for _, p := range providers {
+			if p.Enabled {
+				enabledPlatforms[p.Platform] = true
+			}
+		}
+		for _, m := range models {
+			if !m.Enabled {
+				continue
+			}
+			for _, t := range m.Targets {
+				if t.Enabled && enabledPlatforms[t.Group] {
+					published++
+					break
+				}
+			}
+		}
+	}
+	upstreams, err := s.ListUpstreams(ctx, connect.NewRequest(&adminv1.ListUpstreamsRequest{}))
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&adminv1.GetSystemStatusResponse{
+		Version: serviceVersion(),
+		Upstreams: upstreams.Msg.GetUpstreams(),
+		PendingRestart: pendingRestartOf(ctx, st),
+		UptimeSec: int64(time.Since(processStartTime).Seconds()),
+		PublishedModelCount: published,
+		AdminTokenSet: os.Getenv("FACADE_ADMIN_TOKEN") != "" || os.Getenv("ADMIN_TOKEN") != "",
+	}), nil
+}
+
+// RestartSystem accepts the restart, then exits (TS: setTimeout 500ms
+// → process.exit(0); the container's restart policy brings it back).
+// In tests and embedded runs the exit is the injected hook when set;
+// otherwise os.Exit.
+func (s *service) RestartSystem(
+	ctx context.Context,
+	req *connect.Request[adminv1.RestartSystemRequest],
+) (*connect.Response[adminv1.RestartSystemResponse], error) {
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		slog.Info("[ADMIN] panel requested restart: exiting")
+		if s.deps.RestartHook != nil {
+			s.deps.RestartHook()
+			return
+		}
+		os.Exit(0)
+	}()
+	return connect.NewResponse(&adminv1.RestartSystemResponse{
+		Accepted: true,
+		Message:  "进程正在退出，容器会自动重启。前端稍后重连。",
+	}), nil
+}
+
+// ── TailLog ──
+
+const (
+	tailLogMaxBytes = 4 * 1024 * 1024
+	tailLogMaxLines = 2000
+)
+
+// TailLog reads the tail of auth.log in the data dir (TS tailLog):
+// last 4MB, non-empty lines, case-insensitive substring filter,
+// last N lines (default 1, cap 2000). Missing file reads empty.
+func (s *service) TailLog(
+	ctx context.Context,
+	req *connect.Request[adminv1.TailLogRequest],
+) (*connect.Response[adminv1.TailLogResponse], error) {
+	want := int(req.Msg.GetLines())
+	if want <= 0 {
+		want = 1
+	}
+	if want > tailLogMaxLines {
+		want = tailLogMaxLines
+	}
+	filter := strings.ToLower(strings.TrimSpace(req.Msg.GetFilter()))
+	lines := []string{}
+	path := filepath.Join(s.dataDir(), "auth.log")
+	data, err := readTailFile(path, tailLogMaxBytes)
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if filter != "" && !strings.Contains(strings.ToLower(line), filter) {
+				continue
+			}
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > want {
+		lines = lines[len(lines)-want:]
+	}
+	return connect.NewResponse(&adminv1.TailLogResponse{Lines: lines}), nil
+}
+
+func readTailFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	var offset int64
+	if size > maxBytes {
+		offset = size - maxBytes
+	}
+	if _, err := f.Seek(offset, 0); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, size-offset)
+	n, err := f.Read(buf)
+	if err != nil && n == 0 {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+func (s *service) dataDir() string {
+	// Deps carry no data dir today (cmd/server owns it); the auth.log
+	// lives next to the DB under FACADE_DATA_DIR, mirroring TS
+	// dataFile("auth.log").
+	if v := os.Getenv("FACADE_DATA_DIR"); v != "" {
+		return v
+	}
+	if _, err := os.Stat("/data"); err == nil {
+		return "/data"
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".agentfacade")
+}

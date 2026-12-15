@@ -57,6 +57,21 @@ type PluginLister interface {
 type Server struct {
 	Providers ProviderReader
 	Plugins   PluginLister
+	// RestartHook, when set, replaces the process exit RestartSystem
+	// performs after 500ms (tests / embedded runs that must not die).
+	// Nil keeps TS behavior: os.Exit(0), container restarts the process.
+	RestartHook func()
+}
+
+// ServiceVersion is the gateway version GetSystemStatus reports. TS
+// reads package.json at call time (serviceVersion); the Go binary
+// stamps it at build time instead (ldflags -X), defaulting to empty —
+// the panel shows what it gets. Deviation recorded: build-side owns
+// stamping; this face never guesses.
+var ServiceVersion string
+
+func serviceVersion() string {
+	return ServiceVersion
 }
 
 // NewServer builds the Connect handler for AdminService from deps and

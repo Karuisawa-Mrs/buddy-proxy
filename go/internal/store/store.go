@@ -6,6 +6,7 @@
 package store
 
 import (
+	"encoding/json"
 	"context"
 	"database/sql"
 	_ "embed"
@@ -494,4 +495,959 @@ func (s *Store) DeleteProviderCredentials(ctx context.Context, id string) (int, 
 		removed += int(n)
 	}
 	return removed, nil
+}
+
+// ── 平台面（admin 收尾：open-platforms + platform_policy + session_map） ──
+
+// PlatformRow is one platform-table row (TS OpenPlatformRow,
+// open-platforms.ts). Models is the stored JSON verbatim
+// ({items,traits,fetchedAt}); Headers the stored JSON verbatim.
+type PlatformRow struct {
+	ID               string
+	Label            string
+	BaseURL          string
+	Models           string
+	TraitsFromCommon bool
+	Kind             string
+	Region           string
+	Headers          string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// platformCols is the shared SELECT column list (TS listOpenPlatforms).
+const platformCols = `id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at`
+
+func scanPlatformRow(sc interface{ Scan(...any) error }) (PlatformRow, error) {
+	var r PlatformRow
+	var traits int64
+	var createdAt, updatedAt int64
+	if err := sc.Scan(&r.ID, &r.Label, &r.BaseURL, &r.Models, &traits, &r.Kind, &r.Region, &r.Headers, &createdAt, &updatedAt); err != nil {
+		return PlatformRow{}, err
+	}
+	r.TraitsFromCommon = traits != 0
+	r.CreatedAt = time.UnixMilli(createdAt).UTC()
+	r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+	return r, nil
+}
+
+// ListPlatforms returns every open-platform row ordered by id
+// (TS listOpenPlatforms).
+func (s *Store) ListPlatforms(ctx context.Context) ([]PlatformRow, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+platformCols+" FROM platform ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("store: list platforms: %w", err)
+	}
+	defer rows.Close()
+	out := []PlatformRow{}
+	for rows.Next() {
+		r, err := scanPlatformRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan platform: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list platforms: %w", err)
+	}
+	return out, nil
+}
+
+// GetPlatformFull returns one platform row whole; false when absent.
+func (s *Store) GetPlatformFull(ctx context.Context, id string) (PlatformRow, bool, error) {
+	row := s.db.QueryRowContext(ctx, "SELECT "+platformCols+" FROM platform WHERE id = ?", id)
+	r, err := scanPlatformRow(row)
+	if err == sql.ErrNoRows {
+		return PlatformRow{}, false, nil
+	}
+	if err != nil {
+		return PlatformRow{}, false, fmt.Errorf("store: get platform %q: %w", id, err)
+	}
+	return r, true, nil
+}
+
+// InsertPlatform inserts one platform row (TS createOpenPlatform INSERT).
+// A UNIQUE-violation error surfaces verbatim (callers map it to
+// PLATFORM_ALREADY_EXISTS, TS open-platforms.ts INSERT catch).
+func (s *Store) InsertPlatform(ctx context.Context, r PlatformRow) error {
+	traits := int64(0)
+	if r.TraitsFromCommon {
+		traits = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO platform (id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Label, r.BaseURL, r.Models, traits, r.Kind, r.Region, r.Headers,
+		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: insert platform %q: %w", r.ID, err)
+	}
+	return nil
+}
+
+// UpdatePlatformRow updates label/base_url/traits/headers/updated_at
+// (TS updateOpenPlatform UPDATE; kind is never in the SET).
+func (s *Store) UpdatePlatformRow(ctx context.Context, r PlatformRow) error {
+	traits := int64(0)
+	if r.TraitsFromCommon {
+		traits = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE platform SET label = ?, base_url = ?, traits_from_common = ?,
+			headers = ?, updated_at = ? WHERE id = ?`,
+		r.Label, r.BaseURL, traits, r.Headers, r.UpdatedAt.UnixMilli(), r.ID)
+	if err != nil {
+		return fmt.Errorf("store: update platform %q: %w", r.ID, err)
+	}
+	return nil
+}
+
+// UpdatePlatformModels replaces the stored catalog JSON (TS
+// syncPlatformModels UPDATE; updated_at moves only when content changes —
+// the caller passes the already-decided updated_at).
+func (s *Store) UpdatePlatformModels(ctx context.Context, id, models string, updatedAt time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE platform SET models = ?, updated_at = ? WHERE id = ?",
+		models, updatedAt.UnixMilli(), id)
+	if err != nil {
+		return fmt.Errorf("store: sync platform models %q: %w", id, err)
+	}
+	return nil
+}
+
+// DeletePlatformRow deletes one platform row inside BEGIN IMMEDIATE with
+// the existence re-read (TS deleteOpenPlatform). Missing → (false, nil).
+func (s *Store) DeletePlatformRow(ctx context.Context, id string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("store: delete platform begin: %w", err)
+	}
+	defer tx.Rollback()
+	var one int
+	err = tx.QueryRowContext(ctx, "SELECT 1 FROM platform WHERE id = ?", id).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: delete platform %q: %w", id, err)
+	}
+	res, err := tx.ExecContext(ctx, "DELETE FROM platform WHERE id = ?", id)
+	if err != nil {
+		return false, fmt.Errorf("store: delete platform %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: delete platform %q: %w", id, err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: delete platform commit: %w", err)
+	}
+	return true, nil
+}
+
+// SetPlatformPolicy writes one platform_policy row (TS setPlatformPolicy).
+func (s *Store) SetPlatformPolicy(ctx context.Context, platform, policy string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO platform_policy (platform, policy, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(platform) DO UPDATE SET policy = excluded.policy,
+			updated_at = excluded.updated_at`,
+		platform, policy, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: set platform policy %q: %w", platform, err)
+	}
+	return nil
+}
+
+// GetPlatformPolicy reads one platform's policy word; "" when no row.
+func (s *Store) GetPlatformPolicy(ctx context.Context, platform string) (string, error) {
+	var p string
+	err := s.db.QueryRowContext(ctx,
+		"SELECT policy FROM platform_policy WHERE platform = ?", platform).Scan(&p)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: get platform policy %q: %w", platform, err)
+	}
+	return p, nil
+}
+
+// ListPlatformPolicies returns every platform_policy row (TS platformsOf).
+func (s *Store) ListPlatformPolicies(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT platform, policy FROM platform_policy")
+	if err != nil {
+		return nil, fmt.Errorf("store: list platform policies: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var platform, policy string
+		if err := rows.Scan(&platform, &policy); err != nil {
+			return nil, fmt.Errorf("store: scan platform policy: %w", err)
+		}
+		out[platform] = policy
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list platform policies: %w", err)
+	}
+	return out, nil
+}
+
+// DeletePlatformPolicy removes one platform_policy row (TS forgetPlatformPolicy).
+func (s *Store) DeletePlatformPolicy(ctx context.Context, platform string) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM platform_policy WHERE platform = ?", platform); err != nil {
+		return fmt.Errorf("store: delete platform policy %q: %w", platform, err)
+	}
+	return nil
+}
+
+// DeleteSessionMapByUpstream deletes every session_map row of one
+// upstream (TS forgetUpstreamSessions); returns rows removed.
+func (s *Store) DeleteSessionMapByUpstream(ctx context.Context, upstream string) (int, error) {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM session_map WHERE upstream = ?", upstream)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete session map %q: %w", upstream, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete session map %q: %w", upstream, err)
+	}
+	return int(n), nil
+}
+
+// ListSessionMap returns every session_map row (provider-session views /
+// blockers); ordered by upstream, client_session_id.
+type SessionMapRow struct {
+	Upstream        string
+	ClientSessionID string
+	SessionID       string
+	CreatedAt       time.Time
+}
+
+func (s *Store) ListSessionMap(ctx context.Context) ([]SessionMapRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT upstream, client_session_id, session_id, created_at FROM session_map ORDER BY upstream, client_session_id")
+	if err != nil {
+		return nil, fmt.Errorf("store: list session map: %w", err)
+	}
+	defer rows.Close()
+	out := []SessionMapRow{}
+	for rows.Next() {
+		var r SessionMapRow
+		var createdAt int64
+		if err := rows.Scan(&r.Upstream, &r.ClientSessionID, &r.SessionID, &createdAt); err != nil {
+			return nil, fmt.Errorf("store: scan session map: %w", err)
+		}
+		r.CreatedAt = time.UnixMilli(createdAt).UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list session map: %w", err)
+	}
+	return out, nil
+}
+
+// ── 发布模型（aggregate_* 三表，TS catalog/aggregate.ts） ──
+
+// AggregateModelRow mirrors one aggregate_model row plus its targets
+// (TS AggregateModel). Nullable columns ride as pointers: nil = inherit.
+type AggregateModelRow struct {
+	ID              string
+	DisplayName     string
+	Enabled         bool
+	Strategy        string
+	ContextWindow   *int64
+	MaxOutputTokens *int64
+	Reasoning       *bool
+	ToolCall        *bool
+	EffortOptions   []string // nil = inherit (NULL or [])
+	Targets         []AggregateTargetRow
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// AggregateTargetRow mirrors one aggregate_target row
+// (TS AggregateTarget with DB position kept).
+type AggregateTargetRow struct {
+	Group         string
+	UpstreamModel string
+	Weight        int64
+	Position      int64
+	Enabled       bool
+}
+
+// AggregateUsageRow mirrors one aggregate_usage row (TS AggregateUsage).
+type AggregateUsageRow struct {
+	ModelID         string
+	Group           string
+	UpstreamModel   string
+	Requests        int64
+	Succeeded       int64
+	Failed          int64
+	PromptTokens    int64
+	CompletionTokens int64
+	LastUsedAt      time.Time
+}
+
+// ListAggregateModels returns every published model ordered by id with
+// targets ordered by weight DESC, upstream_model (TS listAggregateModels).
+func (s *Store) ListAggregateModels(ctx context.Context) ([]AggregateModelRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, display_name, enabled, strategy, context_window, max_output_tokens,
+			reasoning, tool_call, effort_options, created_at, updated_at
+		FROM aggregate_model ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list aggregate models: %w", err)
+	}
+	defer rows.Close()
+	out := []AggregateModelRow{}
+	for rows.Next() {
+		var r AggregateModelRow
+		var enabled int64
+		var cw, mo, rs, tc sql.NullInt64
+		var effort sql.NullString
+		var createdAt, updatedAt int64
+		if err := rows.Scan(&r.ID, &r.DisplayName, &enabled, &r.Strategy, &cw, &mo, &rs, &tc, &effort, &createdAt, &updatedAt); err != nil {
+			return nil, fmt.Errorf("store: scan aggregate model: %w", err)
+		}
+		r.Enabled = enabled != 0
+		if cw.Valid {
+			v := cw.Int64
+			r.ContextWindow = &v
+		}
+		if mo.Valid {
+			v := mo.Int64
+			r.MaxOutputTokens = &v
+		}
+		if rs.Valid {
+			v := rs.Int64 != 0
+			r.Reasoning = &v
+		}
+		if tc.Valid {
+			v := tc.Int64 != 0
+			r.ToolCall = &v
+		}
+		r.EffortOptions = parseEffortOptionsCol(effort)
+		r.CreatedAt = time.UnixMilli(createdAt).UTC()
+		r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list aggregate models: %w", err)
+	}
+	targets, err := s.listAggregateTargets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if ts, ok := targets[out[i].ID]; ok {
+			out[i].Targets = ts
+		} else {
+			out[i].Targets = []AggregateTargetRow{}
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) listAggregateTargets(ctx context.Context) (map[string][]AggregateTargetRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT model_id, group_name, upstream_model, weight, position, enabled
+		FROM aggregate_target ORDER BY model_id, weight DESC, upstream_model`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list aggregate targets: %w", err)
+	}
+	defer rows.Close()
+	out := map[string][]AggregateTargetRow{}
+	for rows.Next() {
+		var modelID string
+		var t AggregateTargetRow
+		var enabled int64
+		if err := rows.Scan(&modelID, &t.Group, &t.UpstreamModel, &t.Weight, &t.Position, &enabled); err != nil {
+			return nil, fmt.Errorf("store: scan aggregate target: %w", err)
+		}
+		t.Enabled = enabled != 0
+		out[modelID] = append(out[modelID], t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list aggregate targets: %w", err)
+	}
+	return out, nil
+}
+
+// GetAggregateModel returns one published model with targets, or false.
+func (s *Store) GetAggregateModel(ctx context.Context, id string) (AggregateModelRow, bool, error) {
+	all, err := s.ListAggregateModels(ctx)
+	if err != nil {
+		return AggregateModelRow{}, false, err
+	}
+	for _, m := range all {
+		if m.ID == id {
+			return m, true, nil
+		}
+	}
+	return AggregateModelRow{}, false, nil
+}
+
+// SaveAggregateModel upserts one model plus replaces its targets in one
+// transaction (TS saveAggregateModel; created_at preserved on update).
+func (s *Store) SaveAggregateModel(ctx context.Context, m AggregateModelRow) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: save aggregate model: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	var createdAt int64
+	err = tx.QueryRowContext(ctx, "SELECT created_at FROM aggregate_model WHERE id = ?", m.ID).Scan(&createdAt)
+	if err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("store: save aggregate model %q: %w", m.ID, err)
+	}
+	if err == sql.ErrNoRows {
+		createdAt = now.UnixMilli()
+	}
+	enabled := int64(0)
+	if m.Enabled {
+		enabled = 1
+	}
+	var cw, mo, rs, tc any
+	if m.ContextWindow != nil {
+		cw = *m.ContextWindow
+	}
+	if m.MaxOutputTokens != nil {
+		mo = *m.MaxOutputTokens
+	}
+	if m.Reasoning != nil {
+		if *m.Reasoning {
+			rs = int64(1)
+		} else {
+			rs = int64(0)
+		}
+	}
+	if m.ToolCall != nil {
+		if *m.ToolCall {
+			tc = int64(1)
+		} else {
+			tc = int64(0)
+		}
+	}
+	var effort any
+	if effortsJSON(m.EffortOptions) != "" {
+		effort = effortsJSON(m.EffortOptions)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO aggregate_model (id, display_name, enabled, strategy, context_window, max_output_tokens,
+			reasoning, tool_call, effort_options, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name,
+			enabled = excluded.enabled, strategy = excluded.strategy,
+			context_window = excluded.context_window, max_output_tokens = excluded.max_output_tokens,
+			reasoning = excluded.reasoning, tool_call = excluded.tool_call,
+			effort_options = excluded.effort_options, updated_at = excluded.updated_at`,
+		m.ID, m.DisplayName, enabled, m.Strategy, cw, mo, rs, tc, effort, createdAt, now.UnixMilli()); err != nil {
+		return fmt.Errorf("store: save aggregate model %q: %w", m.ID, err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM aggregate_target WHERE model_id = ?", m.ID); err != nil {
+		return fmt.Errorf("store: save aggregate model %q: %w", m.ID, err)
+	}
+	for i, t := range m.Targets {
+		tenabled := int64(0)
+		if t.Enabled {
+			tenabled = 1
+		}
+		pos := t.Position
+		if i > 0 && t.Position == 0 {
+			pos = int64(i)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO aggregate_target (model_id, group_name, upstream_model, weight, position, enabled)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			m.ID, t.Group, t.UpstreamModel, t.Weight, pos, tenabled); err != nil {
+			return fmt.Errorf("store: save aggregate target %q: %w", m.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: save aggregate model commit: %w", err)
+	}
+	return nil
+}
+
+// DeleteAggregateModel removes a model and its targets (TS
+// deleteAggregateModel; usage rows stay — TS leaves them too).
+func (s *Store) DeleteAggregateModel(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: delete aggregate model %q: %w", id, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM aggregate_target WHERE model_id = ?", id); err != nil {
+		return fmt.Errorf("store: delete aggregate model %q: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM aggregate_model WHERE id = ?", id); err != nil {
+		return fmt.Errorf("store: delete aggregate model %q: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: delete aggregate model commit: %w", err)
+	}
+	return nil
+}
+
+// ListAggregateUsage returns every traffic counter, requests DESC
+// (TS listAggregateUsage).
+func (s *Store) ListAggregateUsage(ctx context.Context) ([]AggregateUsageRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT model_id, group_name, upstream_model, requests, succeeded, failed,
+			prompt_tokens, completion_tokens, last_used_at
+		FROM aggregate_usage ORDER BY requests DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list aggregate usage: %w", err)
+	}
+	defer rows.Close()
+	out := []AggregateUsageRow{}
+	for rows.Next() {
+		var r AggregateUsageRow
+		var lastUsed int64
+		if err := rows.Scan(&r.ModelID, &r.Group, &r.UpstreamModel, &r.Requests, &r.Succeeded, &r.Failed, &r.PromptTokens, &r.CompletionTokens, &lastUsed); err != nil {
+			return nil, fmt.Errorf("store: scan aggregate usage: %w", err)
+		}
+		r.LastUsedAt = time.UnixMilli(lastUsed).UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list aggregate usage: %w", err)
+	}
+	return out, nil
+}
+
+// ── 人工模型元数据（platform_model_override，TS catalog/model-overrides.ts） ──
+
+// OverrideRow mirrors one platform_model_override row: Data is the
+// stored JSON verbatim (only written fields; id lives in the column).
+type OverrideRow struct {
+	PlatformID string
+	ModelID    string
+	Data       string
+}
+
+// ListOverrides returns one platform's override rows ordered by
+// model_id (TS listModelOverrides); broken rows read as absent in the
+// caller (TS readRow skips them — the admin face keeps the JSON and
+// lets the proto mapper decide).
+func (s *Store) ListOverrides(ctx context.Context, platformID string) ([]OverrideRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT platform_id, model_id, data FROM platform_model_override
+		WHERE platform_id = ? ORDER BY model_id`, platformID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list overrides %q: %w", platformID, err)
+	}
+	defer rows.Close()
+	out := []OverrideRow{}
+	for rows.Next() {
+		var r OverrideRow
+		if err := rows.Scan(&r.PlatformID, &r.ModelID, &r.Data); err != nil {
+			return nil, fmt.Errorf("store: scan override: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list overrides %q: %w", platformID, err)
+	}
+	return out, nil
+}
+
+// UpsertOverrides writes a batch of override rows in one transaction
+// (TS upsertModelOverrides: INSERT ON CONFLICT per row).
+func (s *Store) UpsertOverrides(ctx context.Context, platformID string, rows []OverrideRow) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: upsert overrides %q: %w", platformID, err)
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO platform_model_override (platform_id, model_id, data) VALUES (?, ?, ?)
+		ON CONFLICT(platform_id, model_id) DO UPDATE SET data = excluded.data`)
+	if err != nil {
+		return fmt.Errorf("store: upsert overrides %q: %w", platformID, err)
+	}
+	defer stmt.Close()
+	for _, r := range rows {
+		if _, err := stmt.ExecContext(ctx, platformID, r.ModelID, r.Data); err != nil {
+			return fmt.Errorf("store: upsert override %q/%q: %w", platformID, r.ModelID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: upsert overrides commit: %w", err)
+	}
+	return nil
+}
+
+// DeleteOverride removes one override row; returns rows removed
+// (TS deleteModelOverride).
+func (s *Store) DeleteOverride(ctx context.Context, platformID, modelID string) (int, error) {
+	res, err := s.db.ExecContext(ctx,
+		"DELETE FROM platform_model_override WHERE platform_id = ? AND model_id = ?", platformID, modelID)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete override %q/%q: %w", platformID, modelID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete override %q/%q: %w", platformID, modelID, err)
+	}
+	return int(n), nil
+}
+
+// DeleteOverridesByPlatform removes every override of one platform
+// (TS forgetPlatformModelOverrides); returns rows removed.
+func (s *Store) DeleteOverridesByPlatform(ctx context.Context, platformID string) (int, error) {
+	res, err := s.db.ExecContext(ctx,
+		"DELETE FROM platform_model_override WHERE platform_id = ?", platformID)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete overrides of %q: %w", platformID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete overrides of %q: %w", platformID, err)
+	}
+	return int(n), nil
+}
+
+// ── 用量明细（usage_event，TS store/usage.ts + admin/usage.ts） ──
+
+// UsageEventRow mirrors one usage_event row (TS UsageEvent).
+type UsageEventRow struct {
+	ID              int64
+	Ts              int64
+	Day             string
+	Hour            int64
+	UpstreamID      string
+	UpstreamModel   string
+	AgentModel      string
+	Agent           string
+	SessionID       string
+	ParentSessionID string
+	SessionName     string
+	AgentName       string
+	Client          string
+	Ok              bool
+	Status          int64
+	PromptTokens    int64
+	CompletionTokens int64
+	ReasoningTokens int64
+	LatencyMs       int64
+	Error           string
+	UpstreamStatus  int64
+	UpstreamMessage string
+}
+
+const usageEventCols = `id, ts, day, hour, upstream_id, upstream_model, agent_model, agent,
+	session_id, parent_session_id, session_name, agent_name, client, ok, status,
+	prompt_tokens, completion_tokens, reasoning_tokens, latency_ms, error,
+	upstream_status, upstream_message`
+
+func scanUsageEvent(sc interface{ Scan(...any) error }) (UsageEventRow, error) {
+	var r UsageEventRow
+	var ok int64
+	if err := sc.Scan(&r.ID, &r.Ts, &r.Day, &r.Hour, &r.UpstreamID, &r.UpstreamModel, &r.AgentModel,
+		&r.Agent, &r.SessionID, &r.ParentSessionID, &r.SessionName, &r.AgentName, &r.Client, &ok,
+		&r.Status, &r.PromptTokens, &r.CompletionTokens, &r.ReasoningTokens, &r.LatencyMs, &r.Error,
+		&r.UpstreamStatus, &r.UpstreamMessage); err != nil {
+		return UsageEventRow{}, err
+	}
+	r.Ok = ok != 0
+	return r, nil
+}
+
+// ListUsageEvents returns matching events newest-first (TS listUsage:
+// ORDER BY id DESC; limit applied in SQL here, TS slices after the
+// read — same rows). model matches upstream_model OR agent_model
+// (TS listUsage filter).
+func (s *Store) ListUsageEvents(ctx context.Context, upstreamID, model string, limit int64, beforeID int64, sinceMs int64) ([]UsageEventRow, error) {
+	q := "SELECT " + usageEventCols + " FROM usage_event WHERE 1 = 1"
+	args := []any{}
+	if upstreamID != "" {
+		q += " AND upstream_id = ?"
+		args = append(args, upstreamID)
+	}
+	if model != "" {
+		q += " AND (upstream_model = ? OR agent_model = ?)"
+		args = append(args, model, model)
+	}
+	if sinceMs > 0 {
+		q += " AND ts >= ?"
+		args = append(args, sinceMs)
+	}
+	if beforeID > 0 {
+		q += " AND id < ?"
+		args = append(args, beforeID)
+	}
+	q += " ORDER BY id DESC"
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list usage events: %w", err)
+	}
+	defer rows.Close()
+	out := []UsageEventRow{}
+	for rows.Next() {
+		r, err := scanUsageEvent(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan usage event: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list usage events: %w", err)
+	}
+	return out, nil
+}
+
+// UpstreamErrorGroupRow is one aggregated upstream-refusal group
+// (TS UpstreamErrorGroup stored rows; kind classification stays in the
+// admin face — the single table, usage.ts:306).
+type UpstreamErrorGroupRow struct {
+	UpstreamID      string
+	Model           string
+	UpstreamStatus  int64
+	Message         string
+	Count           int64
+	FirstTs         int64
+	LastTs          int64
+}
+
+// ListUpstreamErrorGroups aggregates failures (ok = 0, upstream_status
+// non-zero) by upstream/model/status/message inside the window
+// (TS listUpstreamErrorGroups: GROUP BY ... ORDER BY count DESC LIMIT).
+func (s *Store) ListUpstreamErrorGroups(ctx context.Context, sinceMs int64, limit int64) ([]UpstreamErrorGroupRow, error) {
+	q := `SELECT upstream_id, upstream_model, upstream_status, upstream_message,
+		COUNT(*), MIN(ts), MAX(ts) FROM usage_event
+		WHERE ok = 0 AND upstream_status <> 0`
+	args := []any{}
+	if sinceMs > 0 {
+		q += " AND ts >= ?"
+		args = append(args, sinceMs)
+	}
+	q += ` GROUP BY upstream_id, upstream_model, upstream_status, upstream_message
+		ORDER BY COUNT(*) DESC, upstream_id, upstream_model, upstream_status`
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list upstream error groups: %w", err)
+	}
+	defer rows.Close()
+	out := []UpstreamErrorGroupRow{}
+	for rows.Next() {
+		var r UpstreamErrorGroupRow
+		if err := rows.Scan(&r.UpstreamID, &r.Model, &r.UpstreamStatus, &r.Message, &r.Count, &r.FirstTs, &r.LastTs); err != nil {
+			return nil, fmt.Errorf("store: scan upstream error group: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list upstream error groups: %w", err)
+	}
+	return out, nil
+}
+
+// PruneUsageOlderThan deletes events older than the given instant
+// (TS pruneUsage: ts < now - days).
+func (s *Store) PruneUsageOlderThan(ctx context.Context, beforeMs int64) (int, error) {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM usage_event WHERE ts < ?", beforeMs)
+	if err != nil {
+		return 0, fmt.Errorf("store: prune usage: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: prune usage: %w", err)
+	}
+	return int(n), nil
+}
+
+// ── 配置覆盖与缓存（config / cache 表，TS store/index.ts + system/config.ts） ──
+
+// ConfigRow is one config-table row (TS listConfig rows).
+type ConfigRow struct {
+	Key       string
+	Value     string
+	UpdatedAt time.Time
+}
+
+// ListConfigRows returns every config override ordered by key
+// (TS listConfig).
+func (s *Store) ListConfigRows(ctx context.Context) ([]ConfigRow, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT key, value, updated_at FROM config ORDER BY key")
+	if err != nil {
+		return nil, fmt.Errorf("store: list config: %w", err)
+	}
+	defer rows.Close()
+	out := []ConfigRow{}
+	for rows.Next() {
+		var r ConfigRow
+		var updatedAt int64
+		if err := rows.Scan(&r.Key, &r.Value, &updatedAt); err != nil {
+			return nil, fmt.Errorf("store: scan config: %w", err)
+		}
+		r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list config: %w", err)
+	}
+	return out, nil
+}
+
+// SetConfigValue writes one config override (TS configOverride).
+func (s *Store) SetConfigValue(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO config (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+			updated_at = excluded.updated_at`,
+		key, value, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: set config %q: %w", key, err)
+	}
+	return nil
+}
+
+// DeleteConfigValue removes one config override (TS configClear).
+func (s *Store) DeleteConfigValue(ctx context.Context, key string) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM config WHERE key = ?", key); err != nil {
+		return fmt.Errorf("store: clear config %q: %w", key, err)
+	}
+	return nil
+}
+
+// CacheRow is one cache-table row (TS cache rows: id/data/at).
+type CacheRow struct {
+	ID   string
+	Data string
+	At   time.Time
+}
+
+// GetCache reads one cache row by id; false when absent.
+func (s *Store) GetCache(ctx context.Context, id string) (CacheRow, bool, error) {
+	var r CacheRow
+	var at int64
+	err := s.db.QueryRowContext(ctx, "SELECT id, data, at FROM cache WHERE id = ?", id).Scan(&r.ID, &r.Data, &at)
+	if err == sql.ErrNoRows {
+		return CacheRow{}, false, nil
+	}
+	if err != nil {
+		return CacheRow{}, false, fmt.Errorf("store: get cache %q: %w", id, err)
+	}
+	r.At = time.UnixMilli(at).UTC()
+	return r, true, nil
+}
+
+// ListCacheByPrefix returns every cache row whose id starts with prefix
+// (TS listCached prefix scan).
+func (s *Store) ListCacheByPrefix(ctx context.Context, prefix string) ([]CacheRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, data, at FROM cache
+		WHERE substr(id, 1, ?) = ? ORDER BY id`, len(prefix), prefix)
+	if err != nil {
+		return nil, fmt.Errorf("store: list cache %q: %w", prefix, err)
+	}
+	defer rows.Close()
+	out := []CacheRow{}
+	for rows.Next() {
+		var r CacheRow
+		var at int64
+		if err := rows.Scan(&r.ID, &r.Data, &at); err != nil {
+			return nil, fmt.Errorf("store: scan cache: %w", err)
+		}
+		r.At = time.UnixMilli(at).UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list cache %q: %w", prefix, err)
+	}
+	return out, nil
+}
+
+// SetCache writes one cache row whole (TS setCached).
+func (s *Store) SetCache(ctx context.Context, id, data string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO cache (id, data, at) VALUES (?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET data = excluded.data, at = excluded.at`,
+		id, data, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: set cache %q: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteCache removes one cache row (TS deleteCached).
+func (s *Store) DeleteCache(ctx context.Context, id string) (int, error) {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM cache WHERE id = ?", id)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete cache %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete cache %q: %w", id, err)
+	}
+	return int(n), nil
+}
+
+func parseEffortOptionsCol(v sql.NullString) []string {
+	if !v.Valid || v.String == "" {
+		return nil
+	}
+	var arr []string
+	if err := json.Unmarshal([]byte(v.String), &arr); err != nil || len(arr) == 0 {
+		return nil
+	}
+	return arr
+}
+
+func effortsJSON(efforts []string) string {
+	if len(efforts) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(efforts)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// CooldownRow mirrors one cooldown-table row (TS cooldowns).
+type CooldownRow struct {
+	ProviderID string
+	UntilMs    int64
+	Reason     string
+	UpdatedAt  time.Time
+}
+
+// Cooldowns returns every cooling account keyed by provider id
+// (TS coolingAccounts / cooldown detail reads).
+func (s *Store) Cooldowns(ctx context.Context) (map[string]CooldownRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT provider_id, until_ms, reason, updated_at FROM cooldown")
+	if err != nil {
+		return nil, fmt.Errorf("store: list cooldowns: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]CooldownRow{}
+	for rows.Next() {
+		var r CooldownRow
+		var updatedAt int64
+		if err := rows.Scan(&r.ProviderID, &r.UntilMs, &r.Reason, &updatedAt); err != nil {
+			return nil, fmt.Errorf("store: scan cooldown: %w", err)
+		}
+		r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+		out[r.ProviderID] = r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list cooldowns: %w", err)
+	}
+	return out, nil
 }

@@ -1,0 +1,491 @@
+package admin
+
+// benefits.go — the quota/benefit read face of AdminService (收尾单):
+// GetBalance / GetBenefitStatus / RunBenefitNow.
+//
+// Semantics follow the TS faces:
+//   - lib/admin/service/balance.ts — balanceScope (platform id → all
+//     its accounts; account id → that one; blank → all), numeric rows
+//     first, conclusion-only rows after (missing / unauthorized /
+//     rate_limited / unknown still answered, never a bare zero row).
+//   - lib/admin/service/quota-view.ts quotaMessage — the wire shape;
+//     lib/platform/quota-state.ts quotaConclusionOf — state +
+//     recoverAt + message from the health snapshot probe.
+//   - lib/admin/service/benefits.ts — getBenefitStatus (only accounts
+//     whose kind registers benefits; never-asked reads UNKNOWN),
+//     runBenefitNow (runs once, flattens reports).
+//   - lib/runtime/benefits.ts — platformHasBenefits (kind.benefits),
+//     benefitUpstreams (enabled + hasBenefits, BENEFITS_DISABLED off).
+//
+// The Go health snapshot does not exist yet (snapshot order): quota
+// probes are read from the cache table's quota:<accountId> rows the
+// periodic sweeper writes, and benefit outcomes live in this
+// process's lastRun (TS keeps the same in-memory shape). Reads never
+// probe an upstream (派单 discipline for the benefit/usage faces) —
+// except RunBenefitNow, whose whole job is to run the check-in once
+// through the plugin benefits hook (TS runOnce), which is exactly
+// what TS does on this RPC.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect"
+
+	adminv1 "agentfacade/gen/agentfacade/admin/v1"
+	"agentfacade/internal/store"
+)
+
+// benefitsStore is the store face these RPCs forward to.
+type benefitsStore interface {
+	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
+	GetProvider(ctx context.Context, id string) (store.ProviderRow, bool, error)
+	GetCache(ctx context.Context, id string) (store.CacheRow, bool, error)
+	ListCacheByPrefix(ctx context.Context, prefix string) ([]store.CacheRow, error)
+	ListPlatforms(ctx context.Context) ([]store.PlatformRow, error)
+	GetPlatformFull(ctx context.Context, id string) (store.PlatformRow, bool, error)
+	Cooldowns(ctx context.Context) (map[string]store.CooldownRow, error)
+}
+
+func (s *service) benefitsStoreOf() benefitsStore {
+	st, ok := s.deps.Providers.(benefitsStore)
+	if !ok {
+		return nil
+	}
+	return st
+}
+
+// benefitKinds are the kinds whose registry row carries benefits
+// (TS kind.benefits — MiniMax check-in). Dialog kinds (open platforms)
+// never register it.
+var benefitKinds = map[string]bool{
+	"minimax": true,
+}
+
+func kindWordOfRow(row store.ProviderRow) string {
+	kind := strings.ToLower(strings.TrimSpace(row.Kind))
+	if kind == "" {
+		if p, ok := presetOf(row.Platform); ok {
+			kind = p.Kind
+		}
+	}
+	return kind
+}
+
+func platformHasBenefits(row store.ProviderRow) bool {
+	return benefitKinds[kindWordOfRow(row)]
+}
+
+// ── benefit lastRun (in-memory, TS benefits.lastRun) ──
+
+type benefitOutcome struct {
+	Upstream          string   `json:"upstream"`
+	Ok                bool     `json:"ok"`
+	Credits           int32    `json:"credits"`
+	Report            []string `json:"report"`
+	At                string   `json:"at"`
+	SignedIn          bool     `json:"signedIn"`
+	NoDailyCheckin    bool     `json:"noDailyCheckin"`
+	StatusUnavailable bool     `json:"statusUnavailable"`
+}
+
+var benefitLastRun = struct {
+	mu       sync.Mutex
+	outcomes []benefitOutcome
+}{}
+
+func setBenefitOutcomes(outcomes []benefitOutcome) {
+	benefitLastRun.mu.Lock()
+	defer benefitLastRun.mu.Unlock()
+	benefitLastRun.outcomes = outcomes
+}
+
+func getBenefitOutcomes() []benefitOutcome {
+	benefitLastRun.mu.Lock()
+	defer benefitLastRun.mu.Unlock()
+	return append([]benefitOutcome(nil), benefitLastRun.outcomes...)
+}
+
+// GetBenefitStatus reports the last run's outcomes per
+// benefits-bearing account (TS getBenefitStatus).
+func (s *service) GetBenefitStatus(
+	ctx context.Context,
+	req *connect.Request[adminv1.GetBenefitStatusRequest],
+) (*connect.Response[adminv1.GetBenefitStatusResponse], error) {
+	st := s.benefitsStoreOf()
+	if st == nil {
+		return connect.NewResponse(&adminv1.GetBenefitStatusResponse{Benefits: []*adminv1.BenefitStatus{}}), nil
+	}
+	rows, err := st.ListProviders(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	outcomes := getBenefitOutcomes()
+	byUpstream := map[string]benefitOutcome{}
+	for _, o := range outcomes {
+		byUpstream[o.Upstream] = o
+	}
+	out := &adminv1.GetBenefitStatusResponse{Benefits: []*adminv1.BenefitStatus{}}
+	for _, row := range rows {
+		if !platformHasBenefits(row) {
+			continue
+		}
+		outcome, ok := byUpstream[row.ID]
+		if !ok {
+			out.Benefits = append(out.Benefits, &adminv1.BenefitStatus{
+				UpstreamId: row.Platform, AccountId: row.ID,
+				Summary: "今日签到状态未知", Lines: []string{},
+				CheckedAt: 0, Credits: 0, Ok: false,
+				CheckinState: adminv1.CheckinState_CHECKIN_STATE_UNKNOWN,
+			})
+			continue
+		}
+		summary := benefitSummaryOf(outcome)
+		state := benefitCheckinStateOf(outcome)
+		var checkedAt int64
+		if t, err := time.Parse(time.RFC3339, outcome.At); err == nil {
+			checkedAt = t.UnixMilli()
+		}
+		out.Benefits = append(out.Benefits, &adminv1.BenefitStatus{
+			UpstreamId: row.Platform, AccountId: row.ID,
+			Summary: summary, Lines: append([]string(nil), outcome.Report...),
+			CheckedAt: checkedAt, Credits: outcome.Credits, Ok: outcome.Ok,
+			CheckinState: state,
+		})
+	}
+	return connect.NewResponse(out), nil
+}
+
+// benefitSummaryOf is TS's six-answer summary (service/benefits.ts).
+func benefitSummaryOf(o benefitOutcome) string {
+	switch {
+	case !o.Ok:
+		return "签到未成功"
+	case o.StatusUnavailable:
+		return "今日签到状态未知"
+	case o.NoDailyCheckin:
+		return "今日无签到"
+	case o.SignedIn && o.Credits > 0:
+		return fmt.Sprintf("今日已签到 +%d", o.Credits)
+	case o.SignedIn:
+		return "今日已签到"
+	default:
+		return "今日尚未签到"
+	}
+}
+
+func benefitCheckinStateOf(o benefitOutcome) adminv1.CheckinState {
+	switch {
+	case !o.Ok, o.StatusUnavailable:
+		return adminv1.CheckinState_CHECKIN_STATE_UNKNOWN
+	case o.NoDailyCheckin:
+		return adminv1.CheckinState_CHECKIN_STATE_NOT_SIGNED
+	case o.SignedIn:
+		return adminv1.CheckinState_CHECKIN_STATE_SIGNED
+	default:
+		return adminv1.CheckinState_CHECKIN_STATE_NOT_SIGNED
+	}
+}
+
+// RunBenefitNow runs one check-in round now (TS runOnce): every
+// enabled benefits-bearing account through its plugin benefits hook.
+// BENEFITS_DISABLED short-circuits to an empty round (TS
+// benefitUpstreams returns []), which answers ok=false with no lines
+// — TS answers ok = len>0 && every ok, so an empty round is false.
+func (s *service) RunBenefitNow(
+	ctx context.Context,
+	req *connect.Request[adminv1.RunBenefitNowRequest],
+) (*connect.Response[adminv1.RunBenefitNowResponse], error) {
+	st := s.benefitsStoreOf()
+	if st == nil {
+		return connect.NewResponse(&adminv1.RunBenefitNowResponse{Ok: false, Lines: []string{}}), nil
+	}
+	if raw, _ := resolveSetting(userSettingByKey["BENEFITS_DISABLED"], map[string]string{}); raw != "" {
+		if b, ok := parseBoolValue(raw); ok && b {
+			setBenefitOutcomes(nil)
+			return connect.NewResponse(&adminv1.RunBenefitNowResponse{Ok: false, Lines: []string{}}), nil
+		}
+	}
+	rows, err := st.ListProviders(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	var outcomes []benefitOutcome
+	for _, row := range rows {
+		if !row.Enabled || !platformHasBenefits(row) {
+			continue
+		}
+		o := s.runOneBenefit(ctx, row)
+		outcomes = append(outcomes, o)
+	}
+	setBenefitOutcomes(outcomes)
+	ok := len(outcomes) > 0
+	for _, o := range outcomes {
+		if !o.Ok {
+			ok = false
+		}
+	}
+	lines := []string{}
+	for _, o := range outcomes {
+		lines = append(lines, fmt.Sprintf("[%s] %s", o.Upstream, strings.Join(o.Report, "；")))
+	}
+	return connect.NewResponse(&adminv1.RunBenefitNowResponse{Ok: ok, Lines: lines}), nil
+}
+
+func (s *service) runOneBenefit(ctx context.Context, row store.ProviderRow) benefitOutcome {
+	loadErr := benefitOutcome{
+		Upstream: row.ID, Ok: false, Credits: 0,
+		Report: []string{"未找到登录态"}, At: time.Now().UTC().Format(time.RFC3339),
+	}
+	caller, ok := s.deps.Plugins.(pluginCaller)
+	if !ok || caller == nil || !s.hasPlugin(kindWordOfRow(row)) {
+		return loadErr
+	}
+	raw, err := caller.CallForAccount(ctx, kindWordOfRow(row), row.ID, "benefits", map[string]any{
+		"accountId": row.ID, "id": row.ID,
+	})
+	if err != nil {
+		return benefitOutcome{
+			Upstream: row.ID, Ok: false, Credits: 0,
+			Report: []string{scrubCredentialText(err.Error(), nil)}, At: time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+	var o benefitOutcome
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return loadErr
+	}
+	if o.Upstream == "" {
+		o.Upstream = row.ID
+	}
+	if o.At == "" {
+		o.At = time.Now().UTC().Format(time.RFC3339)
+	}
+	return o
+}
+
+// ── GetBalance (read snapshot only) ──
+
+// quotaProbeRow is the stored probe shape (TS QuotaProbe /
+// QuotaView at the cache seam): numbers when the probe answered,
+// state/message when it concluded without numbers.
+type quotaProbeRow struct {
+	Balance     *balanceSummaryJSON `json:"balance"`
+	Credits     *creditSummaryJSON  `json:"credits"`
+	TokenPlan   *tokenPlanJSON      `json:"tokenPlan"`
+	State       string              `json:"state"`
+	RecoverAtMs int64               `json:"recoverAtMs"`
+	Message     string              `json:"message"`
+}
+
+type balanceSummaryJSON struct {
+	AvailableCny float64             `json:"availableCny"`
+	Currency     string              `json:"currency"`
+	Lots         []balanceLotJSON    `json:"lots"`
+	NextExpiryAt int64               `json:"nextExpiryAt"`
+	ExpiringCny  float64             `json:"expiringCny"`
+}
+
+type balanceLotJSON struct {
+	ID           string  `json:"id"`
+	SourceLabel  string  `json:"sourceLabel"`
+	RemainingCny float64 `json:"remainingCny"`
+	ExpiresAt    int64   `json:"expiresAt"`
+	Status       string  `json:"status"`
+}
+
+type creditSummaryJSON struct {
+	Total     float64         `json:"total"`
+	Used      float64         `json:"used"`
+	Remaining float64         `json:"remaining"`
+	Lots      []creditLotJSON `json:"lots"`
+	Note      string          `json:"note"`
+}
+
+type creditLotJSON struct {
+	ID          string  `json:"id"`
+	SourceLabel string  `json:"sourceLabel"`
+	Remaining   float64 `json:"remaining"`
+	ExpiresAt   int64   `json:"expiresAt"`
+	Status      string  `json:"status"`
+}
+
+type tokenPlanJSON struct {
+	Windows []tokenPlanWindowJSON `json:"windows"`
+}
+
+type tokenPlanWindowJSON struct {
+	Label          string `json:"label"`
+	IntervalPercent int32  `json:"intervalPercent"`
+	WeeklyPercent   int32  `json:"weeklyPercent"`
+	IntervalEndsAt int64  `json:"intervalEndsAt"`
+	WeeklyEndsAt   int64  `json:"weeklyEndsAt"`
+}
+
+// balanceScopeOf is TS balanceScope: platform id → its accounts;
+// account id → that one; blank → all.
+func balanceScopeOf(st benefitsStore, rows []store.ProviderRow, wanted string) []store.ProviderRow {
+	if wanted == "" {
+		return rows
+	}
+	isPlatform := false
+	for _, r := range rows {
+		if r.Platform == wanted {
+			isPlatform = true
+			break
+		}
+	}
+	if isPlatform {
+		out := []store.ProviderRow{}
+		for _, r := range rows {
+			if r.Platform == wanted {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	out := []store.ProviderRow{}
+	for _, r := range rows {
+		if r.ID == wanted {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func quotaProbeOf(ctx context.Context, st benefitsStore, accountID string) *quotaProbeRow {
+	rec, found, err := st.GetCache(ctx, "quota:"+accountID)
+	if err != nil || !found {
+		return nil
+	}
+	var p quotaProbeRow
+	if err := json.Unmarshal([]byte(rec.Data), &p); err != nil {
+		return nil
+	}
+	return &p
+}
+
+// quotaMessageOf is TS quotaMessage (quota-view.ts).
+func quotaMessageOf(row store.ProviderRow, probe *quotaProbeRow) *adminv1.UpstreamQuota {
+	out := &adminv1.UpstreamQuota{
+		UpstreamId: row.Platform, AccountId: row.ID, AccountName: row.Alias,
+	}
+	if probe == nil {
+		return out
+	}
+	out.QuotaState = probe.State
+	out.RecoverAtMs = probe.RecoverAtMs
+	out.Message = probe.Message
+	if probe.Balance != nil {
+		b := &adminv1.BalanceSummary{
+			AvailableCny: probe.Balance.AvailableCny, Currency: probe.Balance.Currency,
+			NextExpiryAt: probe.Balance.NextExpiryAt, ExpiringCny: probe.Balance.ExpiringCny,
+		}
+		for _, lot := range probe.Balance.Lots {
+			b.Lots = append(b.Lots, &adminv1.BalanceLot{
+				Id: lot.ID, SourceLabel: lot.SourceLabel,
+				RemainingCny: lot.RemainingCny, ExpiresAt: lot.ExpiresAt, Status: lot.Status,
+			})
+		}
+		out.Balance = b
+	}
+	if probe.Credits != nil {
+		c := &adminv1.CreditSummary{
+			Total: probe.Credits.Total, Used: probe.Credits.Used,
+			Remaining: probe.Credits.Remaining, Note: probe.Credits.Note,
+		}
+		for _, lot := range probe.Credits.Lots {
+			c.Lots = append(c.Lots, &adminv1.CreditLot{
+				Id: lot.ID, SourceLabel: lot.SourceLabel,
+				Remaining: lot.Remaining, ExpiresAt: lot.ExpiresAt, Status: lot.Status,
+			})
+		}
+		out.Credits = c
+	}
+	if probe.TokenPlan != nil {
+		tp := &adminv1.TokenPlan{}
+		for _, w := range probe.TokenPlan.Windows {
+			tp.Windows = append(tp.Windows, &adminv1.TokenPlanWindow{
+				Label: w.Label, IntervalPercent: w.IntervalPercent,
+				WeeklyPercent: w.WeeklyPercent, IntervalEndsAt: w.IntervalEndsAt,
+				WeeklyEndsAt: w.WeeklyEndsAt,
+			})
+		}
+		out.TokenPlan = tp
+	}
+	return out
+}
+
+// quotaConclusionOf is TS quotaConclusionOf reduced to stored facts:
+// a stored probe answers its state; without one, the store-computable
+// conclusions are missing-credential (no inference slot) only. Other
+// states (blocked/unauthorized/rate_limited/unknown) arrive through
+// the probe row the snapshot sweeper writes — without it, this row
+// reports no quota cell at all (TS: 没结论才不报).
+func (s *service) quotaConclusionOf(ctx context.Context, st benefitsStore, row store.ProviderRow, probe *quotaProbeRow) *adminv1.UpstreamQuota {
+	if probe != nil && (probe.Balance != nil || probe.Credits != nil || probe.TokenPlan != nil) {
+		return quotaMessageOf(row, probe)
+	}
+	// No numbers: answer a conclusion row when one is computable.
+	if probe != nil {
+		return quotaMessageOf(row, probe)
+	}
+	if !s.accountHasInferenceCredential(ctx, row.ID) {
+		// 没填凭据：六种结论里的一种，面板照状态说话。
+		return &adminv1.UpstreamQuota{
+			UpstreamId: row.Platform, AccountId: row.ID, AccountName: row.Alias,
+			QuotaState: "missing", Message: "还没有保存凭据，先填凭据再查额度",
+		}
+	}
+	return nil
+}
+
+// GetBalance answers stored quota snapshots (TS getBalance minus the
+// live refresh: 派单纪律 — reads only snapshots, never triggers an
+// upstream probe; the periodic sweeper owns refresh):
+// numeric rows first, conclusion-only rows after, scoped by
+// upstreamId (platform id or account id).
+func (s *service) GetBalance(
+	ctx context.Context,
+	req *connect.Request[adminv1.GetBalanceRequest],
+) (*connect.Response[adminv1.GetBalanceResponse], error) {
+	st := s.benefitsStoreOf()
+	if st == nil {
+		return connect.NewResponse(&adminv1.GetBalanceResponse{Quotas: []*adminv1.UpstreamQuota{}}), nil
+	}
+	all, err := st.ListProviders(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	rows := balanceScopeOf(st, all, strings.TrimSpace(req.Msg.GetUpstreamId()))
+	quotas := []*adminv1.UpstreamQuota{}
+	withNumbers := map[string]bool{}
+	for _, row := range rows {
+		probe := quotaProbeOf(ctx, st, row.ID)
+		if probe != nil && (probe.Balance != nil || probe.Credits != nil || probe.TokenPlan != nil) {
+			quotas = append(quotas, quotaMessageOf(row, probe))
+			withNumbers[row.ID] = true
+		}
+	}
+	for _, row := range rows {
+		if withNumbers[row.ID] {
+			continue
+		}
+		probe := quotaProbeOf(ctx, st, row.ID)
+		if answer := s.quotaConclusionOf(ctx, st, row, probe); answer != nil {
+			quotas = append(quotas, answer)
+		}
+	}
+	if quotas == nil {
+		quotas = []*adminv1.UpstreamQuota{}
+	}
+	return connect.NewResponse(&adminv1.GetBalanceResponse{Quotas: quotas}), nil
+}
+
+// scrubCredentialText is defined in accounts.go; referenced here for
+// the plugin error path (kept as a compile-time anchor).
+var _ = errors.New

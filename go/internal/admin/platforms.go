@@ -1,0 +1,978 @@
+package admin
+
+// platforms.go — the platform write face of AdminService (收尾单):
+// AddPlatform / UpdatePlatform / DeletePlatform / RefreshPlatformModels /
+// ListProviderKinds / ListPlatformKinds / SetPlatformPolicy.
+//
+// Semantics follow the TS platform surface:
+//   - lib/platform/open-platforms.ts — createOpenPlatform /
+//     updateOpenPlatform / deleteOpenPlatform (+ checkId/checkKind/
+//     checkBaseUrl/normalizeBaseUrl) and the stored models JSON shape.
+//   - lib/upstream/platform-catalog.ts — PLATFORM_KIND_OPTIONS (the three
+//     dialect kinds), SIMULATED_CLIENTS presets, platformCategoryOfKind.
+//   - lib/system/header-templates.ts — validateHeaderTemplates /
+//     parseStoredHeaders / serializeHeaders + caps (20 / 200).
+//   - lib/admin/service/platforms.ts — RPC shapes: Add/Update/Delete are
+//     Connect-error methods (no ok/message cells); SetPlatformPolicy is
+//     ok/message. Delete cascades accounts, policy, overrides, session
+//     map and keeps aggregate targets pointing at the dead platform
+//     (they read "platform disabled" — never invent new rules).
+//   - lib/admin/policy.ts — policy enum ↔ stored word, error text.
+//   - lib/platform/platforms.ts setPlatformPolicy — the support table:
+//     a one-account platform only takes "single". The Go face has no
+//     per-kind policy registry yet (kinds order), so the support check
+//     is: unknown platform words (UNSPECIFIED / out of enum) reject;
+//     known platforms accept all three (TS narrows per-kind; recorded
+//     deviation below).
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"connectrpc.com/connect"
+
+	adminv1 "agentfacade/gen/agentfacade/admin/v1"
+	"agentfacade/internal/store"
+)
+
+// platformStore is the store face the platform RPCs forward to.
+// *store.Store satisfies it.
+type platformStore interface {
+	ListPlatforms(ctx context.Context) ([]store.PlatformRow, error)
+	GetPlatformFull(ctx context.Context, id string) (store.PlatformRow, bool, error)
+	InsertPlatform(ctx context.Context, r store.PlatformRow) error
+	UpdatePlatformRow(ctx context.Context, r store.PlatformRow) error
+	UpdatePlatformModels(ctx context.Context, id, models string, updatedAt time.Time) error
+	DeletePlatformRow(ctx context.Context, id string) (bool, error)
+	SetPlatformPolicy(ctx context.Context, platform, policy string) error
+	GetPlatformPolicy(ctx context.Context, platform string) (string, error)
+	DeletePlatformPolicy(ctx context.Context, platform string) error
+	DeleteOverridesByPlatform(ctx context.Context, platformID string) (int, error)
+	DeleteSessionMapByUpstream(ctx context.Context, upstream string) (int, error)
+	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
+	GetProvider(ctx context.Context, id string) (store.ProviderRow, bool, error)
+	DeleteProviderRow(ctx context.Context, id string) (bool, error)
+	DeleteProviderCredentials(ctx context.Context, id string) (int, error)
+	DeleteCooldown(ctx context.Context, providerID string) error
+	ListAggregateModels(ctx context.Context) ([]store.AggregateModelRow, error)
+}
+
+func (s *service) platformStoreOf() platformStore {
+	st, ok := s.deps.Providers.(platformStore)
+	if !ok {
+		return nil
+	}
+	return st
+}
+
+// ── machine codes (lib/admin/error-codes.ts ADMIN_ERRORS) ──
+
+const (
+	codePlatformIDMissing        = "PLATFORM_ID_MISSING"        // InvalidArgument
+	codePlatformIDInvalid        = "PLATFORM_ID_INVALID"        // InvalidArgument
+	codePlatformIDReserved       = "PLATFORM_ID_RESERVED"       // InvalidArgument
+	codePlatformIDTakenByAccount = "PLATFORM_ID_TAKEN_BY_ACCOUNT" // AlreadyExists
+	codePlatformIDNotPreset      = "PLATFORM_ID_NOT_PRESET"     // InvalidArgument
+	codePlatformAlreadyExists    = "PLATFORM_ALREADY_EXISTS"    // AlreadyExists
+	codePlatformLabelMissing     = "PLATFORM_LABEL_MISSING"     // InvalidArgument
+	codePlatformBaseURLMissing   = "PLATFORM_BASE_URL_MISSING"  // InvalidArgument
+	codePlatformBaseURLInvalid   = "PLATFORM_BASE_URL_INVALID"  // InvalidArgument
+	codePlatformKindUnknown      = "PLATFORM_KIND_UNKNOWN"      // InvalidArgument
+	codePlatformKindNotCreatable = "PLATFORM_KIND_NOT_CREATABLE" // FailedPrecondition
+	codePlatformKindFixed        = "PLATFORM_KIND_FIXED"        // FailedPrecondition
+	codePlatformNotFound         = "PLATFORM_NOT_FOUND"         // NotFound
+	codePlatformWriteFailed      = "PLATFORM_WRITE_FAILED"      // Internal
+	codePlatformHeadersInvalid   = "PLATFORM_HEADERS_INVALID"   // InvalidArgument
+	codePlatformHeadersTooMany   = "PLATFORM_HEADERS_TOO_MANY"  // InvalidArgument
+	codePlatformHeadersNameEmpty = "PLATFORM_HEADERS_NAME_EMPTY" // InvalidArgument
+	codePlatformHeadersNameInvalid = "PLATFORM_HEADERS_NAME_INVALID" // InvalidArgument
+	codePlatformHeadersValueEmpty = "PLATFORM_HEADERS_VALUE_EMPTY" // InvalidArgument
+	codePlatformHeadersValueInvalid = "PLATFORM_HEADERS_VALUE_INVALID" // InvalidArgument
+	codePlatformHeadersValueTooLong = "PLATFORM_HEADERS_VALUE_TOO_LONG" // InvalidArgument
+)
+
+func platErr(codeName string, cc connect.Code, detail string) error {
+	return adminErr(codeName, cc, detail)
+}
+
+// ── kind catalog (platform-catalog.ts) ──
+
+const openPlatformKindName = "openai" // TS OPEN_PLATFORM_KIND_NAME
+
+// creatableKinds is PLATFORM_KIND_OPTIONS: the three dialect kinds a
+// panel may create by hand. Simulated-client kinds go through presets.
+var creatableKinds = []string{"openai", "anthropic", "responses"}
+
+var reservedPlatformIDs = map[string]bool{
+	"v1": true, "admin": true, "health": true, "healthz": true, "metrics": true,
+}
+
+func isSimulatedKind(kind string) bool {
+	for _, p := range presetPlatforms {
+		if p.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func simulatedPresetsOfKind(kind string) []presetPlatform {
+	var out []presetPlatform
+	for _, p := range presetPlatforms {
+		if p.Kind == kind {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// presetRegion mirrors SIMULATED_CLIENTS regions (TS). The Go preset
+// catalog in accounts.go carries id/label/kind only; region words here
+// are the TS table verbatim.
+func presetRegion(id string) string {
+	switch id {
+	case "minimax":
+		return "cn"
+	case "qoder":
+		return "global"
+	case "qoder-cn":
+		return "cn"
+	case "workbuddy-cn":
+		return "cn"
+	case "workbuddy-global":
+		return "global"
+	default:
+		return ""
+	}
+}
+
+// ── header templates (header-templates.ts) ──
+
+const (
+	maxHeaderTemplates      = 20
+	maxHeaderTemplateValue  = 200
+	headerTokenSpecials     = "!#$%&'*+-.^_`|~"
+)
+
+func isHeaderToken(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			strings.ContainsRune(headerTokenSpecials, c)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+type headerTemplate struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// validateHeaderTemplates mirrors TS validateHeaderTemplates over the
+// wire shape (entries already decoded). Errors carry the machine code
+// and the TS sentence ("第 N 条…").
+func validateHeaderTemplates(in []*adminv1.HeaderTemplate) ([]headerTemplate, error) {
+	if len(in) > maxHeaderTemplates {
+		return nil, platErr(codePlatformHeadersTooMany, connect.CodeInvalidArgument,
+			fmt.Sprintf("头模板最多 %d 条，当前 %d 条", maxHeaderTemplates, len(in)))
+	}
+	out := make([]headerTemplate, 0, len(in))
+	for i, t := range in {
+		at := i + 1
+		if t == nil {
+			return nil, platErr(codePlatformHeadersInvalid, connect.CodeInvalidArgument,
+				fmt.Sprintf("第 %d 条头模板不是对象", at))
+		}
+		name := t.GetName()
+		if name == "" {
+			return nil, platErr(codePlatformHeadersNameEmpty, connect.CodeInvalidArgument,
+				fmt.Sprintf("第 %d 条头模板的名字为空", at))
+		}
+		if !isHeaderToken(name) {
+			return nil, platErr(codePlatformHeadersNameInvalid, connect.CodeInvalidArgument,
+				fmt.Sprintf("第 %d 条头模板的名字「%s」不是合法的 RFC 7230 token（不能有空格、冒号或中文）", at, name))
+		}
+		v := t.GetValue()
+		if v == "" {
+			return nil, platErr(codePlatformHeadersValueEmpty, connect.CodeInvalidArgument,
+				fmt.Sprintf("第 %d 条头模板（%s）的值为空", at, name))
+		}
+		if strings.ContainsAny(v, "\r\n") {
+			return nil, platErr(codePlatformHeadersValueInvalid, connect.CodeInvalidArgument,
+				fmt.Sprintf("第 %d 条头模板（%s）的值含换行符", at, name))
+		}
+		if len([]rune(v)) > maxHeaderTemplateValue {
+			return nil, platErr(codePlatformHeadersValueTooLong, connect.CodeInvalidArgument,
+				fmt.Sprintf("第 %d 条头模板（%s）的值超过 %d 字符", at, name, maxHeaderTemplateValue))
+		}
+		out = append(out, headerTemplate{Name: name, Value: v})
+	}
+	return out, nil
+}
+
+// serializeHeaders is TS serializeHeaders (JSON array; empty → "[]").
+func serializeHeaders(ts []headerTemplate) string {
+	if ts == nil {
+		ts = []headerTemplate{}
+	}
+	b, err := json.Marshal(ts)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// parseStoredHeaders is TS parseStoredHeaders: broken data reads empty.
+func parseStoredHeaders(raw string) []headerTemplate {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var arr []headerTemplate
+	if err := json.Unmarshal([]byte(raw), &arr); err != nil {
+		// TS also tolerates a single object; a broken row reads as no
+		// templates either way — keep the empty read.
+		return nil
+	}
+	out := make([]headerTemplate, 0, len(arr))
+	for _, t := range arr {
+		if t.Name != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// ── stored models JSON (open-platforms.ts modelsJson/parseModels) ──
+
+type platformModelsJSON struct {
+	Items     []string               `json:"items"`
+	Traits    map[string]modelTraits `json:"traits"`
+	FetchedAt int64                  `json:"fetchedAt"`
+}
+
+// modelTraits is TS ModelTraits: every field optional, only upstream-
+// reported numbers are written. Kept loose (map) here because the
+// refresh path stores what the upstream reported verbatim.
+type modelTraits map[string]any
+
+func emptyModelsJSON() string {
+	b, _ := json.Marshal(platformModelsJSON{Items: []string{}, Traits: map[string]modelTraits{}, FetchedAt: 0})
+	return string(b)
+}
+
+func parsePlatformModels(raw string) platformModelsJSON {
+	empty := platformModelsJSON{Items: []string{}, Traits: map[string]modelTraits{}, FetchedAt: 0}
+	if strings.TrimSpace(raw) == "" {
+		return empty
+	}
+	// Early rows stored a bare string array.
+	var arr []string
+	if err := json.Unmarshal([]byte(raw), &arr); err == nil {
+		return platformModelsJSON{Items: normalizeModelNames(arr), Traits: map[string]modelTraits{}, FetchedAt: 0}
+	}
+	var obj platformModelsJSON
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return empty
+	}
+	obj.Items = normalizeModelNames(obj.Items)
+	if obj.Traits == nil {
+		obj.Traits = map[string]modelTraits{}
+	}
+	return obj
+}
+
+func normalizeModelNames(items []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, raw := range items {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+func platformToProto(r store.PlatformRow) *adminv1.OpenPlatform {
+	models := parsePlatformModels(r.Models)
+	out := &adminv1.OpenPlatform{
+		Id:                r.ID,
+		Label:             r.Label,
+		BaseUrl:           r.BaseURL,
+		Models:            append([]string(nil), models.Items...),
+		ModelsFetchedAtMs: models.FetchedAt,
+		Kind:              r.Kind,
+	}
+	for _, t := range parseStoredHeaders(r.Headers) {
+		out.Headers = append(out.Headers, &adminv1.HeaderTemplate{Name: t.Name, Value: t.Value})
+	}
+	return out
+}
+
+// ── id / base-url / kind checks (open-platforms.ts) ──
+
+func checkPlatformID(ctx context.Context, st platformStore, id string) error {
+	if id == "" {
+		return platErr(codePlatformIDMissing, connect.CodeInvalidArgument, "platform id is empty")
+	}
+	if !validPlatformID(id) {
+		return platErr(codePlatformIDInvalid, connect.CodeInvalidArgument,
+			fmt.Sprintf("platform id %s is not [a-z0-9][a-z0-9-]{0,30}", id))
+	}
+	if reservedPlatformIDs[id] {
+		return platErr(codePlatformIDReserved, connect.CodeInvalidArgument,
+			fmt.Sprintf("platform id %s is reserved by the gateway", id))
+	}
+	if _, found, err := st.GetProvider(ctx, id); err != nil {
+		return connect.NewError(connect.CodeInternal, err)
+	} else if found {
+		return platErr(codePlatformIDTakenByAccount, connect.CodeAlreadyExists,
+			fmt.Sprintf("platform id %s is an account id", id))
+	}
+	return nil
+}
+
+func validPlatformID(id string) bool {
+	if len(id) < 1 || len(id) > 31 {
+		return false
+	}
+	for i, c := range id {
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (i > 0 && c == '-')
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func checkBaseURL(value string) error {
+	if value == "" {
+		return platErr(codePlatformBaseURLMissing, connect.CodeInvalidArgument, "base url is empty")
+	}
+	u, err := url.Parse(value)
+	if err != nil {
+		return platErr(codePlatformBaseURLInvalid, connect.CodeInvalidArgument,
+			fmt.Sprintf("base url %s is not a url", value))
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return platErr(codePlatformBaseURLInvalid, connect.CodeInvalidArgument,
+			fmt.Sprintf("base url %s is not http(s)", value))
+	}
+	if u.Hostname() == "" {
+		return platErr(codePlatformBaseURLInvalid, connect.CodeInvalidArgument,
+			fmt.Sprintf("base url %s has no host", value))
+	}
+	return nil
+}
+
+func checkCreatableKind(kind string) error {
+	for _, k := range creatableKinds {
+		if k == kind {
+			return nil
+		}
+	}
+	return platErr(codePlatformKindUnknown, connect.CodeInvalidArgument,
+		fmt.Sprintf("no platform kind %s, creatable: %s", kind, strings.Join(creatableKinds, ", ")))
+}
+
+func normalizeBaseURL(value string) string {
+	return strings.TrimRight(value, "/")
+}
+
+// ── AddPlatform / UpdatePlatform / DeletePlatform ──
+
+// AddPlatform creates one open-platform row (TS createOpenPlatform via
+// service/platforms.ts addPlatform). Errors are Connect errors with
+// machine codes; success answers the created platform.
+func (s *service) AddPlatform(
+	ctx context.Context,
+	req *connect.Request[adminv1.AddPlatformRequest],
+) (*connect.Response[adminv1.AddPlatformResponse], error) {
+	st := s.platformStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: platform write face not wired"))
+	}
+	id := strings.TrimSpace(req.Msg.GetId())
+	if err := checkPlatformID(ctx, st, id); err != nil {
+		return nil, err
+	}
+	if _, found, err := st.GetPlatformFull(ctx, id); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	} else if found {
+		return nil, platErr(codePlatformAlreadyExists, connect.CodeAlreadyExists,
+			fmt.Sprintf("platform %s already exists", id))
+	}
+	label := strings.TrimSpace(req.Msg.GetLabel())
+	if label == "" {
+		return nil, platErr(codePlatformLabelMissing, connect.CodeInvalidArgument, "label is empty")
+	}
+	kind := strings.TrimSpace(req.Msg.GetKind())
+	if kind == "" {
+		kind = openPlatformKindName
+	}
+	baseURL := strings.TrimSpace(req.Msg.GetBaseUrl())
+	region := ""
+	if isSimulatedKind(kind) {
+		presets := simulatedPresetsOfKind(kind)
+		if len(presets) == 0 {
+			return nil, platErr(codePlatformKindNotCreatable, connect.CodeFailedPrecondition,
+				fmt.Sprintf("kind %s is created by the internal preset only", kind))
+		}
+		found := false
+		for _, p := range presets {
+			if p.ID == id {
+				found = true
+				region = presetRegion(id)
+				break
+			}
+		}
+		if !found {
+			ids := make([]string, 0, len(presets))
+			for _, p := range presets {
+				ids = append(ids, p.ID)
+			}
+			return nil, platErr(codePlatformIDNotPreset, connect.CodeInvalidArgument,
+				fmt.Sprintf("kind %s wants one of %s, got %s", kind, strings.Join(ids, ", "), id))
+		}
+		baseURL = ""
+	} else {
+		if err := checkBaseURL(baseURL); err != nil {
+			return nil, err
+		}
+		if err := checkCreatableKind(kind); err != nil {
+			return nil, err
+		}
+	}
+	templates, err := validateHeaderTemplates(req.Msg.GetHeaders())
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	row := store.PlatformRow{
+		ID: id, Label: label, BaseURL: normalizeBaseURL(baseURL),
+		Models: emptyModelsJSON(), TraitsFromCommon: true, Kind: kind, Region: region,
+		Headers: serializeHeaders(templates), CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.InsertPlatform(ctx, row); err != nil {
+		msg := err.Error()
+		if strings.Contains(strings.ToLower(msg), "unique") && strings.Contains(strings.ToLower(msg), "platform") {
+			return nil, platErr(codePlatformAlreadyExists, connect.CodeAlreadyExists,
+				fmt.Sprintf("platform %s already exists: %s", id, msg))
+		}
+		return nil, platErr(codePlatformWriteFailed, connect.CodeInternal,
+			fmt.Sprintf("insert platform %s failed: %s", id, msg))
+	}
+	return connect.NewResponse(&adminv1.AddPlatformResponse{Platform: platformToProto(row)}), nil
+}
+
+// UpdatePlatform patches label/base_url/traits/headers (TS
+// updateOpenPlatform). label/base_url/traits ride with presence; the
+// kind is fixed by construction (the wire has no kind cell).
+func (s *service) UpdatePlatform(
+	ctx context.Context,
+	req *connect.Request[adminv1.UpdatePlatformRequest],
+) (*connect.Response[adminv1.UpdatePlatformResponse], error) {
+	st := s.platformStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: platform write face not wired"))
+	}
+	id := strings.TrimSpace(req.Msg.GetId())
+	row, found, err := st.GetPlatformFull(ctx, id)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if !found {
+		return nil, platErr(codePlatformNotFound, connect.CodeNotFound, fmt.Sprintf("no platform %s", id))
+	}
+	label := row.Label
+	if t := strings.TrimSpace(req.Msg.GetLabel()); t != "" {
+		label = t
+	}
+	simulated := isSimulatedKind(row.Kind)
+	baseURL := row.BaseURL
+	if !simulated && req.Msg.BaseUrl != nil {
+		baseURL = strings.TrimSpace(*req.Msg.BaseUrl)
+		if err := checkBaseURL(baseURL); err != nil {
+			return nil, err
+		}
+	}
+	headers := parseStoredHeaders(row.Headers)
+	if req.Msg.Headers != nil {
+		templates, err := validateHeaderTemplates(req.Msg.Headers.GetItems())
+		if err != nil {
+			return nil, err
+		}
+		headers = templates
+	}
+	traits := row.TraitsFromCommon
+	if req.Msg.TraitsFromCommon != nil {
+		traits = *req.Msg.TraitsFromCommon
+	}
+	updated := store.PlatformRow{
+		ID: id, Label: label, BaseURL: normalizeBaseURL(baseURL),
+		TraitsFromCommon: traits, Headers: serializeHeaders(headers),
+		UpdatedAt: time.Now(),
+	}
+	if err := st.UpdatePlatformRow(ctx, updated); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	saved, _, err := st.GetPlatformFull(ctx, id)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	return connect.NewResponse(&adminv1.UpdatePlatformResponse{Platform: platformToProto(saved)}), nil
+}
+
+// DeletePlatform removes a platform and everything it carried (TS
+// deletePlatform): accounts (full forget+row delete), the platform row,
+// its policy row, its model overrides, its session-map rows. Aggregate
+// targets pointing at it stay (they read "platform disabled").
+func (s *service) DeletePlatform(
+	ctx context.Context,
+	req *connect.Request[adminv1.DeletePlatformRequest],
+) (*connect.Response[adminv1.DeletePlatformResponse], error) {
+	st := s.platformStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: platform write face not wired"))
+	}
+	id := strings.TrimSpace(req.Msg.GetId())
+	row, found, err := st.GetPlatformFull(ctx, id)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if !found {
+		return nil, platErr(codePlatformNotFound, connect.CodeNotFound, fmt.Sprintf("no platform %s", id))
+	}
+	_ = row
+	providers, err := st.ListProviders(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	for _, p := range providers {
+		if p.Platform != id {
+			continue
+		}
+		if _, err := st.DeleteProviderCredentials(ctx, p.ID); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		if err := st.DeleteCooldown(ctx, p.ID); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		if _, err := st.DeleteProviderRow(ctx, p.ID); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+	}
+	deleted, err := st.DeletePlatformRow(ctx, id)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if !deleted {
+		return nil, platErr(codePlatformNotFound, connect.CodeNotFound,
+			fmt.Sprintf("no platform %s (nothing deleted)", id))
+	}
+	if err := st.DeletePlatformPolicy(ctx, id); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if _, err := st.DeleteOverridesByPlatform(ctx, id); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if _, err := st.DeleteSessionMapByUpstream(ctx, id); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	return connect.NewResponse(&adminv1.DeletePlatformResponse{}), nil
+}
+
+// ── RefreshPlatformModels ──
+
+// fetchPlatformModels asks a dialect platform for its model list with
+// an account key (TS fetchOpenPlatformModels via accountKeyOf): the
+// first enabled account's inference key, GET <base>/models. Returns
+// ids + reported traits; any failure is an error the caller phrases.
+func (s *service) fetchPlatformModels(ctx context.Context, st platformStore, row store.PlatformRow) (ids []string, traits map[string]modelTraits, msg string, ok bool) {
+	if isSimulatedKind(row.Kind) {
+		return nil, nil, "这个平台不需要从上游获取目录", false
+	}
+	providers, err := st.ListProviders(ctx)
+	if err != nil {
+		return nil, nil, fmt.Sprintf("无法获取模型目录：%s", err.Error()), false
+	}
+	key := ""
+	for _, p := range providers {
+		if p.Platform != row.ID || !p.Enabled {
+			continue
+		}
+		view, err := s.readInferenceKey(ctx, p.ID)
+		if err == nil && view != "" {
+			key = view
+			break
+		}
+	}
+	if key == "" {
+		return nil, nil, "还没有可用的 API key，不向上游获取目录", false
+	}
+	fetched, ferr := fetchModelListDetailed(ctx, row.BaseURL, key)
+	if ferr != nil {
+		return nil, nil, "无法获取模型目录，保留原有的一份", false
+	}
+	return fetched.ids, fetched.traits, "", true
+}
+
+// RefreshPlatformModels pulls the upstream catalog fresh (TS
+// refreshOpenPlatformCatalog with force: a manual refresh pierces the
+// failure backoff). Pull failure is not an error: the previous catalog
+// stays and the answer says so.
+func (s *service) RefreshPlatformModels(
+	ctx context.Context,
+	req *connect.Request[adminv1.RefreshPlatformModelsRequest],
+) (*connect.Response[adminv1.RefreshPlatformModelsResponse], error) {
+	st := s.platformStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: platform write face not wired"))
+	}
+	id := strings.TrimSpace(req.Msg.GetPlatformId())
+	row, found, err := st.GetPlatformFull(ctx, id)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if !found {
+		return connect.NewResponse(&adminv1.RefreshPlatformModelsResponse{
+			Ok: false, Message: fmt.Sprintf("没有这个平台：%s", id), Models: []string{},
+		}), nil
+	}
+	ids, traits, msg, ok := s.fetchPlatformModels(ctx, st, row)
+	if !ok {
+		cur := parsePlatformModels(row.Models)
+		return connect.NewResponse(&adminv1.RefreshPlatformModelsResponse{
+			Ok: false, Message: msg, Models: append([]string(nil), cur.Items...),
+		}), nil
+	}
+	if len(ids) > 0 {
+		cur := parsePlatformModels(row.Models)
+		merged := mergeModelTraits(cur.Traits, ids, traits)
+		now := time.Now()
+		same := sameModelList(cur.Items, ids) && sameTraits(merged, cur.Traits)
+		updatedAt := now
+		if same {
+			updatedAt = row.UpdatedAt
+		}
+		next := platformModelsJSON{Items: ids, Traits: merged, FetchedAt: now.UnixMilli()}
+		raw, _ := json.Marshal(next)
+		if err := st.UpdatePlatformModels(ctx, id, string(raw), updatedAt); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		return connect.NewResponse(&adminv1.RefreshPlatformModelsResponse{
+			Ok: true, Message: "已刷新", Models: append([]string(nil), ids...),
+		}), nil
+	}
+	cur := parsePlatformModels(row.Models)
+	return connect.NewResponse(&adminv1.RefreshPlatformModelsResponse{
+		Ok: true, Message: "已刷新", Models: append([]string(nil), cur.Items...),
+	}), nil
+}
+
+func sameModelList(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameTraits(a, b map[string]modelTraits) bool {
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return string(ab) == string(bb)
+}
+
+// mergeModelTraits keeps this round's reported traits and, per id,
+// the row's previous traits for models the upstream did not report
+// (TS mergeModelTraits: reported wins per field set).
+func mergeModelTraits(old map[string]modelTraits, ids []string, reported map[string]modelTraits) map[string]modelTraits {
+	out := map[string]modelTraits{}
+	for _, id := range ids {
+		if t, ok := reported[id]; ok && len(t) > 0 {
+			out[id] = t
+			continue
+		}
+		if t, ok := old[id]; ok {
+			out[id] = t
+		}
+	}
+	return out
+}
+
+// readInferenceKey reads one account's stored inference key value
+// (TS accountKeyOf: the :key slot). Empty means no key.
+func (s *service) readInferenceKey(ctx context.Context, accountID string) (string, error) {
+	st := s.accountStoreOf()
+	if st == nil {
+		return "", errors.New("no store")
+	}
+	rec, found, err := st.GetSecret(ctx, keySecretID(accountID, "key"))
+	if err != nil || !found {
+		return "", err
+	}
+	m := decodeJSONObject(rec.Data)
+	return strings.TrimSpace(firstString(m, "apiKey", "value")), nil
+}
+
+// ── ListProviderKinds / ListPlatformKinds ──
+
+// providerKindCatalog is the static kind table ListProviderKinds
+// answers (TS provider-kinds registry rows the panel reads):
+// login method word, region need, supported policies, credential
+// title/fields. Kinds without a registry row in Go stay absent — the
+// panel renders from what it gets.
+type providerKindMeta struct {
+	Kind            string
+	Label           string
+	Login           string
+	NeedsRegion     bool
+	Regions         []string
+	Policies        []adminv1.ProviderPolicy
+	CredentialTitle string
+	CredentialFields []*adminv1.CredentialField
+}
+
+var providerKindCatalog = []providerKindMeta{
+	{Kind: "minimax", Label: "MiniMax Code", Login: "device", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
+	{Kind: "qoder", Label: "Qoder", Login: "device", NeedsRegion: true, Regions: []string{"global", "cn"}, Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
+	{Kind: "workbuddy", Label: "WorkBuddy", Login: "browser", NeedsRegion: true, Regions: []string{"cn", "global"}, Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
+	{Kind: "zcode", Label: "ZCode", Login: "browser", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
+	{Kind: "openai", Label: "OpenAI 兼容", Login: "key", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "凭据", CredentialFields: []*adminv1.CredentialField{{Name: "key", Label: "推理 Key", Hint: "API Key"}}},
+	{Kind: "anthropic", Label: "Anthropic 兼容", Login: "key", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "凭据", CredentialFields: []*adminv1.CredentialField{{Name: "key", Label: "推理 Key", Hint: "API Key"}}},
+	{Kind: "responses", Label: "Responses 兼容", Login: "key", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "凭据", CredentialFields: []*adminv1.CredentialField{{Name: "key", Label: "推理 Key", Hint: "API Key"}}},
+}
+
+// ListProviderKinds answers the adapter-kind registry (TS
+// listProviderKinds). Static table; no store needed.
+func (s *service) ListProviderKinds(
+	ctx context.Context,
+	req *connect.Request[adminv1.ListProviderKindsRequest],
+) (*connect.Response[adminv1.ListProviderKindsResponse], error) {
+	out := &adminv1.ListProviderKindsResponse{Kinds: []*adminv1.ProviderKind{}}
+	for _, k := range providerKindCatalog {
+		out.Kinds = append(out.Kinds, &adminv1.ProviderKind{
+			Kind: k.Kind, Label: k.Label, Login: k.Login, NeedsRegion: k.NeedsRegion,
+			Regions: append([]string(nil), k.Regions...),
+			Policies: append([]adminv1.ProviderPolicy(nil), k.Policies...),
+			CredentialTitle: k.CredentialTitle, CredentialFields: k.CredentialFields,
+		})
+	}
+	return connect.NewResponse(out), nil
+}
+
+// ListPlatformKinds answers the create-platform choices (TS
+// platformKindChoices): the three dialect kinds first, then the
+// visible simulated-client presets. Order is part of the contract.
+func (s *service) ListPlatformKinds(
+	ctx context.Context,
+	req *connect.Request[adminv1.ListPlatformKindsRequest],
+) (*connect.Response[adminv1.ListPlatformKindsResponse], error) {
+	out := &adminv1.ListPlatformKindsResponse{Kinds: []*adminv1.PlatformKind{}}
+	labels := map[string]string{"openai": "OpenAI 兼容", "anthropic": "Anthropic 兼容", "responses": "Responses 兼容"}
+	for _, k := range creatableKinds {
+		out.Kinds = append(out.Kinds, &adminv1.PlatformKind{
+			Kind: k, Label: labels[k], Category: "dialect",
+		})
+	}
+	for _, p := range presetPlatforms {
+		out.Kinds = append(out.Kinds, &adminv1.PlatformKind{
+			Kind: p.Kind, Label: p.Label, Category: "simulated",
+			PresetId: p.ID, Region: presetRegion(p.ID),
+		})
+	}
+	return connect.NewResponse(out), nil
+}
+
+// ── SetPlatformPolicy ──
+
+// policyWordOf maps the contract enum to the stored word (TS
+// policyFromEnum); "" for UNSPECIFIED / unknown numbers.
+func policyWordOf(p adminv1.ProviderPolicy) string {
+	switch p {
+	case adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE:
+		return "single"
+	case adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK:
+		return "fallback"
+	case adminv1.ProviderPolicy_PROVIDER_POLICY_EXPIRY_FIRST:
+		return "expiry_first"
+	default:
+		return ""
+	}
+}
+
+func policyEnumOf(word string) adminv1.ProviderPolicy {
+	switch word {
+	case "fallback":
+		return adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK
+	case "expiry_first":
+		return adminv1.ProviderPolicy_PROVIDER_POLICY_EXPIRY_FIRST
+	default:
+		return adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE
+	}
+}
+
+// policyErrorText is TS policyErrorText verbatim.
+func policyErrorText(v adminv1.ProviderPolicy) string {
+	return fmt.Sprintf("不认识的策略：%d。只能选 单一（single）、降级（fallback）、余额到期优先（expiry_first）", int32(v))
+}
+
+// SetPlatformPolicy writes one platform's selection policy (TS
+// setPlatformPolicy via service/platforms.ts). Unknown enum answers
+// ok=false with the policy sentence; known words write.
+//
+// Deviation (有意偏离 TS): TS narrows by kind (a one-account platform
+// only takes "single") through lib/platform/platforms.ts. The Go kind
+// registry does not carry per-kind policy support yet, so this face
+// accepts every known word for every platform. The narrowing lands
+// with the kind-registry order.
+func (s *service) SetPlatformPolicy(
+	ctx context.Context,
+	req *connect.Request[adminv1.SetPlatformPolicyRequest],
+) (*connect.Response[adminv1.SetPlatformPolicyResponse], error) {
+	st := s.platformStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: platform write face not wired"))
+	}
+	platform := strings.TrimSpace(req.Msg.GetPlatform())
+	word := policyWordOf(req.Msg.GetPolicy())
+	if word == "" {
+		return connect.NewResponse(&adminv1.SetPlatformPolicyResponse{
+			Ok: false, Message: policyErrorText(req.Msg.GetPolicy()),
+		}), nil
+	}
+	if err := st.SetPlatformPolicy(ctx, platform, word); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	return connect.NewResponse(&adminv1.SetPlatformPolicyResponse{
+		Ok: true, Message: fmt.Sprintf("已保存（%s）", word),
+	}), nil
+}
+
+// ── upstream model list with traits (open-platforms.ts fetch) ──
+
+type fetchedModels struct {
+	ids    []string
+	traits map[string]modelTraits
+}
+
+// fetchModelListDetailed is fetchModelList plus the reported traits:
+// only fields the upstream actually reported are kept (TS contextOf /
+// maxOutputOf / traitsFromUpstreamModel). The body is never surfaced
+// in errors.
+func fetchModelListDetailed(ctx context.Context, base, key string) (fetchedModels, error) {
+	url := strings.TrimRight(base, "/") + "/models"
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return fetchedModels{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fetchedModels{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fetchedModels{}, fmt.Errorf("models list: HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return fetchedModels{}, err
+	}
+	out := fetchedModels{ids: []string{}, traits: map[string]modelTraits{}}
+	for _, item := range payload.Data {
+		id, _ := item["id"].(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		out.ids = append(out.ids, id)
+		if t := traitsFromUpstreamModel(item); len(t) > 0 {
+			out.traits[id] = t
+		}
+	}
+	out.ids = normalizeModelNames(out.ids)
+	return out, nil
+}
+
+// traitsFromUpstreamModel picks the recognized trait fields off one
+// upstream model object (TS traitsFromUpstreamModel in
+// open-platforms.ts / modelsOf): context/maxOutput numbers, bool
+// reasoning/toolCall, string arrays for efforts, credits/billing when
+// present. Unknown keys are dropped.
+func traitsFromUpstreamModel(item map[string]any) modelTraits {
+	t := modelTraits{}
+	num := func(dst string, keys ...string) {
+		for _, k := range keys {
+			switch v := item[k].(type) {
+			case float64:
+				if v >= 0 {
+					t[dst] = v
+				}
+				return
+			case string:
+				var f float64
+				if _, err := fmt.Sscan(v, &f); err == nil && f >= 0 {
+					t[dst] = f
+				}
+				return
+			}
+		}
+	}
+	num("contextWindow", "contextWindow", "context_length", "contextLength", "maxModelLen")
+	num("maxOutputTokens", "maxOutputTokens", "max_output_tokens", "maxCompletionTokens")
+	if v, ok := item["reasoning"].(bool); ok {
+		t["reasoning"] = v
+	}
+	if v, ok := item["toolCall"].(bool); ok {
+		t["toolCall"] = v
+	} else if v, ok := item["tool_call"].(bool); ok {
+		t["toolCall"] = v
+	}
+	if arr, ok := item["effortOptions"].([]any); ok {
+		strs := []string{}
+		for _, e := range arr {
+			if s, ok := e.(string); ok {
+				strs = append(strs, s)
+			}
+		}
+		if len(strs) > 0 {
+			t["efforts"] = strs
+		}
+	}
+	if v, ok := item["credits"]; ok {
+		if f, ok := v.(float64); ok && f >= 0 {
+			t["credits"] = f
+		}
+	}
+	if v, ok := item["billing"].(map[string]any); ok && len(v) > 0 {
+		t["billing"] = v
+	}
+	return t
+}
+
+// firstHTTPClient is referenced by the models fetch in models.go; kept
+// here as the shared transport seam name.
+var _ = http.MethodGet

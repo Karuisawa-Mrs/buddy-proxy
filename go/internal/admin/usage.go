@@ -1,0 +1,502 @@
+package admin
+
+// usage.go — the usage read face of AdminService (收尾单):
+// GetUsageSummary / ListUsageEvents / ListUpstreamErrors.
+//
+// Semantics follow the TS usage surface:
+//   - lib/admin/usage.ts — usageSummary (total + eight bucket dims with
+//     session display labels), usageEvents, upstreamErrorGroups
+//     (limit 50 default / 200 max; kind classification by status+body).
+//   - lib/store/usage.ts windowSince — the single window table
+//     (today = local midnight; hour/day/week/month + Nh/Nd/Nw suffixes;
+//     all/total/blank = unbounded).
+//   - lib/route/provider-selection/failure.ts upstreamErrorKind — the
+//     status table (403+region marker → region; 401/403 → credential;
+//     402 → no-balance; 429 → rate-limit; 408 → timeout; 5xx → server;
+//     else request).
+//
+// Reads only stored snapshots (usage_event rows). Nothing here probes
+// an upstream (派单 discipline for the usage/benefit faces).
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"connectrpc.com/connect"
+
+	adminv1 "agentfacade/gen/agentfacade/admin/v1"
+	"agentfacade/internal/store"
+)
+
+// usageStore is the store face the usage RPCs forward to.
+type usageStore interface {
+	ListUsageEvents(ctx context.Context, upstreamID, model string, limit int64, beforeID int64, sinceMs int64) ([]store.UsageEventRow, error)
+	ListUpstreamErrorGroups(ctx context.Context, sinceMs int64, limit int64) ([]store.UpstreamErrorGroupRow, error)
+	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
+}
+
+func (s *service) usageStoreOf() usageStore {
+	st, ok := s.deps.Providers.(usageStore)
+	if !ok {
+		return nil
+	}
+	return st
+}
+
+// windowSinceMs is TS windowSince: 0 means unbounded. "today" is the
+// local midnight (time.Local), matching TS local-time semantics.
+func windowSinceMs(window string) int64 {
+	key := strings.ToLower(strings.TrimSpace(window))
+	if key == "" || key == "all" || key == "total" {
+		return 0
+	}
+	const hour = int64(60 * 60 * 1000)
+	const day = 24 * hour
+	nowMs := time.Now().UnixMilli()
+	if key == "today" {
+		n := time.Now()
+		localMidnight := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.Local)
+		return localMidnight.UnixMilli()
+	}
+	var span int64
+	switch key {
+	case "hour", "1h":
+		span = hour
+	case "day", "24h", "1d":
+		span = day
+	case "week", "7d":
+		span = 7 * day
+	case "month", "30d":
+		span = 30 * day
+	default:
+		if m := windowSuffixRe.FindStringSubmatch(key); m != nil {
+			var n int64
+			// m[1] is digits only (regex), parse manually.
+			for _, c := range m[1] {
+				n = n*10 + int64(c-'0')
+			}
+			switch m[2] {
+			case "h":
+				span = n * hour
+			case "d":
+				span = n * day
+			default:
+				span = n * 7 * day
+			}
+		}
+	}
+	if span > 0 {
+		return nowMs - span
+	}
+	return 0
+}
+
+var windowSuffixRe = regexp.MustCompile(`^(\d+)([hdw])$`)
+
+// usageTotals accumulates one bucket (TS addToTotals).
+type usageTotals struct {
+	Requests         int64
+	Succeeded        int64
+	Failed           int64
+	PromptTokens     int64
+	CompletionTokens int64
+	ReasoningTokens  int64
+	LatencyMsSum     int64
+}
+
+func addToTotals(t *usageTotals, e store.UsageEventRow) {
+	t.Requests++
+	if e.Ok {
+		t.Succeeded++
+	} else {
+		t.Failed++
+	}
+	t.PromptTokens += e.PromptTokens
+	t.CompletionTokens += e.CompletionTokens
+	t.ReasoningTokens += e.ReasoningTokens
+	t.LatencyMsSum += e.LatencyMs
+}
+
+func (t *usageTotals) tokens() int64 { return t.PromptTokens + t.CompletionTokens }
+
+func (t *usageTotals) toProto() *adminv1.UsageSummary {
+	if t == nil {
+		return &adminv1.UsageSummary{}
+	}
+	return &adminv1.UsageSummary{
+		Requests: t.Requests, Succeeded: t.Succeeded, Failed: t.Failed,
+		PromptTokens: t.PromptTokens, CompletionTokens: t.CompletionTokens,
+		ReasoningTokens: t.ReasoningTokens, LatencyMsSum: t.LatencyMsSum,
+	}
+}
+
+type namedBucket struct {
+	ID      string
+	Label   string
+	Summary *usageTotals
+}
+
+// ── session labels (usage.ts) ──
+
+func countName(counter map[string]map[string]int, id, name string) {
+	if id == "" || name == "" {
+		return
+	}
+	inner, ok := counter[id]
+	if !ok {
+		inner = map[string]int{}
+		counter[id] = inner
+	}
+	inner[name]++
+}
+
+func topName(counter map[string]int) string {
+	best := ""
+	bestCount := 0
+	for name, count := range counter {
+		if count > bestCount || (count == bestCount && name < best) {
+			best, bestCount = name, count
+		}
+	}
+	return best
+}
+
+func shortSessionID(id string) string {
+	bare := strings.TrimPrefix(id, "ses_")
+	bare = strings.TrimPrefix(bare, "ses-")
+	if bare == id {
+		// not a ses_ id: only strip looked above; TS regex strips one
+		// leading ses[_-] — TrimPrefix of either matches.
+		bare = id
+	}
+	if len(bare) <= 12 {
+		return bare
+	}
+	return bare[:8]
+}
+
+func sessionLabel(id string, agents, agentNames map[string]int, isRoot bool) string {
+	shortID := shortSessionID(id)
+	if named := topName(agentNames); named != "" {
+		return named + " · " + shortID
+	}
+	agent := topName(agents)
+	if agent == "" {
+		agent = "未知"
+	}
+	if isRoot {
+		return agent + " 主会话 " + shortID
+	}
+	return agent + " " + shortID
+}
+
+func withUniqueLabels(buckets []namedBucket) []*adminv1.UsageBucket {
+	order := append([]namedBucket(nil), buckets...)
+	sort.Slice(order, func(i, j int) bool { return order[i].ID < order[j].ID })
+	seen := map[string]int{}
+	used := map[string]bool{}
+	out := []*adminv1.UsageBucket{}
+	for _, b := range order {
+		n := seen[b.Label] + 1
+		seen[b.Label] = n
+		key := b.Label
+		if n > 1 {
+			key = b.Label + " #" + itoa(n)
+		}
+		for used[key] {
+			n++
+			key = b.Label + " #" + itoa(n)
+		}
+		seen[b.Label] = n
+		used[key] = true
+		out = append(out, &adminv1.UsageBucket{Key: key, Summary: b.Summary.toProto()})
+	}
+	return out
+}
+
+func bucketsOf(m map[string]*usageTotals, byTokens bool) []*adminv1.UsageBucket {
+	out := []*adminv1.UsageBucket{}
+	for key, summary := range m {
+		out = append(out, &adminv1.UsageBucket{Key: key, Summary: summary.toProto()})
+	}
+	if byTokens {
+		sort.Slice(out, func(i, j int) bool {
+			at := out[i].Summary.GetPromptTokens() + out[i].Summary.GetCompletionTokens()
+			bt := out[j].Summary.GetPromptTokens() + out[j].Summary.GetCompletionTokens()
+			if bt != at {
+				return bt > at
+			}
+			return out[i].Key < out[j].Key
+		})
+	} else {
+		sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	}
+	return out
+}
+
+// ── GetUsageSummary ──
+
+// GetUsageSummary folds the window's events into total + eight
+// dimensions (TS usageSummary). Session/root labels are display names
+// (agent name + short id), buckets stay keyed by full id internally.
+func (s *service) GetUsageSummary(
+	ctx context.Context,
+	req *connect.Request[adminv1.GetUsageSummaryRequest],
+) (*connect.Response[adminv1.GetUsageSummaryResponse], error) {
+	st := s.usageStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: usage face not wired"))
+	}
+	since := windowSinceMs(req.Msg.GetWindow())
+	upstreamID := strings.TrimSpace(req.Msg.GetUpstreamId())
+	// listUsage reads the whole window (summary needs every row; the
+	// store caps at 5000 by default in TS — mirrored by a generous cap
+	// here via limit=0 meaning unbounded. 店里 rows for a window are
+	// bounded by retention; faithful to the TS no-limit read).
+	events, err := st.ListUsageEvents(ctx, upstreamID, "", 0, 0, since)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	parentOf := map[string]string{}
+	for _, e := range events {
+		if e.SessionID != "" && e.ParentSessionID != "" {
+			parentOf[e.SessionID] = e.ParentSessionID
+		}
+	}
+	rootSession := func(sessionID string) string {
+		current := sessionID
+		for hops := 0; hops < 32; hops++ {
+			parent, ok := parentOf[current]
+			if !ok || parent == current {
+				break
+			}
+			current = parent
+		}
+		return current
+	}
+	total := &usageTotals{}
+	upstreams := map[string]*usageTotals{}
+	models := map[string]*usageTotals{}
+	days := map[string]*usageTotals{}
+	agents := map[string]*usageTotals{}
+	sessions := map[string]*usageTotals{}
+	parentSessions := map[string]*usageTotals{}
+	agentNames := map[string]*usageTotals{}
+	subagents := map[string]*usageTotals{}
+	sessionAgents := map[string]map[string]int{}
+	sessionAgentNames := map[string]map[string]int{}
+	rootAgents := map[string]map[string]int{}
+	rootAgentNames := map[string]map[string]int{}
+	get := func(m map[string]*usageTotals, key string) *usageTotals {
+		t, ok := m[key]
+		if !ok {
+			t = &usageTotals{}
+			m[key] = t
+		}
+		return t
+	}
+	for _, e := range events {
+		addToTotals(total, e)
+		addToTotals(get(upstreams, e.UpstreamID), e)
+		addToTotals(get(models, e.UpstreamModel), e)
+		addToTotals(get(days, e.Day), e)
+		addToTotals(get(agents, e.Agent), e)
+		sessionKey := e.SessionID
+		if sessionKey == "" {
+			sessionKey = "未知"
+		}
+		addToTotals(get(sessions, sessionKey), e)
+		countName(sessionAgents, sessionKey, e.Agent)
+		countName(sessionAgentNames, sessionKey, e.AgentName)
+		rootKey := "未知"
+		if e.SessionID != "" {
+			rootKey = rootSession(e.SessionID)
+		}
+		addToTotals(get(parentSessions, rootKey), e)
+		countName(rootAgents, rootKey, e.Agent)
+		countName(rootAgentNames, rootKey, e.AgentName)
+		agentKey := e.AgentName
+		if agentKey == "" {
+			agentKey = "未知"
+		}
+		addToTotals(get(agentNames, agentKey), e)
+		subKey := agentKey
+		if e.ParentSessionID != "" {
+			name := e.AgentName
+			if name == "" {
+				name = "未知"
+			}
+			subKey = name + " @ " + e.ParentSessionID
+		}
+		addToTotals(get(subagents, subKey), e)
+	}
+	sessionBuckets := []namedBucket{}
+	for id, summary := range sessions {
+		label := "未知"
+		if id != "未知" {
+			label = sessionLabel(id, sessionAgents[id], sessionAgentNames[id], false)
+		}
+		sessionBuckets = append(sessionBuckets, namedBucket{ID: id, Label: label, Summary: summary})
+	}
+	bySession := withUniqueLabels(sessionBuckets)
+	sort.Slice(bySession, func(i, j int) bool {
+		at, bt := bySession[i].Summary, bySession[j].Summary
+		atTokens := at.GetPromptTokens() + at.GetCompletionTokens()
+		btTokens := bt.GetPromptTokens() + bt.GetCompletionTokens()
+		if btTokens != atTokens {
+			return btTokens > atTokens
+		}
+		return bySession[i].Key < bySession[j].Key
+	})
+	parentBuckets := []namedBucket{}
+	for id, summary := range parentSessions {
+		label := "未知"
+		if id != "未知" {
+			label = sessionLabel(id, rootAgents[id], rootAgentNames[id], true)
+		}
+		parentBuckets = append(parentBuckets, namedBucket{ID: id, Label: label, Summary: summary})
+	}
+	byParent := withUniqueLabels(parentBuckets)
+	sort.Slice(byParent, func(i, j int) bool {
+		atTokens := byParent[i].Summary.GetPromptTokens() + byParent[i].Summary.GetCompletionTokens()
+		btTokens := byParent[j].Summary.GetPromptTokens() + byParent[j].Summary.GetCompletionTokens()
+		if btTokens != atTokens {
+			return btTokens > atTokens
+		}
+		return byParent[i].Key < byParent[j].Key
+	})
+	return connect.NewResponse(&adminv1.GetUsageSummaryResponse{
+		Total: total.toProto(),
+		ByUpstream: bucketsOf(upstreams, true),
+		ByModel: bucketsOf(models, true),
+		ByDay: bucketsOf(days, false),
+		ByAgent: bucketsOf(agents, true),
+		BySession: bySession,
+		ByParentSession: byParent,
+		ByAgentName: bucketsOf(agentNames, true),
+		BySubagent: bucketsOf(subagents, true),
+	}), nil
+}
+
+// ── ListUsageEvents ──
+
+func usageEventToProto(e store.UsageEventRow) *adminv1.UsageEvent {
+	status := itoa(int(e.Status))
+	return &adminv1.UsageEvent{
+		Id: e.ID, Ts: e.Ts, UpstreamId: e.UpstreamID, Model: e.UpstreamModel,
+		AgentModel: e.AgentModel, Agent: e.Agent, Client: e.Client,
+		PromptTokens: e.PromptTokens, CompletionTokens: e.CompletionTokens,
+		ReasoningTokens: e.ReasoningTokens, LatencyMs: e.LatencyMs,
+		Status: status, Error: e.Error, SessionId: e.SessionID,
+		ParentSessionId: e.ParentSessionID, AgentName: e.AgentName,
+	}
+}
+
+func (s *service) ListUsageEvents(
+	ctx context.Context,
+	req *connect.Request[adminv1.ListUsageEventsRequest],
+) (*connect.Response[adminv1.ListUsageEventsResponse], error) {
+	st := s.usageStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: usage face not wired"))
+	}
+	since := windowSinceMs(req.Msg.GetWindow())
+	limit := int64(req.Msg.GetLimit())
+	beforeID := req.Msg.GetBeforeId()
+	events, err := st.ListUsageEvents(ctx,
+		strings.TrimSpace(req.Msg.GetUpstreamId()),
+		strings.TrimSpace(req.Msg.GetModel()),
+		limit, beforeID, since)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	out := &adminv1.ListUsageEventsResponse{Events: []*adminv1.UsageEvent{}}
+	for _, e := range events {
+		out.Events = append(out.Events, usageEventToProto(e))
+	}
+	return connect.NewResponse(out), nil
+}
+
+// ── ListUpstreamErrors ──
+
+const (
+	upstreamErrorLimitDefault = 50
+	upstreamErrorLimitMax     = 200
+)
+
+// upstreamErrorKindOf is TS upstreamErrorKind (failure.ts:306).
+func upstreamErrorKindOf(status int64, message string) string {
+	if status == 403 {
+		text := strings.ToLower(message)
+		for _, marker := range []string{"regionerror", "not available in your country"} {
+			if strings.Contains(text, marker) {
+				return "region"
+			}
+		}
+		return "credential"
+	}
+	switch {
+	case status == 401:
+		return "credential"
+	case status == 402:
+		return "no-balance"
+	case status == 429:
+		return "rate-limit"
+	case status == 408:
+		return "timeout"
+	case status >= 500:
+		return "server"
+	default:
+		return "request"
+	}
+}
+
+func (s *service) ListUpstreamErrors(
+	ctx context.Context,
+	req *connect.Request[adminv1.ListUpstreamErrorsRequest],
+) (*connect.Response[adminv1.ListUpstreamErrorsResponse], error) {
+	st := s.usageStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: usage face not wired"))
+	}
+	limit := int64(req.Msg.GetLimit())
+	if limit <= 0 {
+		limit = upstreamErrorLimitDefault
+	}
+	if limit > upstreamErrorLimitMax {
+		limit = upstreamErrorLimitMax
+	}
+	since := windowSinceMs(req.Msg.GetWindow())
+	rows, err := st.ListUpstreamErrorGroups(ctx, since, limit)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	groups := []*adminv1.UpstreamErrorGroup{}
+	counts := map[string]int64{}
+	for _, r := range rows {
+		kind := upstreamErrorKindOf(r.UpstreamStatus, r.Message)
+		groups = append(groups, &adminv1.UpstreamErrorGroup{
+			UpstreamId: r.UpstreamID, Model: r.Model,
+			UpstreamStatus: int32(r.UpstreamStatus), Message: r.Message,
+			Kind: kind, Count: r.Count, FirstTs: r.FirstTs, LastTs: r.LastTs,
+		})
+		counts[kind] += r.Count
+	}
+	byKind := []*adminv1.UpstreamErrorKindTotal{}
+	for kind, count := range counts {
+		byKind = append(byKind, &adminv1.UpstreamErrorKindTotal{Kind: kind, Count: count})
+	}
+	sort.Slice(byKind, func(i, j int) bool {
+		if byKind[i].Count != byKind[j].Count {
+			return byKind[i].Count > byKind[j].Count
+		}
+		return byKind[i].Kind < byKind[j].Kind
+	})
+	return connect.NewResponse(&adminv1.ListUpstreamErrorsResponse{
+		Groups: groups, ByKind: byKind,
+	}), nil
+}
