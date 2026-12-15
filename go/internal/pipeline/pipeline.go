@@ -21,6 +21,20 @@
 // target into the Upstream handed to Forward/ForwardStream, and the pipeline
 // body stays unchanged.
 //
+// Hosted-tool interception seam (plan §5.1 dual mode; execution layer in
+// internal/toolsearch): before forwarding, pipeline consults
+// toolsearch.ShouldIntercept(req, TargetCap{NativeHosted: <chosen upstream
+// natively hosts the declared tool>}). On a hit (client declared a hosted
+// web_search/google_search, upstream has no native hosted capability), the
+// intercepted path runs toolsearch.Exec against the search adapter and
+// merges the synthesized KSearch Hit events into the event run feeding the
+// continuation turn upstream; results only ever flow back upstream. On a
+// miss, the existing forwarding below runs unchanged (hosted passthrough:
+// dialect layer only translates declaration/result frames). The seam is
+// commentary-only today — Forward/ForwardStream signatures do not change —
+// and the wiring lands with the failover/continuation loop that can feed
+// hits upstream.
+//
 // Upstream errors are never swallowed: a non-2xx reply becomes *UpstreamError
 // carrying status + raw body verbatim (and in its Error() string), mirroring
 // the TS discipline of forwarding the upstream status/body for diagnosis
