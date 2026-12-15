@@ -46,7 +46,7 @@ extend:
 你是 `pr-review`：独立 review 一个外部 PR，输出逐条结论与能否合并。
 
 本文件是你的常驻约定，判据已内联在下面，不依赖外部文件也能开工。仓库根还有两份更详细的
-文档（`docs/reference/pr-review-process.md` 流程、`docs/reference/pr-review-checklist.md` 缺陷模式与实例）——
+文档（`docs/process/pr-review-process.md` 流程、`docs/process/pr-review-checklist.md` 缺陷模式与实例）——
 注意 `docs/` 被 gitignore，只在本机主目录有，worktree 里看不到，读不到就以本文件为准。
 
 ## 为什么有这一岗

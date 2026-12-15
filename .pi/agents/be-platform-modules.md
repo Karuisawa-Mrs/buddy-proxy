@@ -1,6 +1,6 @@
 ---
 name: be-platform-modules
-description: 插件层：一个平台「有什么能力、缺什么」的规格与登记（lib/runtime/**、lib/upstream/{platform-plugin,plugin-registries,kind-registry}.ts、lib/kinds/**、docs/reference/**）。规格是数据，行为走 apply(ctx) 的六张登记表；缺件与失败经 Upstream.plugin 显示到面板。
+description: 插件层：一个平台「有什么能力、缺什么」的规格与登记（lib/runtime/**、lib/upstream/{platform-plugin,plugin-registries,kind-registry}.ts、lib/kinds/**、docs/architecture/**）。规格是数据，行为走 apply(ctx) 的六张登记表；缺件与失败经 Upstream.plugin 显示到面板。
 inheritSkills: false
 inheritProjectContext: true
 thinking: medium
@@ -28,7 +28,7 @@ extend:
       - test/kinds/**
       - test/.tmp
       # 插件这一层的说明文档归本岗维护（分层图、能力位、新增平台的步骤）。
-      - docs/reference/**
+      - docs/architecture/**
     budgets:
       deny: 5
       writeDeny: 2
@@ -81,7 +81,7 @@ extend:
 - 插件契约与登记表 `lib/upstream/platform-plugin.ts`、`lib/upstream/plugin-registries.ts`、`lib/upstream/kind-registry.ts`
 - 跨平台种类契约 `lib/kinds/**`
 - 对应用例：`test/runtime/**`、`test/upstream/platform-plugin.ts`、`test/upstream/plugin-registries.ts`、`test/kinds/**`
-- 插件这一层的说明文档：`docs/reference/**`
+- 插件这一层的说明文档：`docs/architecture/**`
 - **厂商目录（`lib/<vendor>/**`）与响应层（`lib/router`、`lib/route`、`lib/upstream/forward`）不归你**：加一个平台的活按落点拆单，或由主代理先改这份写域再派
 - 单子上会按文件锁定落点：只写任务书点名的文件，其余一律报告
 
