@@ -59,6 +59,7 @@ import (
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/ir"
 	"agentfacade/internal/pipeline"
+	"agentfacade/internal/routing"
 )
 
 // Server wires the slice's HTTP routes to one pipeline + one upstream.
@@ -69,9 +70,14 @@ type Server struct {
 	// the routing injection point: the three-axis Selector will fill it
 	// (platform/kind/account choice → pipeline.Upstream). Nil → Upstream.
 	UpstreamFunc func(r *http.Request) pipeline.Upstream
-	// AdminToken, when set, arms the testharness ownership probe: the
-	// bearer token that must be accepted before the 404-unimplemented
-	// answer. Empty → the probe path rejects with 401 (no token configured).
+	// Routing, when set, enables three-axis selection per request: the
+	// published model is peeled from the body, Catalog resolves it to
+	// candidates, and routing.Select runs the forward as the attempt
+	// (degrading per Selector). Resolution failure falls back to the
+	// static Upstream/UpstreamFunc path. Nil Catalog or nil Routing
+	// leaves the static path exactly as before.
+	Routing        *pipeline.Catalog
+	RoutingSelector routing.Selector
 	AdminToken string
 	Logger     *slog.Logger
 }
@@ -88,6 +94,51 @@ func (s *Server) upstream(r *http.Request) pipeline.Upstream {
 		return s.UpstreamFunc(r)
 	}
 	return s.Upstream
+}
+
+// routingSelector returns the configured selector or the root-route
+// default (fallback + RootDegradeAll).
+func (s *Server) routingSelector() routing.Selector {
+	if s.RoutingSelector.Order != "" {
+		return s.RoutingSelector
+	}
+	return pipeline.DefaultRoutingSelector()
+}
+
+// publishedModel peels the published model name from the client body
+// (all three entries spell it "model").
+func publishedModel(body []byte) string {
+	var probe struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return ""
+	}
+	return probe.Model
+}
+
+// routedTarget resolves the published name to candidates. ok=false
+// (no catalog, no candidates, resolution error) means the caller
+// stays on the static path.
+func (s *Server) routedCandidates(ctx context.Context, body []byte) ([]routing.Candidate, bool) {
+	if s.Routing == nil {
+		return nil, false
+	}
+	cands, err := s.Routing.Candidates(ctx, publishedModel(body))
+	if err != nil || len(cands) == 0 {
+		if err != nil {
+			s.logger().Warn("routing: catalog resolution failed, static fallback", "error", err.Error())
+		}
+		return nil, false
+	}
+	return cands, true
+}
+
+func (s *Server) targetOf(c routing.Candidate) pipeline.Target {
+	if t, ok := c.Payload.(pipeline.Target); ok {
+		return t
+	}
+	return pipeline.Target{}
 }
 
 func (s *Server) pipe() *pipeline.Pipe {
@@ -258,10 +309,34 @@ func (s *Server) forward(clientDialect dialect.Dialect) http.HandlerFunc {
 		log := s.logger()
 
 		if !isStreamBody(body) {
-			_, events, diags, err := pipe.Forward(ctx, clientDialect, body, up)
+			var events []ir.Event
+			var diags []ir.ConversionDiagnostic
+			var ferr error
+			if cands, ok := s.routedCandidates(ctx, body); ok {
+				_, ferr = routing.Select(cands, s.routingSelector(), func(c routing.Candidate) (struct{}, error) {
+					t := s.targetOf(c)
+					runCtx := pipeline.WithTarget(ctx, t)
+					if t.UsePlugin(pipe.Host) {
+						_, evs, dg, err := pipe.ForwardViaPlugin(runCtx, clientDialect, body, t.PluginID, t.AccountRef)
+						events, diags = evs, dg
+						if err != nil {
+							return struct{}{}, pipeline.TagFailure(err)
+						}
+						return struct{}{}, nil
+					}
+					_, evs, dg, err := pipe.Forward(runCtx, clientDialect, body, t.Upstream(up))
+					events, diags = evs, dg
+					if err != nil {
+						return struct{}{}, pipeline.TagFailure(err)
+					}
+					return struct{}{}, nil
+				})
+			} else {
+				_, events, diags, ferr = pipe.Forward(ctx, clientDialect, body, up)
+			}
 			logDiags(log, clientDialect, up.Dialect, diags)
-			if err != nil {
-				s.writeForwardErr(w, err)
+			if ferr != nil {
+				s.writeForwardErr(w, ferr)
 				return
 			}
 			enc := dialect.NewEncoder(clientDialect)
@@ -287,16 +362,47 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 	events := make(chan ir.Event, 16)
 	errCh := make(chan error, 1)
 	go func() {
-		_, diags, err := pipe.ForwardStream(ctx, clientDialect, body, up, func(ev ir.Event) error {
-			select {
-			case events <- ev:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		})
-		logDiags(log, clientDialect, up.Dialect, diags)
-		errCh <- err // buffered: never blocks even if the handler left early
+		var ferr error
+		if cands, ok := s.routedCandidates(ctx, body); ok {
+			_, ferr = routing.Select(cands, s.routingSelector(), func(c routing.Candidate) (struct{}, error) {
+				t := s.targetOf(c)
+				runCtx := pipeline.WithTarget(ctx, t)
+				sink := func(ev ir.Event) error {
+					select {
+					case events <- ev:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				if t.UsePlugin(pipe.Host) {
+					_, dg, err := pipe.ForwardStreamViaPlugin(runCtx, clientDialect, body, t.PluginID, t.AccountRef, sink)
+					logDiags(log, clientDialect, up.Dialect, dg)
+					if err != nil {
+						return struct{}{}, pipeline.TagFailure(err)
+					}
+					return struct{}{}, nil
+				}
+				_, dg, err := pipe.ForwardStream(runCtx, clientDialect, body, t.Upstream(up), sink)
+				logDiags(log, clientDialect, up.Dialect, dg)
+				if err != nil {
+					return struct{}{}, pipeline.TagFailure(err)
+				}
+				return struct{}{}, nil
+			})
+		} else {
+			_, diags, err := pipe.ForwardStream(ctx, clientDialect, body, up, func(ev ir.Event) error {
+				select {
+				case events <- ev:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			logDiags(log, clientDialect, up.Dialect, diags)
+			ferr = err
+		}
+		errCh <- ferr // buffered: never blocks even if the handler left early
 		close(events)
 	}()
 

@@ -66,6 +66,10 @@ type Upstream struct {
 // call is handed; a zero Pipe is usable.
 type Pipe struct {
 	Upstream Upstream
+	// Host, when set, enables ForwardViaPlugin/ForwardStreamViaPlugin
+	// (pluginrt.CallStream). Nil leaves the plugin paths erroring
+	// loudly; the static Forward paths are unaffected.
+	Host PluginHost
 }
 
 // UpstreamError is a non-2xx upstream reply, carried verbatim: the status

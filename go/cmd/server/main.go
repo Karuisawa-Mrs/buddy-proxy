@@ -54,11 +54,14 @@ import (
 	"syscall"
 	"time"
 
+	"agentfacade/internal/admin"
 	"agentfacade/internal/config"
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/logx"
 	"agentfacade/internal/httpapi"
 	"agentfacade/internal/pipeline"
+	"agentfacade/internal/pluginrt"
+	"agentfacade/internal/store"
 )
 
 const (
@@ -97,17 +100,65 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		APIKey:  cfg.upstreamAPIKey,
 		Path:    cfg.upstreamPath,
 	}
+
+	// Routing assembly: store provider rows (read-only) resolve into
+	// candidates; the env upstream stays as the single-candidate
+	// fallback when no provider row resolves. Store failure degrades
+	// to env-only routing rather than refusing to serve.
+	st, err := store.Open(cfg.dataDir)
+	if err != nil {
+		log.Warn("store open failed; env-only routing", "error", err.Error())
+	} else {
+		defer st.Close()
+		if merr := st.Migrate(context.Background()); merr != nil {
+			log.Warn("store migrate failed; env-only routing", "error", merr.Error())
+			st.Close()
+			st = nil
+		}
+	}
+	fallback := pipeline.Target{BaseURL: cfg.upstreamBase, Dialect: cfg.upstreamDialect, Path: cfg.upstreamPath, APIKey: cfg.upstreamAPIKey, Weight: 1}
+	catalog := &pipeline.Catalog{Fallback: &fallback}
+	if st != nil {
+		catalog.Providers = st
+	}
+
+	// Plugin host: scan plugins/ (repo-relative and data-dir-relative)
+	// plus FACADE_PLUGINS_DIR when set. Scan failure never refuses
+	// serving: the static path keeps working without plugins.
+	host := pluginrt.NewHost(pluginsDirs(cfg.dataDir), pluginrt.HostOptions{
+		Logger:        log,
+		AllowInternal: true, // local upstreams in dev/smoke; prod allowlist tightens later
+	})
+	pipe := &pipeline.Pipe{Upstream: up, Host: host}
+	if serr := host.Scan(context.Background()); serr != nil {
+		log.Warn("plugin scan failed; static forwarding only", "error", serr.Error())
+	} else {
+		log.Info("plugins scanned", "count", len(host.List()))
+	}
+	adminPath, adminHandler := admin.NewServer(admin.Server{
+		Providers: st,
+		Plugins:   host,
+	})
 	srv := &httpapi.Server{
+		Pipe:       pipe,
 		Upstream:   up,
+		Routing:    catalog,
 		AdminToken: token,
 		Logger:     log,
-		// Routing injection point: when internal/routing wiring lands,
-		// set UpstreamFunc here to resolve per request; the static
-		// Upstream above is the env placeholder until then.
+		// Routing injection point: catalog candidates + Selector
+		// resolve per request in httpapi; the static Upstream above
+		// stays as the no-catalog/no-candidate fallback.
 	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, adminPath) && !strings.HasSuffix(r.URL.Path, "/__harness_probe__") {
+			adminHandler.ServeHTTP(w, r)
+			return
+		}
+		srv.Handler().ServeHTTP(w, r)
+	})
 	httpSrv := &http.Server{
 		Addr:    fmt.Sprintf(":%d", cfg.port),
-		Handler: srv.Handler(),
+		Handler: handler,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -223,4 +274,29 @@ func ensureAdminToken(dir string) (string, error) {
 	}
 	_ = os.Chmod(path, 0o600)
 	return tok, nil
+}
+
+// pluginsDirs lists the plugin scan directories: FACADE_PLUGINS_DIR
+// (colon-separated) first when set, then ./plugins relative to the
+// working directory and relative to the data dir's parent (the repo
+// root when dataDir is <root>/.agentfacade or similar). Missing dirs
+// are tolerated by Scan (warned, static path unaffected).
+func pluginsDirs(dataDir string) []string {
+	var dirs []string
+	if v := strings.TrimSpace(os.Getenv("FACADE_PLUGINS_DIR")); v != "" {
+		for _, d := range filepath.SplitList(v) {
+			if d != "" {
+				if st, err := os.Stat(d); err == nil && st.IsDir() {
+					dirs = append(dirs, d)
+				}
+			}
+		}
+	}
+	if st, err := os.Stat(filepath.Join("plugins")); err == nil && st.IsDir() {
+		dirs = append(dirs, filepath.Join("plugins"))
+	}
+	if present := filepath.Join(dataDir, "plugins"); func() bool { st, err := os.Stat(present); return err == nil && st.IsDir() }() {
+		dirs = append(dirs, present)
+	}
+	return dirs
 }

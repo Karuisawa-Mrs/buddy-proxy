@@ -1,7 +1,27 @@
-# 生成 Go 客户端代码。输出到 go/gen/，当前为空骨架（无插件实现）。
-# 待 Go 后端接入 buf 生成时在此配置 protoc-gen-go / connect-go 插件。
+# 生成 Go 代码，输出到 go/gen/。
+#
+# v2 模板只认 local/remote/protoc_builtin 键（没有 `plugin:` 键）；
+# 「plugin: go」是 v1 写法，buf 1.74 会按 JSON 先行解码整份文件，
+# 然后报 field plugin not found。Go 侧等价拼法是 - local: protoc-gen-go。
+#
+# 产物：
+# proto 源没有 option go_package（本单只读）：import path 经模板 opt 的
+# M 参数在生成期注入，不改 proto。module 名取 go/go.mod 的 agentfacade。
+#   go/gen/agentfacade/admin/v1/adminconnect/*.go    （plugin connect-go）
+#
+# 插件版本对齐 go.mod 的 connectrpc.com/connect 与
+# google.golang.org/protobuf；重生成前装同版二进制并把 $GOPATH/bin 放进 PATH：
+#   CGO_ENABLED=0 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+#   CGO_ENABLED=0 go install connectrpc.com/connect/cmd/protoc-gen-connect-go@v1.21.0
 version: v2
 plugins:
-  - plugin: go
+  - local: protoc-gen-go
     out: go/gen
-    opt: paths=source_relative
+    opt:
+      - paths=source_relative
+      - Magentfacade/admin/v1/admin.proto=agentfacade/gen/agentfacade/admin/v1
+  - local: protoc-gen-connect-go
+    out: go/gen
+    opt:
+      - paths=source_relative
+      - Magentfacade/admin/v1/admin.proto=agentfacade/gen/agentfacade/admin/v1
