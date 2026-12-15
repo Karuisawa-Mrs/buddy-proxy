@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { create } from '@bufbuild/protobuf'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Code, ConnectError } from '@connectrpc/connect'
@@ -215,6 +216,7 @@ describe('平台弹窗交出去的那一单', () => {
       id: 'my-gateway',
       label: '我的中转站',
       baseUrl: 'https://api.example.com/v1',
+      modelsUrl: '',
       headers: [],
     })
     // 多一格都不行：类型建完就改不了。
@@ -225,6 +227,7 @@ describe('平台弹窗交出去的那一单', () => {
       'headers',
       'id',
       'label',
+      'modelsUrl',
     ])
   })
 
@@ -256,6 +259,7 @@ describe('平台弹窗交出去的那一单', () => {
         // 清单到手后默认选第一条。
         kind: 'openai',
         baseUrl: 'https://api.example.com/v1',
+        modelsUrl: '',
         headers: [],
       },
     ])
@@ -394,6 +398,7 @@ describe('改一个模拟客户端', () => {
     // 这两格的值都是空串：摆出来只会让人以为要填。
     expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('模型接口 URL（可选）')).not.toBeInTheDocument()
   })
 
   it('只改名字：交上去的那一单里没有 baseUrl、也没有 quotaPlugin', async () => {
@@ -409,6 +414,7 @@ describe('改一个模拟客户端', () => {
     // 判据是「整格不出现」：带一个空串就是「清空那一格」，库里原来那份就没了。
     expect(submitted[0]).not.toHaveProperty('baseUrl')
     expect(submitted[0]).not.toHaveProperty('quotaPlugin')
+    expect(submitted[0]).not.toHaveProperty('modelsUrl')
     expect(submitted[0]).toEqual({
       id: 'minimax',
       label: '我的 MiniMax',
@@ -492,6 +498,7 @@ describe('改一个模拟客户端', () => {
       id: 'my-gateway',
       label: '新的名字',
       baseUrl: 'https://api.example.com/v1',
+      modelsUrl: '',
       headers: [],
     })
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
@@ -687,6 +694,7 @@ describe('换一条类型：草稿里那几格跟着走', () => {
         id: 'qoder-cn',
         label: '自己搭的',
         baseUrl: 'https://qoder.example.com/v1',
+        modelsUrl: '',
         headers: [],
         kind: 'openai',
       },
@@ -874,6 +882,7 @@ describe('正常操作点不出的错：提交前就拦住', () => {
         id: 'my-other',
         label: '另一个中转站',
         baseUrl: 'https://api.example.com/v1',
+        modelsUrl: '',
         headers: [],
         kind: 'openai',
       },
@@ -949,6 +958,7 @@ describe('用共性表补模型参数', () => {
       id: 'my-gateway',
       label: '我的中转站',
       baseUrl: 'https://api.example.com/v1',
+      modelsUrl: '',
       headers: [],
       traitsFromCommon: true,
     })
@@ -1082,6 +1092,7 @@ describe('新建平台：按类型预填地址', () => {
         label: '我的七牛',
         kind: 'qiniu',
         baseUrl: 'https://api.qnaigc.com/v1',
+        modelsUrl: '',
         headers: [],
       },
     ])
@@ -1173,6 +1184,87 @@ describe('注入头', () => {
       { name: 'x-first', value: 'one' },
       { name: 'x-second', value: '{session-id}' },
     ])
+  })
+  it('重开编辑弹窗（先开新建再关）：名字与两条注入头原样回填', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+    const dialog = (open: boolean, target?: Upstream) => (
+      <PlatformDialog
+        open={open}
+        platform={target}
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+    // 真实使用路径：弹窗组件先以「新建」挂载并关掉，再以编辑行重开。
+    const { rerender } = render(dialog(true))
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    rerender(dialog(false))
+    rerender(dialog(true, platformWithHeaders()))
+    expect(screen.getByLabelText('名字')).toHaveValue('我的中转站')
+    expect(screen.getByLabelText('头名 1')).toHaveValue('x-first')
+    expect(screen.getByLabelText('头值 1')).toHaveValue('one')
+    expect(screen.getByLabelText('头名 2')).toHaveValue('x-second')
+    expect(screen.getByLabelText('头值 2')).toHaveValue('{session-id}')
+  })
+
+  it('关窗动画期 platform 先被清（open 仍 true）：重开编辑不丢', async () => {
+    const submitted: unknown[] = []
+    const dialog = (open: boolean, target?: Upstream) => (
+      <PlatformDialog
+        open={open}
+        platform={target}
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+    const { rerender } = render(dialog(true, platformWithHeaders()))
+    expect(screen.getByLabelText('名字')).toHaveValue('我的中转站')
+    // 父组件在 Radix 关窗回调里先把 editingPlatform 清掉（open 变 false 同批）。
+    rerender(dialog(true, undefined))
+    rerender(dialog(false, undefined))
+    // 立刻重开同一行编辑（真实链路：点列表行「编辑」）。
+    rerender(dialog(true, platformWithHeaders()))
+    expect(screen.getByLabelText('名字')).toHaveValue('我的中转站')
+    expect(screen.getByLabelText('头名 1')).toHaveValue('x-first')
+    expect(screen.getByLabelText('头值 2')).toHaveValue('{session-id}')
+  })
+
+  it('父组件同批切换（editingPlatform 置位即开窗）：回填不丢', async () => {
+    const user = userEvent.setup({ delay: null })
+    function Harness() {
+      const [target, setTarget] = useState<Upstream | null>(null)
+      return (
+        <>
+          <button type='button' onClick={() => setTarget(platformWithHeaders())}>
+            点我编辑
+          </button>
+          <PlatformDialog
+            open={target !== null}
+            platform={target ?? undefined}
+            existing={[]}
+            kinds={kinds}
+            pending={false}
+            onSubmit={() => {}}
+            onOpenChange={(open) => {
+              if (!open) setTarget(null)
+            }}
+          />
+        </>
+      )
+    }
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: '点我编辑' }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByLabelText('名字')).toHaveValue('我的中转站')
+    expect(screen.getByLabelText('头名 1')).toHaveValue('x-first')
+    expect(screen.getByLabelText('头值 2')).toHaveValue('{session-id}')
   })
 
   it('编辑时把已有的头回填到输入框', async () => {
@@ -1271,5 +1363,126 @@ describe('注入头', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'An injected header name contains unsupported characters'
     )
+  })
+})
+
+describe('模型接口 URL（可选）', () => {
+  const customModelsUrl = 'https://api.example.com/custom-models'
+
+  it('新建填了模型接口 URL：整段带进提交单', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+
+    render(
+      <PlatformDialog
+        open
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+
+    await user.type(screen.getByLabelText('平台 id'), 'my-gateway')
+    await user.type(screen.getByLabelText('名字'), '我的中转站')
+    await user.type(screen.getByLabelText('地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('模型接口 URL（可选）'), customModelsUrl)
+    await user.click(screen.getByRole('button', { name: '加上' }))
+
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toHaveProperty('modelsUrl', customModelsUrl)
+  })
+
+  it('编辑：格子里的值是行上的模型接口 URL，保存原样带它', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+    const withModelsUrl = create(UpstreamSchema, {
+      id: 'my-gateway',
+      kind: 'openai',
+      label: '我的中转站',
+      baseUrl: 'https://api.example.com/v1',
+      models: [],
+      pluginIds: [],
+      accounts: [],
+    })
+    // gen 尚未落在 modelsUrl（合并时 mise run proto 对齐）：按字段名注入，
+    // 弹窗回填读同一格——这条断言验的就是「格子 = 行上值」。
+    ;(withModelsUrl as { modelsUrl?: string }).modelsUrl = customModelsUrl
+
+    render(
+      <PlatformDialog
+        open
+        platform={withModelsUrl}
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+
+    expect(screen.getByLabelText('模型接口 URL（可选）')).toHaveValue(customModelsUrl)
+
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toHaveProperty('modelsUrl', customModelsUrl)
+  })
+
+  it('清空整格再保存：带空串（回落默认的语义），不是不带这一格', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+    const withModelsUrl = create(UpstreamSchema, {
+      id: 'my-gateway',
+      kind: 'openai',
+      label: '我的中转站',
+      baseUrl: 'https://api.example.com/v1',
+      models: [],
+      pluginIds: [],
+      accounts: [],
+    })
+    ;(withModelsUrl as { modelsUrl?: string }).modelsUrl = customModelsUrl
+
+    render(
+      <PlatformDialog
+        open
+        platform={withModelsUrl}
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+
+    await user.clear(screen.getByLabelText('模型接口 URL（可选）'))
+    await user.click(screen.getByRole('button', { name: '保存' }))
+
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toHaveProperty('modelsUrl', '')
+  })
+
+  it('模拟客户端（新增选预置）不摆这一格，提交单也不带', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+
+    render(
+      <PlatformDialog
+        open
+        existing={[]}
+        kinds={allKinds}
+        plugins={presetPlugins}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+
+    await pickKind(user, 'MiniMax Code')
+    expect(screen.queryByLabelText('模型接口 URL（可选）')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '加上' }))
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).not.toHaveProperty('modelsUrl')
   })
 })

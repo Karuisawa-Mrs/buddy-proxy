@@ -175,11 +175,29 @@ func (s *service) ListUpstreams(
 	for _, r := range rows {
 		up, ok := byPlatform[r.Platform]
 		if !ok {
+			// 平台行的三格（label/headers/traitsFromCommon）随 provider 行
+			// 的 LEFT JOIN 带出来（store.ProviderRow）：label 空（无平台行/
+			// 老行）回退 platform id（TS platformMessage: label ?? id）；
+			// headers 只有开放族的行才报——模拟客户端那族滤掉后为空
+			// （TS openRows 的 isSimulatedClientKind 过滤），不给面板回填
+			// 任何值；traitsFromCommon 照平台行那份（不分族）。
+			label := r.Label
+			if label == "" {
+				label = r.Platform
+			}
 			up = &adminv1.Upstream{
-				Id:       r.Platform,
-				Kind:     r.Kind,
-				BaseUrl:  r.BaseURL,
-				PluginIds: r.PluginIDs,
+				Id:               r.Platform,
+				Label:            label,
+				Kind:             r.Kind,
+				BaseUrl:          r.BaseURL,
+				ModelsUrl:        r.ModelsURL,
+				PluginIds:        r.PluginIDs,
+				TraitsFromCommon: r.TraitsFromCommon,
+			}
+			if !isSimulatedKind(r.Kind) {
+				for _, t := range parseStoredHeaders(r.Headers) {
+					up.Headers = append(up.Headers, &adminv1.HeaderTemplate{Name: t.Name, Value: t.Value})
+				}
 			}
 			byPlatform[r.Platform] = up
 			out.Upstreams = append(out.Upstreams, up)

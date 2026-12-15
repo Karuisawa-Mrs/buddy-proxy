@@ -49,6 +49,8 @@ export type AddPlatformSubmit = {
   id: string
   label: string
   baseUrl: string
+  /** 模型清单接口的完整地址：填了整段用它，空 = 后端取 baseUrl + /models。 */
+  modelsUrl?: string
   /** 用哪一类适配器（清单里的一个 kind）。 */
   kind: string
   /** 转发时注入的头（有序）：开放平台每次带完整列表，模拟客户端不带这一格。 */
@@ -71,6 +73,11 @@ export type UpdatePlatformSubmit = {
   label: string
   /** 模拟客户端不带这一格（地址归代码）。 */
   baseUrl?: string
+  /**
+   * 模型清单接口：编辑时原样带当前值（空串 = 清空、回落默认），
+   * 模拟客户端不带这一格（目录归代码）。
+   */
+  modelsUrl?: string
   /**
    * 用共性表补模型参数。
    *
@@ -98,6 +105,8 @@ type Draft = {
    */
   labelEdited: boolean
   baseUrl: string
+  /** 模型清单接口草稿：空 = 走默认（baseUrl + /models）。 */
+  modelsUrl?: string
   /**
    * 用户自己敲过地址吗。
    *
@@ -501,6 +510,8 @@ export function PlatformDialog({
       const update: UpdatePlatformSubmit = {
         ...shared,
         baseUrl: draft.baseUrl.trim(),
+        // 模型接口每次都带当前值：空串 = 清空（回落默认 baseUrl + /models）。
+        modelsUrl: (draft.modelsUrl ?? (platform as { modelsUrl?: string }).modelsUrl ?? '').trim(),
         // 每次保存都发完整列表：用户删光所有行 = 空列表 = 清空服务端那一份。
         headers: draft.headers.map((item) => ({
           name: item.name.trim(),
@@ -521,6 +532,8 @@ export function PlatformDialog({
       id: simulated ? fixedId : draft.id.trim(),
       label: draft.label.trim(),
       baseUrl: simulated ? '' : draft.baseUrl.trim(),
+      // 模型接口：填了整段用它，空 = 后端取 baseUrl + /models；模拟客户端不带这一格。
+      ...(simulated ? {} : { modelsUrl: (draft.modelsUrl ?? '').trim() }),
       kind:
         chosen?.kind?.kind ??
         (kinds.status === 'ready'
@@ -746,6 +759,20 @@ export function PlatformDialog({
                   {shown('baseUrl')}
                 </p>
               ) : null}
+            </div>
+          )}
+          {/* 模型接口：可选整段地址；留空 = 默认（平台地址 + /models）。模拟客户端的目录归代码，不摆这一格。 */}
+          {simulated ? null : (
+            <div className='grid gap-2'>
+              <Label htmlFor='platform-models-url'>
+                {t('openPlatforms.modelsUrlLabel')}
+              </Label>
+              <Input
+                id='platform-models-url'
+                value={draft.modelsUrl ?? (platform as { modelsUrl?: string } | undefined)?.modelsUrl ?? ''}
+                placeholder={t('openPlatforms.modelsUrlPlaceholder')}
+                onChange={(event) => patch({ modelsUrl: event.target.value })}
+              />
             </div>
           )}
           {/* api_key 选填格（新增开放平台时）：不填只建平台行；填了在同一次

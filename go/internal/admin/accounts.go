@@ -1229,7 +1229,7 @@ func (s *service) testOpenPlatformCredential(
 // Bearer key. Any transport or status failure is an error — the caller
 // scrubs it before it can reach the panel. The body is never echoed.
 func fetchModelList(ctx context.Context, base, key string) ([]string, error) {
-	url := strings.TrimRight(base, "/") + "/models"
+	url := base
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
@@ -1278,7 +1278,7 @@ func (s *service) testInferenceKey(
 	if base == "" {
 		return true, "推理 Key 已配置（这个平台没有地址，问不到上游）"
 	}
-	models, err := fetchModelList(ctx, base, key)
+	models, err := fetchModelList(ctx, modelsURL(target.row.ModelsURL, base), key)
 	if err != nil {
 		return false, scrubCredentialText(
 			"上游没有答模型清单：key 可能不对，也可能是这个平台没有 /models（细节看日志）", []string{key})

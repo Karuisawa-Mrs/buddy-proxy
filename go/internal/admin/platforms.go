@@ -379,6 +379,39 @@ func checkBaseURL(value string) error {
 	return nil
 }
 
+// checkModelsURL validates an optional models_url: empty means "default
+// behaviour" and is never an error; non-empty must be an absolute http(s)
+// URL — the same shape checkBaseURL enforces, without its empty rejection.
+func checkModelsURL(value string) error {
+	if value == "" {
+		return nil
+	}
+	u, err := url.Parse(value)
+	if err != nil {
+		return platErr(codePlatformBaseURLInvalid, connect.CodeInvalidArgument,
+			fmt.Sprintf("models url %s is not a url", value))
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return platErr(codePlatformBaseURLInvalid, connect.CodeInvalidArgument,
+			fmt.Sprintf("models url %s is not http(s)", value))
+	}
+	if u.Hostname() == "" {
+		return platErr(codePlatformBaseURLInvalid, connect.CodeInvalidArgument,
+			fmt.Sprintf("models url %s has no host", value))
+	}
+	return nil
+}
+
+// modelsURL resolves the model-list endpoint for one platform row: an
+// explicit models_url replaces the whole endpoint (no appending); empty
+// falls back to the default TrimRight(base, "/") + "/models".
+func modelsURL(mURL, baseURL string) string {
+	if strings.TrimSpace(mURL) != "" {
+		return strings.TrimSpace(mURL)
+	}
+	return strings.TrimRight(baseURL, "/") + "/models"
+}
+
 func checkCreatableKind(kind string) error {
 	for _, k := range creatableKinds {
 		if k == kind {
@@ -425,6 +458,7 @@ func (s *service) AddPlatform(
 		kind = openPlatformKindName
 	}
 	baseURL := strings.TrimSpace(req.Msg.GetBaseUrl())
+	modelsURLVal := strings.TrimSpace(req.Msg.GetModelsUrl())
 	region := ""
 	if isSimulatedKind(kind) {
 		presets := simulatedPresetsOfKind(kind)
@@ -449,8 +483,12 @@ func (s *service) AddPlatform(
 				fmt.Sprintf("kind %s wants one of %s, got %s", kind, strings.Join(ids, ", "), id))
 		}
 		baseURL = ""
+		modelsURLVal = ""
 	} else {
 		if err := checkBaseURL(baseURL); err != nil {
+			return nil, err
+		}
+		if err := checkModelsURL(modelsURLVal); err != nil {
 			return nil, err
 		}
 		if err := checkCreatableKind(kind); err != nil {
@@ -465,7 +503,7 @@ func (s *service) AddPlatform(
 	row := store.PlatformRow{
 		ID: id, Label: label, BaseURL: normalizeBaseURL(baseURL),
 		Models: emptyModelsJSON(), TraitsFromCommon: true, Kind: kind, Region: region,
-		Headers: serializeHeaders(templates), CreatedAt: now, UpdatedAt: now,
+		Headers: serializeHeaders(templates), CreatedAt: now, UpdatedAt: now, ModelsURL: modelsURLVal,
 	}
 	if err := st.InsertPlatform(ctx, row); err != nil {
 		msg := err.Error()
@@ -518,6 +556,13 @@ func (s *service) UpdatePlatform(
 			return nil, err
 		}
 	}
+	modelsURLVal := row.ModelsURL
+	if !simulated && req.Msg.ModelsUrl != nil {
+		modelsURLVal = strings.TrimSpace(*req.Msg.ModelsUrl)
+		if err := checkModelsURL(modelsURLVal); err != nil {
+			return nil, err
+		}
+	}
 	headers := parseStoredHeaders(row.Headers)
 	if req.Msg.Headers != nil {
 		templates, err := validateHeaderTemplates(req.Msg.Headers.GetItems())
@@ -533,7 +578,7 @@ func (s *service) UpdatePlatform(
 	updated := store.PlatformRow{
 		ID: id, Label: label, BaseURL: normalizeBaseURL(baseURL),
 		TraitsFromCommon: traits, Headers: serializeHeaders(headers),
-		UpdatedAt: time.Now(),
+		UpdatedAt: time.Now(), ModelsURL: modelsURLVal,
 	}
 	if err := st.UpdatePlatformRow(ctx, updated); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
@@ -632,7 +677,7 @@ func (s *service) fetchPlatformModels(ctx context.Context, st platformStore, row
 	if key == "" {
 		return nil, nil, "还没有可用的 API key，不向上游获取目录", false
 	}
-	fetched, ferr := fetchModelListDetailed(ctx, row.BaseURL, key)
+	fetched, ferr := fetchModelListDetailed(ctx, modelsURL(row.ModelsURL, row.BaseURL), key)
 	if ferr != nil {
 		return nil, nil, "无法获取模型目录，保留原有的一份", false
 	}
@@ -888,7 +933,7 @@ type fetchedModels struct {
 // maxOutputOf / traitsFromUpstreamModel). The body is never surfaced
 // in errors.
 func fetchModelListDetailed(ctx context.Context, base, key string) (fetchedModels, error) {
-	url := strings.TrimRight(base, "/") + "/models"
+	url := base
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)

@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS platform (
   region             TEXT NOT NULL DEFAULT '',
   headers            TEXT NOT NULL DEFAULT '[]',
   plugin_ids         TEXT NOT NULL DEFAULT '[]',
+  models_url         TEXT NOT NULL DEFAULT '',
   created_at         INTEGER NOT NULL,
   updated_at         INTEGER NOT NULL
 );

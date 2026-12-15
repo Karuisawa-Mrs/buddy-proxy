@@ -417,6 +417,8 @@ export const en: Record<keyof typeof zh, string> = {
   'openPlatforms.nameLabel': 'Name',
   'openPlatforms.namePlaceholder': 'for example My Gateway',
   'openPlatforms.addressLabel': 'Address',
+  'openPlatforms.modelsUrlLabel': 'Models API URL (optional)',
+  'openPlatforms.modelsUrlPlaceholder': 'Leave empty: use the default (platform address + /models)',
   'openPlatforms.apiKeyLabel': 'api_key (optional)',
   'openPlatforms.apiKeyPlaceholder': 'Leave empty',
   'openPlatforms.apiKeyHint': 'Fill this in and saving also creates the account and writes this key; leave it empty to create only the platform row.',
@@ -928,8 +930,7 @@ export const en: Record<keyof typeof zh, string> = {
   'configPage.source.default': 'Default',
   'configPage.group.general': 'General',
   'configPage.group.gateway': 'Gateway',
-  'configPage.group.benefits': 'Check-in',
-  'configPage.group.qoder': 'Qoder',
+  'configPage.group.plugins': 'Plugins',
 
   'quotaPlugins.title': 'Plugins',
   'quotaPlugins.description':

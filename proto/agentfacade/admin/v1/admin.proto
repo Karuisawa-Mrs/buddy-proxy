@@ -145,6 +145,9 @@ message Upstream {
   // 面板藏行判据：数组里没有任何 enabled 插件才藏。号 45 是本 message 现行
   // 空缺最大号（44）之后的下一个（原单值 plugin_id 改数组，字段号不变）。
   repeated string plugin_ids = 45;
+  // 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
+  // 非空时必须是 http/https 绝对 URL；模拟端预置行不适用（恒空）。
+  string models_url = 46;
 }
 
 // 一个平台插件的状态。插件是平台这一层的声明：登记了哪些能力、缺了哪些、
@@ -403,6 +406,10 @@ message ConfigItem {
   int64 min_value = 14;
   bool has_max = 15;
   int64 max_value = 16;
+  // 这一项归哪个插件（manifest.id）。空 = 平台固定项（general/gateway 组）。
+  // 非空时后端只在该插件 state=启用中 时回这一项，前端按它分组进「插件」TAB，
+  // 不再按 group 的 benefits/qoder 固定组硬匹配。
+  string plugin_id = 17;
 }
 
 message ListConfigResponse {
@@ -698,6 +705,9 @@ message AddPlatformRequest {
   string kind = 4;
   // 建平台时就带的注入头（见 HeaderTemplate）。空 = 不注入。
   repeated HeaderTemplate headers = 6;
+  // 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
+  // 非空时必须是 http/https 绝对 URL。模拟客户端类忽略这一格（同 base_url 口径）。
+  string models_url = 7;
   reserved 5;
   reserved "quota_plugin";
 }
@@ -729,6 +739,10 @@ message UpdatePlatformRequest {
   // 默认关：只有用户明确打开才用。人工元数据仍然优先于它。
   // 没给 = 别动这一格；给了就照给的值写。
   optional bool traits_from_common = 7;
+  // 模型接口的完整 URL（整段替换，不拼接）。没给 = 别动这一格；给了空串 = 清空，
+  // 回默认行为：base_url + /models。给了非空必须是 http/https 绝对 URL。
+  // 模拟客户端类忽略这一格（同 base_url 口径）。
+  optional string models_url = 9;
   // 注入头。没给 = 别动这一格；给了空列表 = 清空。
   HeaderTemplateList headers = 8;
 }

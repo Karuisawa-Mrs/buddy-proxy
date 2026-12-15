@@ -832,7 +832,10 @@ type Upstream struct {
 	// 落行/启用插件时由服务端按 matchPlatformPlugins 写回，用户不选插件。
 	// 面板藏行判据：数组里没有任何 enabled 插件才藏。号 45 是本 message 现行
 	// 空缺最大号（44）之后的下一个（原单值 plugin_id 改数组，字段号不变）。
-	PluginIds     []string `protobuf:"bytes,45,rep,name=plugin_ids,json=pluginIds,proto3" json:"plugin_ids,omitempty"`
+	PluginIds []string `protobuf:"bytes,45,rep,name=plugin_ids,json=pluginIds,proto3" json:"plugin_ids,omitempty"`
+	// 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
+	// 非空时必须是 http/https 绝对 URL；模拟端预置行不适用（恒空）。
+	ModelsUrl     string `protobuf:"bytes,46,opt,name=models_url,json=modelsUrl,proto3" json:"models_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1124,6 +1127,13 @@ func (x *Upstream) GetPluginIds() []string {
 		return x.PluginIds
 	}
 	return nil
+}
+
+func (x *Upstream) GetModelsUrl() string {
+	if x != nil {
+		return x.ModelsUrl
+	}
+	return ""
 }
 
 // 一个平台插件的状态。插件是平台这一层的声明：登记了哪些能力、缺了哪些、
@@ -2360,10 +2370,14 @@ type ConfigItem struct {
 	//
 	// 单位与 value 相同（也就是 unit 说的那个传输单位）。前端自己换算成显示单位
 	// 再比：ROUTER_STREAM_IDLE_MS 的 600000 毫秒在面板上是 600 秒的输入框上限。
-	HasMin        bool  `protobuf:"varint,13,opt,name=has_min,json=hasMin,proto3" json:"has_min,omitempty"`
-	MinValue      int64 `protobuf:"varint,14,opt,name=min_value,json=minValue,proto3" json:"min_value,omitempty"`
-	HasMax        bool  `protobuf:"varint,15,opt,name=has_max,json=hasMax,proto3" json:"has_max,omitempty"`
-	MaxValue      int64 `protobuf:"varint,16,opt,name=max_value,json=maxValue,proto3" json:"max_value,omitempty"`
+	HasMin   bool  `protobuf:"varint,13,opt,name=has_min,json=hasMin,proto3" json:"has_min,omitempty"`
+	MinValue int64 `protobuf:"varint,14,opt,name=min_value,json=minValue,proto3" json:"min_value,omitempty"`
+	HasMax   bool  `protobuf:"varint,15,opt,name=has_max,json=hasMax,proto3" json:"has_max,omitempty"`
+	MaxValue int64 `protobuf:"varint,16,opt,name=max_value,json=maxValue,proto3" json:"max_value,omitempty"`
+	// 这一项归哪个插件（manifest.id）。空 = 平台固定项（general/gateway 组）。
+	// 非空时后端只在该插件 state=启用中 时回这一项，前端按它分组进「插件」TAB，
+	// 不再按 group 的 benefits/qoder 固定组硬匹配。
+	PluginId      string `protobuf:"bytes,17,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2508,6 +2522,13 @@ func (x *ConfigItem) GetMaxValue() int64 {
 		return x.MaxValue
 	}
 	return 0
+}
+
+func (x *ConfigItem) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
 }
 
 type ListConfigResponse struct {
@@ -4475,7 +4496,10 @@ type AddPlatformRequest struct {
 	//   地址与区域照预置来。
 	Kind string `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 建平台时就带的注入头（见 HeaderTemplate）。空 = 不注入。
-	Headers       []*HeaderTemplate `protobuf:"bytes,6,rep,name=headers,proto3" json:"headers,omitempty"`
+	Headers []*HeaderTemplate `protobuf:"bytes,6,rep,name=headers,proto3" json:"headers,omitempty"`
+	// 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
+	// 非空时必须是 http/https 绝对 URL。模拟客户端类忽略这一格（同 base_url 口径）。
+	ModelsUrl     string `protobuf:"bytes,7,opt,name=models_url,json=modelsUrl,proto3" json:"models_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4545,6 +4569,13 @@ func (x *AddPlatformRequest) GetHeaders() []*HeaderTemplate {
 	return nil
 }
 
+func (x *AddPlatformRequest) GetModelsUrl() string {
+	if x != nil {
+		return x.ModelsUrl
+	}
+	return ""
+}
+
 type AddPlatformResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Platform      *OpenPlatform          `protobuf:"bytes,3,opt,name=platform,proto3" json:"platform,omitempty"`
@@ -4607,6 +4638,10 @@ type UpdatePlatformRequest struct {
 	// 默认关：只有用户明确打开才用。人工元数据仍然优先于它。
 	// 没给 = 别动这一格；给了就照给的值写。
 	TraitsFromCommon *bool `protobuf:"varint,7,opt,name=traits_from_common,json=traitsFromCommon,proto3,oneof" json:"traits_from_common,omitempty"`
+	// 模型接口的完整 URL（整段替换，不拼接）。没给 = 别动这一格；给了空串 = 清空，
+	// 回默认行为：base_url + /models。给了非空必须是 http/https 绝对 URL。
+	// 模拟客户端类忽略这一格（同 base_url 口径）。
+	ModelsUrl *string `protobuf:"bytes,9,opt,name=models_url,json=modelsUrl,proto3,oneof" json:"models_url,omitempty"`
 	// 注入头。没给 = 别动这一格；给了空列表 = 清空。
 	Headers       *HeaderTemplateList `protobuf:"bytes,8,opt,name=headers,proto3" json:"headers,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -4669,6 +4704,13 @@ func (x *UpdatePlatformRequest) GetTraitsFromCommon() bool {
 		return *x.TraitsFromCommon
 	}
 	return false
+}
+
+func (x *UpdatePlatformRequest) GetModelsUrl() string {
+	if x != nil && x.ModelsUrl != nil {
+		return *x.ModelsUrl
+	}
+	return ""
 }
 
 func (x *UpdatePlatformRequest) GetHeaders() *HeaderTemplateList {
@@ -9636,7 +9678,7 @@ var File_agentfacade_admin_v1_admin_proto protoreflect.FileDescriptor
 
 const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
-	" agentfacade/admin/v1/admin.proto\x12\x14agentfacade.admin.v1\"\x96\x0e\n" +
+	" agentfacade/admin/v1/admin.proto\x12\x14agentfacade.admin.v1\"\xb5\x0e\n" +
 	"\bUpstream\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x12\n" +
@@ -9679,7 +9721,9 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\aheaders\x18+ \x03(\v2$.agentfacade.admin.v1.HeaderTemplateR\aheaders\x12:\n" +
 	"\x06plugin\x18, \x01(\v2\".agentfacade.admin.v1.PluginStatusR\x06plugin\x12\x1d\n" +
 	"\n" +
-	"plugin_ids\x18- \x03(\tR\tpluginIdsJ\x04\b\x17\x10\x18J\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bJ\x04\b\x1d\x10\x1eJ\x04\b\x1e\x10\x1fJ\x04\b\x15\x10\x16J\x04\b\x16\x10\x17R\x10is_open_platformR\bfrom_rowR\vmodels_autoR\rmodels_sourceR\x14models_from_upstreamR\fstate_reasonR\fquota_plugin\"\xa3\x01\n" +
+	"plugin_ids\x18- \x03(\tR\tpluginIds\x12\x1d\n" +
+	"\n" +
+	"models_url\x18. \x01(\tR\tmodelsUrlJ\x04\b\x17\x10\x18J\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bJ\x04\b\x1d\x10\x1eJ\x04\b\x1e\x10\x1fJ\x04\b\x15\x10\x16J\x04\b\x16\x10\x17R\x10is_open_platformR\bfrom_rowR\vmodels_autoR\rmodels_sourceR\x14models_from_upstreamR\fstate_reasonR\fquota_plugin\"\xa3\x01\n" +
 	"\fPluginStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1e\n" +
 	"\n" +
@@ -9773,7 +9817,7 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12'\n" +
 	"\x0fpending_restart\x18\x02 \x01(\bR\x0ependingRestart\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\"\x13\n" +
-	"\x11ListConfigRequest\"\xea\x03\n" +
+	"\x11ListConfigRequest\"\x87\x04\n" +
 	"\n" +
 	"ConfigItem\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -9792,7 +9836,8 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\ahas_min\x18\r \x01(\bR\x06hasMin\x12\x1b\n" +
 	"\tmin_value\x18\x0e \x01(\x03R\bminValue\x12\x17\n" +
 	"\ahas_max\x18\x0f \x01(\bR\x06hasMax\x12\x1b\n" +
-	"\tmax_value\x18\x10 \x01(\x03R\bmaxValue\"u\n" +
+	"\tmax_value\x18\x10 \x01(\x03R\bmaxValue\x12\x1b\n" +
+	"\tplugin_id\x18\x11 \x01(\tR\bpluginId\"u\n" +
 	"\x12ListConfigResponse\x126\n" +
 	"\x05items\x18\x01 \x03(\v2 .agentfacade.admin.v1.ConfigItemR\x05items\x12'\n" +
 	"\x0fpending_restart\x18\x02 \x01(\bR\x0ependingRestart\"P\n" +
@@ -9936,23 +9981,28 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\"P\n" +
 	"\x12HeaderTemplateList\x12:\n" +
-	"\x05items\x18\x01 \x03(\v2$.agentfacade.admin.v1.HeaderTemplateR\x05items\"\xbd\x01\n" +
+	"\x05items\x18\x01 \x03(\v2$.agentfacade.admin.v1.HeaderTemplateR\x05items\"\xdc\x01\n" +
 	"\x12AddPlatformRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x19\n" +
 	"\bbase_url\x18\x03 \x01(\tR\abaseUrl\x12\x12\n" +
 	"\x04kind\x18\x04 \x01(\tR\x04kind\x12>\n" +
-	"\aheaders\x18\x06 \x03(\v2$.agentfacade.admin.v1.HeaderTemplateR\aheadersJ\x04\b\x05\x10\x06R\fquota_plugin\"n\n" +
+	"\aheaders\x18\x06 \x03(\v2$.agentfacade.admin.v1.HeaderTemplateR\aheaders\x12\x1d\n" +
+	"\n" +
+	"models_url\x18\a \x01(\tR\tmodelsUrlJ\x04\b\x05\x10\x06R\fquota_plugin\"n\n" +
 	"\x13AddPlatformResponse\x12>\n" +
-	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"\xad\x02\n" +
+	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"\xe0\x02\n" +
 	"\x15UpdatePlatformRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x1e\n" +
 	"\bbase_url\x18\x03 \x01(\tH\x00R\abaseUrl\x88\x01\x01\x121\n" +
-	"\x12traits_from_common\x18\a \x01(\bH\x01R\x10traitsFromCommon\x88\x01\x01\x12B\n" +
+	"\x12traits_from_common\x18\a \x01(\bH\x01R\x10traitsFromCommon\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"models_url\x18\t \x01(\tH\x02R\tmodelsUrl\x88\x01\x01\x12B\n" +
 	"\aheaders\x18\b \x01(\v2(.agentfacade.admin.v1.HeaderTemplateListR\aheadersB\v\n" +
 	"\t_base_urlB\x15\n" +
-	"\x13_traits_from_commonJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\x04\x10\x05R\vmodels_autoR\x06modelsR\fquota_plugin\"q\n" +
+	"\x13_traits_from_commonB\r\n" +
+	"\v_models_urlJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\x04\x10\x05R\vmodels_autoR\x06modelsR\fquota_plugin\"q\n" +
 	"\x16UpdatePlatformResponse\x12>\n" +
 	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"'\n" +
 	"\x15DeletePlatformRequest\x12\x0e\n" +

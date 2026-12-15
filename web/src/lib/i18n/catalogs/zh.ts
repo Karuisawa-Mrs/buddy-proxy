@@ -402,6 +402,8 @@ export const zh = {
   'openPlatforms.nameLabel': '名字',
   'openPlatforms.namePlaceholder': '比如 我的中转站',
   'openPlatforms.addressLabel': '地址',
+  'openPlatforms.modelsUrlLabel': '模型接口 URL（可选）',
+  'openPlatforms.modelsUrlPlaceholder': '留空：取默认（平台地址 + /models）',
   'openPlatforms.apiKeyLabel': 'api_key（选填）',
   'openPlatforms.apiKeyPlaceholder': '不填',
   'openPlatforms.apiKeyHint': '填了会在同一次保存里建好账号并写入这把 key；不填只建平台行。',
@@ -913,8 +915,7 @@ export const zh = {
   'configPage.source.default': '默认值',
   'configPage.group.general': '常规',
   'configPage.group.gateway': '网关',
-  'configPage.group.benefits': '签到',
-  'configPage.group.qoder': 'Qoder',
+  'configPage.group.plugins': '插件',
 
   'quotaPlugins.title': '插件列表',
   'quotaPlugins.description':

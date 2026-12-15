@@ -84,6 +84,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migratePlatformPluginIDs(ctx); err != nil {
 		return fmt.Errorf("store: migrate platform plugin_ids column: %w", err)
 	}
+	if err := s.ensureColumn(ctx, "platform", "models_url TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("store: migrate platform models_url column: %w", err)
+	}
 	return nil
 }
 
@@ -252,13 +255,22 @@ type ProviderRow struct {
 	Platform  string
 	Kind      string
 	BaseURL   string
-	Alias     string
-	Enabled   bool
-	Weight    int
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// Label/Headers/TraitsFromCommon 是所属 platform 行的同名格（LEFT JOIN
+	// 随行读出）：ListUpstreams 组装 Upstream 时报的就是这几格（TS
+	// platformMessage 的 label/headers/traitsFromCommon）。平台行不存在时
+	// Label/Headers 为空——组装侧回退到 platform id。
+	Label            string
+	Headers          string
+	TraitsFromCommon bool
+	Alias            string
+	Enabled          bool
+	Weight           int
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 	// PluginIDs 是该账号所属平台行挂着的插件（platform.plugin_ids 随行读出）：
 	PluginIDs []string
+	// ModelsURL 是该账号所属平台行的模型接口完整 URL（platform.models_url 随行读出）：空 = 走默认 base+/models。
+	ModelsURL string
 }
 
 // ListProviders returns every account ordered exactly as TS
@@ -267,7 +279,8 @@ type ProviderRow struct {
 func (s *Store) ListProviders(ctx context.Context) ([]ProviderRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.platform, p.alias, p.enabled, p.weight, p.created_at, p.updated_at,
-		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_ids, '[]')
+		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_ids, '[]'), COALESCE(pl.models_url, ''),
+		       COALESCE(pl.label, ''), COALESCE(pl.headers, ''), COALESCE(pl.traits_from_common, 0)
 		FROM provider p LEFT JOIN platform pl ON pl.id = p.platform
 		ORDER BY p.platform, p.weight DESC, p.created_at, p.id`)
 	if err != nil {
@@ -280,13 +293,15 @@ func (s *Store) ListProviders(ctx context.Context) ([]ProviderRow, error) {
 		var enabled int64
 		var createdAt, updatedAt int64
 		var pluginIDsRaw string
-		if err := rows.Scan(&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &pluginIDsRaw); err != nil {
+		var traits int64
+		if err := rows.Scan(&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &pluginIDsRaw, &r.ModelsURL, &r.Label, &r.Headers, &traits); err != nil {
 			return nil, fmt.Errorf("store: scan provider: %w", err)
 		}
 		r.Enabled = enabled != 0
 		r.CreatedAt = time.UnixMilli(createdAt).UTC()
 		r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
 		r.PluginIDs = parsePluginIDs(pluginIDsRaw)
+		r.TraitsFromCommon = traits != 0
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -389,7 +404,8 @@ func (s *Store) RecordUsage(ctx context.Context, u UsageRow) error {
 // getProviderQuery 与 ListProviders 同列序（含 platform 表的 kind/base_url join）。
 const getProviderQuery = `
 		SELECT p.id, p.platform, p.alias, p.enabled, p.weight, p.created_at, p.updated_at,
-		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_ids, '[]')
+		       COALESCE(pl.kind, ''), COALESCE(pl.base_url, ''), COALESCE(pl.plugin_ids, '[]'), COALESCE(pl.models_url, ''),
+		       COALESCE(pl.label, ''), COALESCE(pl.headers, ''), COALESCE(pl.traits_from_common, 0)
 		FROM provider p LEFT JOIN platform pl ON pl.id = p.platform
 		WHERE p.id = ?`
 
@@ -397,10 +413,10 @@ const getProviderQuery = `
 // false when no such row exists.
 func (s *Store) GetProvider(ctx context.Context, id string) (ProviderRow, bool, error) {
 	var r ProviderRow
-	var enabled, createdAt, updatedAt int64
+	var enabled, createdAt, updatedAt, traits int64
 	var pluginIDsRaw string
 	err := s.db.QueryRowContext(ctx, getProviderQuery, id).Scan(
-		&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &pluginIDsRaw)
+		&r.ID, &r.Platform, &r.Alias, &enabled, &r.Weight, &createdAt, &updatedAt, &r.Kind, &r.BaseURL, &pluginIDsRaw, &r.ModelsURL, &r.Label, &r.Headers, &traits)
 	if err == sql.ErrNoRows {
 		return ProviderRow{}, false, nil
 	}
@@ -411,6 +427,7 @@ func (s *Store) GetProvider(ctx context.Context, id string) (ProviderRow, bool, 
 	r.CreatedAt = time.UnixMilli(createdAt).UTC()
 	r.UpdatedAt = time.UnixMilli(updatedAt).UTC()
 	r.PluginIDs = parsePluginIDs(pluginIDsRaw)
+	r.TraitsFromCommon = traits != 0
 	return r, true, nil
 }
 
@@ -496,6 +513,7 @@ type PlatformRowLite struct {
 	Kind     string
 	BaseURL  string
 	PluginIDs []string
+	ModelsURL string
 }
 
 // GetPlatform returns one open-platform row by id (TS openPlatformOf);
@@ -505,8 +523,8 @@ func (s *Store) GetPlatform(ctx context.Context, id string) (PlatformRowLite, bo
 	var r PlatformRowLite
 	var pluginIDsRaw string
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, label, kind, base_url, plugin_ids FROM platform WHERE id = ?", id).Scan(
-		&r.ID, &r.Label, &r.Kind, &r.BaseURL, &pluginIDsRaw)
+		"SELECT id, label, kind, base_url, plugin_ids, models_url FROM platform WHERE id = ?", id).Scan(
+		&r.ID, &r.Label, &r.Kind, &r.BaseURL, &pluginIDsRaw, &r.ModelsURL)
 	if err == sql.ErrNoRows {
 		return PlatformRowLite{}, false, nil
 	}
@@ -673,17 +691,19 @@ type PlatformRow struct {
 	// PluginIDs 是这行挂着的插件（JSON 数组落盘）：空 = 没有插件认领这行；
 	// 非空可多枚（dialect 与 quota 两面可同挂一行，设计 §2.1）。
 	PluginIDs []string
+	// ModelsURL 是模型接口的完整 URL（整段替换）：空 = 走默认 base_url + /models。
+	ModelsURL string
 }
 
 // platformCols is the shared SELECT column list (TS listOpenPlatforms).
-const platformCols = `id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_ids`
+const platformCols = `id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_ids, models_url`
 
 func scanPlatformRow(sc interface{ Scan(...any) error }) (PlatformRow, error) {
 	var r PlatformRow
 	var traits int64
 	var createdAt, updatedAt int64
 	var pluginIDsRaw string
-	if err := sc.Scan(&r.ID, &r.Label, &r.BaseURL, &r.Models, &traits, &r.Kind, &r.Region, &r.Headers, &createdAt, &updatedAt, &pluginIDsRaw); err != nil {
+	if err := sc.Scan(&r.ID, &r.Label, &r.BaseURL, &r.Models, &traits, &r.Kind, &r.Region, &r.Headers, &createdAt, &updatedAt, &pluginIDsRaw, &r.ModelsURL); err != nil {
 		return PlatformRow{}, err
 	}
 	r.TraitsFromCommon = traits != 0
@@ -741,10 +761,10 @@ func (s *Store) InsertPlatform(ctx context.Context, r PlatformRow) error {
 		traits = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO platform (id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_ids)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO platform (id, label, base_url, models, traits_from_common, kind, region, headers, created_at, updated_at, plugin_ids, models_url)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Label, r.BaseURL, r.Models, traits, r.Kind, r.Region, r.Headers,
-		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli(), pluginIDs)
+		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli(), pluginIDs, r.ModelsURL)
 	if err != nil {
 		return fmt.Errorf("store: insert platform %q: %w", r.ID, err)
 	}
@@ -882,8 +902,8 @@ func (s *Store) UpdatePlatformRow(ctx context.Context, r PlatformRow) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE platform SET label = ?, base_url = ?, traits_from_common = ?,
-			headers = ?, updated_at = ? WHERE id = ?`,
-		r.Label, r.BaseURL, traits, r.Headers, r.UpdatedAt.UnixMilli(), r.ID)
+			headers = ?, models_url = ?, updated_at = ? WHERE id = ?`,
+		r.Label, r.BaseURL, traits, r.Headers, r.ModelsURL, r.UpdatedAt.UnixMilli(), r.ID)
 	if err != nil {
 		return fmt.Errorf("store: update platform %q: %w", r.ID, err)
 	}

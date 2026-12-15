@@ -12,8 +12,10 @@ package admin
 //     (env > DB > default resolution, overrideValue), setConfigValue
 //     (stream-limit cap note, env-fixed note, USAGE_RETENTION_DAYS
 //     prune), pendingRestart.
-//   - lib/system/config.ts — groupOf (gateway/benefits/general by
-//     prefix; plugin rules are empty in Go until the kinds order).
+//   - lib/system/config.ts — groupOf 的本机部分：gateway/平台固定组
+//     只认网关自有前缀；BENEFITS_* 的旧 benefits 固定组与各插件
+//     configGroups 前缀规则（QODER_ 等）已搬到 plugin_id 归属判定
+//     （见 configPluginIDOf 一处实现，判据读 plugin 表登记态）。
 //   - lib/admin/log.ts — tailLog (auth.log tail, 4MB read cap, 2000
 //     line cap, case-insensitive substring filter).
 //
@@ -42,6 +44,7 @@ import (
 	"connectrpc.com/connect"
 
 	adminv1 "agentfacade/gen/agentfacade/admin/v1"
+	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/store"
 )
 
@@ -53,6 +56,9 @@ type systemStore interface {
 	PruneUsageOlderThan(ctx context.Context, beforeMs int64) (int, error)
 	ListAggregateModels(ctx context.Context) ([]store.AggregateModelRow, error)
 	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
+	// ListPlugins 是 plugin 表登记态读面（与 SetPluginState 同源）：
+	// ListConfig 的 plugin_id 过滤只认这一份 state 列。
+	ListPlugins(ctx context.Context) ([]store.PluginRow, error)
 }
 
 func (s *service) systemStoreOf() systemStore {
@@ -131,19 +137,95 @@ func isSecretKey(key string) bool {
 	return false
 }
 
-// groupOfKey is TS groupOf without plugin rules (Go kinds order owns
-// those rules; gateway prefixes stay here).
+// groupOfKey 是平台固定组判定（TS groupOf 的本机部分）：只认网关自有
+// 前缀 → gateway，其余 → general（含归插件的项：它们的组落点不进
+// 固定组，由 plugin_id 分流；回项时 group 留空，见 ListConfig）。
+// 旧 benefits 固定组已删——BENEFITS_* 不再靠此前缀归组。
 func groupOfKey(key string) string {
 	switch {
 	case strings.HasPrefix(key, "ROUTER_"), strings.HasPrefix(key, "HEALTH_"),
 		strings.HasPrefix(key, "REQUIRE_"), strings.HasPrefix(key, "USAGE_"),
 		strings.HasPrefix(key, "PERIODIC_"):
 		return "gateway"
-	case strings.HasPrefix(key, "BENEFITS_"):
-		return "benefits"
 	default:
 		return "general"
 	}
+}
+
+// pluginConfigRule 是插件 manifest configGroups 里的一条前缀规则
+// （TS ConfigGroupRule 的 Go 形：只留 prefix 一腿；exact-key 腿在
+// 现行声明里只有 TOKENRHYTHM 一条，而本面 16 项无人命中，
+// 落点见交付报告「未落地的形状预留」）。
+type pluginConfigRule struct {
+	Prefix   string
+	PluginID string
+}
+
+// configPluginIDOf 是设置项归属的唯一判定（派单第 2 条）：
+//   - QODER_ 前缀 → qoder 插件。判据来源不是键名前缀猜测，而是各插件
+//     manifest 的 configGroups 声明（plugins/qoder/index.js 平移自
+//     TS lib/qoder/config-group.ts：[{prefix:"QODER_",group:"qoder"}]；
+//     minimax/workbuddy/zcode 等同形声明一并抄在下方表里）。声明显式
+//     写在本函数旁的表里，改声明须改此处——这是 Go 侧 configGroups
+//     的登记处（TS 是 registeredPlatformPlugins 的 configGroups 汇集）。
+//   - BENEFITS_ 前缀 → 该项归 BENEFITS 能力插件名下。BENEFITS_DISABLED /
+//     BENEFITS_INTERVAL_MS 是全局签到开关（TS lib/runtime/benefits.ts
+//     的 benefitUpstreams 与 periodic 调度读它，不属任何单一 kind），
+//     设计增补定「签到类设置项归 BENEFITS 插件名下」：谁有 benefits
+//     能力且启用中，这两项就挂谁名下；多个 BENEFITS 插件同时启用时
+//     取第一个（登记序）——项只回一次，归属不猜第二个。没有任何
+//     BENEFITS 插件启用时回空加标记走 benefits 能力门（见
+//     configPluginIDForRules 的第二返回值）。
+//
+// 返回 (pluginID, needsBenefits)。pluginID 非空 = 归该插件；
+// needsBenefits=true 且 pluginID 空 = BENEFITS_ 项暂无启用中的归属。
+func configPluginIDOf(key string) (string, bool) {
+	if strings.HasPrefix(key, "BENEFITS_") {
+		return "", true
+	}
+	for _, r := range pluginConfigRules {
+		if strings.HasPrefix(key, r.Prefix) {
+			return r.PluginID, false
+		}
+	}
+	return "", false
+}
+
+// pluginConfigRules 抄现行插件 manifest 的 configGroups 前缀声明
+// （TS lib/<kind>/config-group.ts 原样平移，plugins/*/index.js 同源）：
+// minimax/minimax、qoder/QODER_、workbuddy/WORKBUDDY_、zcode/ZCODE_、
+// sensenova/SENSENOVA_、intern-ai/INTERN_AI_、tokenrhythm（TOKENRHYTHM_/
+// TOKEN_RHYTHM_ 前缀 + TOKENRHYTHM 精确键，exact 腿未落，见上）。
+// 本面 16 项里只有 QODER_* 命中；其余条目是声明登记，面板项扩面时
+// 自动生效，不必重抄。
+var pluginConfigRules = []pluginConfigRule{
+	{Prefix: "MINIMAX_", PluginID: "minimax"},
+	{Prefix: "QODER_", PluginID: "qoder"},
+	{Prefix: "WORKBUDDY_", PluginID: "workbuddy"},
+	{Prefix: "ZCODE_", PluginID: "zcode"},
+	{Prefix: "SENSENOVA_", PluginID: "sensenova"},
+	{Prefix: "INTERN_AI_", PluginID: "intern-ai"},
+	{Prefix: "TOKENRHYTHM_", PluginID: "tokenrhythm"},
+	{Prefix: "TOKEN_RHYTHM_", PluginID: "tokenrhythm"},
+}
+
+// configPluginIDForRules 在登记态快照上解出 BENEFITS_ 项的归属：
+// 第一个「有 benefits 能力且 state=active」的插件。capOf 与 stateOf
+// 由调用方从同一登记源喂入（ListConfig 读 plugin 表，口径与
+// SetPluginState 同源），本函数只做判定、不碰 IO。
+func configPluginIDForRules(needsBenefits bool, capOf func(id string) bool, stateOf func(id string) string, candidates []string) string {
+	if !needsBenefits {
+		return ""
+	}
+	for _, id := range candidates {
+		if id == "" {
+			continue
+		}
+		if capOf(id) && stateOf(id) == "active" {
+			return id
+		}
+	}
+	return ""
 }
 
 // startupView records each setting's resolved raw value the first time
@@ -241,8 +323,50 @@ func (s *service) ListConfig(
 	for _, r := range rows {
 		overrides[r.Key] = r.Value
 	}
+	// plugin_id 过滤的登记态快照（派单第 3 条：一处实现、与
+	// SetPluginState 同源）：读 plugin 表 state 列。能力面取 Host
+	// 的 CapabilitiesOf（导出名归一，BENEFITS 门只认它）；Host 未接线
+	// 时能力面为空——BENEFITS_ 项无归属整组不回，声明归属项（如
+	// QODER_）仍按表 state 过滤。plugin 表读失败按全 off 处理
+	// （归插件项不回、平台项照回），不让读面故障把固定项也吞掉。
+	pluginStates := map[string]string{}
+	pluginIDs := []string{}
+	if prows, perr := st.ListPlugins(ctx); perr == nil {
+		for _, pr := range prows {
+			pluginStates[pr.ID] = pr.State
+			pluginIDs = append(pluginIDs, pr.ID)
+		}
+	} else {
+		slog.Warn("[CONFIG] list plugins for config filter failed; plugin-owned items hidden", "err", perr)
+	}
+	capOf := func(id string) bool {
+		if s.deps.Plugins == nil {
+			return false
+		}
+		for _, c := range s.deps.Plugins.CapabilitiesOf(id) {
+			if c == pluginrt.CapBenefits {
+				return true
+			}
+		}
+		return false
+	}
+	benefitsOwner := configPluginIDForRules(true, capOf, func(id string) string { return pluginStates[id] }, pluginIDs)
 	out := &adminv1.ListConfigResponse{Items: []*adminv1.ConfigItem{}, PendingRestart: pendingRestartOf(ctx, st)}
 	for _, def := range userSettings {
+		// 归属判定一处（configPluginIDOf）：声明归属项照表 state 过滤；
+		// BENEFITS_ 项归当前启用中的 BENEFITS 插件，没有则整组不回。
+		// 平台固定项（pluginID 空且非 BENEFITS）照回。过滤条件即验收
+		// 变异点：删掉下面这段 → 冷启动全回、停用不消失（①③ 红）。
+		ownerID, needsBenefits := configPluginIDOf(def.Key)
+		if needsBenefits {
+			if benefitsOwner == "" {
+				continue
+			}
+			ownerID = benefitsOwner
+		}
+		if ownerID != "" && pluginStates[ownerID] != "active" {
+			continue
+		}
 		raw, source := resolveSetting(def, overrides)
 		secret := isSecretKey(def.Key)
 		override := overrides[def.Key]
@@ -263,10 +387,17 @@ func (s *service) ListConfig(
 		if secret {
 			shown = ""
 		}
+		group := groupOfKey(def.Key)
+		if ownerID != "" {
+			// 归插件的项 group 留空：固定组只有 general/gateway，
+			// 插件项进「插件」TAB 按 plugin_id 分组，不回 benefits/qoder。
+			group = ""
+		}
 		item := &adminv1.ConfigItem{
 			Key: def.Key, Label: def.Label, Value: shown, Source: source,
-			Fallback: def.Fallback, Group: groupOfKey(def.Key),
+			Fallback: def.Fallback, Group: group,
 			Description: def.Description, Secret: secret, HasValue: hasValue,
+			PluginId: ownerID,
 		}
 		switch def.Type {
 		case "number":

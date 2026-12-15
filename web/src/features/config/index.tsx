@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useConfig, useSetConfig } from '@/features/config/api'
+import { usePlugins } from '@/features/open-platforms/api'
 import {
   ConfigValueField,
   validateDraft,
@@ -55,7 +56,7 @@ import {
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 
 type SourceKey = 'database' | 'environment' | 'default'
-type GroupKey = 'general' | 'gateway' | 'benefits' | 'qoder'
+type GroupKey = 'general' | 'gateway' | 'plugins'
 
 /**
  * 布尔项说给人听的词：与编辑弹窗里的下拉同一套。
@@ -70,10 +71,10 @@ type BooleanLabels = { on: string; off: string }
  *
  * 只是排个先后：服务端没给的组不画，冒出来的新组接在后面。
  */
-const GROUP_ORDER = ['general', 'gateway']
+const GROUP_ORDER = ['general', 'gateway', 'plugins']
 
 const SOURCES: SourceKey[] = ['database', 'environment', 'default']
-const GROUPS: GroupKey[] = ['general', 'gateway', 'benefits', 'qoder']
+const GROUPS: GroupKey[] = ['general', 'gateway', 'plugins']
 
 function isSource(value: string): value is SourceKey {
   return SOURCES.some((source) => source === value)
@@ -89,6 +90,14 @@ function sourceKey(source: string): `configPage.source.${SourceKey}` | null {
 
 function groupKey(group: string): `configPage.group.${GroupKey}` | null {
   return isGroup(group) ? `configPage.group.${group}` : null
+}
+
+/**
+ * 配置项归属的插件 id（契约 ConfigItem.pluginId）：空串是平台固定项，
+ * 非空表示归某个插件。ListConfig 已按启用中过滤，前端只归类不再过滤。
+ */
+function pluginIdOf(item: ConfigItem): string {
+  return (item as ConfigItem & { pluginId?: string }).pluginId ?? ''
 }
 
 /**
@@ -191,6 +200,7 @@ export function ConfigPage() {
   const language = durationLanguage(i18n.language)
   const config = useConfig()
   const setConfig = useSetConfig()
+  const pluginsQuery = usePlugins()
   // 正在改的这一项：契约给的面板要用的那几项。
   const [editing, setEditing] = useState<EditingItem | null>(null)
   const [draft, setDraft] = useState('')
@@ -201,32 +211,66 @@ export function ConfigPage() {
   const [tab, setTab] = useState('general')
 
   const groups = useMemo(() => {
-    const map = new Map<string, ConfigItem[]>()
+    const fixed = new Map<string, ConfigItem[]>()
+    const byPlugin = new Map<string, ConfigItem[]>()
     for (const item of config.data?.items ?? []) {
-      // 服务端没给分组就归到常规。
-      const group = item.group || 'general'
-      const list = map.get(group) ?? []
-      list.push(item)
-      map.set(group, list)
+      // 平台固定项按 group 归类（服务端没给分组就归到常规）；带 plugin_id
+      // 的项归插件，不落进固定组——后端已只回启用中插件的项，前端不二次过滤。
+      if (pluginIdOf(item)) {
+        const list = byPlugin.get(pluginIdOf(item)) ?? []
+        list.push(item)
+        byPlugin.set(pluginIdOf(item), list)
+      } else {
+        const group = item.group || 'general'
+        const list = fixed.get(group) ?? []
+        list.push(item)
+        fixed.set(group, list)
+      }
     }
     // 空的组不画。没有设置项的组对用户没有意义：上游的开关在「平台」页，
     // 配置页里剩下的多半是网关自己的设置，这一组经常是空的，画出来只是
     // 一个点不动的 tab。
     // 顺序：固定的那些按 GROUP_ORDER 走，数据里冒出来的组按出现的顺序
-    // 接在后面。
-    const known = GROUP_ORDER.filter((group) => map.has(group))
-    const extra = [...map.keys()].filter((group) => !GROUP_ORDER.includes(group))
-    return [...known, ...extra].map((group) => {
+    // 接在后面；插件组在最后，组内按插件出现顺序分段。
+    const pluginLabels = new Map(
+      (pluginsQuery.data?.plugins ?? []).map((plugin) => [plugin.id, plugin.label])
+    )
+    type TabGroup = {
+      key: string
+      label: string
+      title?: string
+      items: ConfigItem[]
+      pluginSections?: { pluginId: string; label: string; items: ConfigItem[] }[]
+    }
+    const tabs: TabGroup[] = []
+    const known = GROUP_ORDER.filter((group) => group !== 'plugins' && fixed.has(group))
+    const extra = [...fixed.keys()].filter((group) => !GROUP_ORDER.includes(group))
+    for (const group of [...known, ...extra]) {
       const key = groupKey(group)
-      return {
+      tabs.push({
         key: group,
         // 认不出的分组不把组键摆到界面上：说成「其它」，组键只放 title 里。
         label: t(key ?? 'configPage.unknownGroup'),
         title: key ? undefined : group,
-        items: map.get(group) ?? [],
-      }
-    })
-  }, [config.data, t])
+        items: fixed.get(group) ?? [],
+      })
+    }
+    // 插件 TAB 只在有项时出现（无项不画空 TAB）；组标题取插件 label，查不到用 id。
+    const pluginItems = [...byPlugin.values()].flat()
+    if (pluginItems.length > 0) {
+      tabs.push({
+        key: 'plugins',
+        label: t('configPage.group.plugins'),
+        items: pluginItems,
+        pluginSections: [...byPlugin.entries()].map(([pluginId, items]) => ({
+          pluginId,
+          label: pluginLabels.get(pluginId) || pluginId,
+          items,
+        })),
+      })
+    }
+    return tabs
+  }, [config.data, pluginsQuery.data, t])
 
   // 选中的那一组没了（比如重取之后分组变了），退回第一组。
   const activeTab = groups.some((group) => group.key === tab)
@@ -268,6 +312,127 @@ export function ConfigPage() {
     }
   }
 
+  // 一行配置项的渲染：固定组与插件分组共用同一行形状（键名只在 title 里）。
+  const renderItemRow = (item: ConfigItem) => (
+    <TableRow key={item.key}>
+      <TableCell>
+        <div className='grid gap-0.5'>
+          {/* 显示的是给人看的名字；键名只留在 title 里，悬停能看见。 */}
+          <span className='font-medium' title={item.key}>
+            {itemTitle(item) || t('configPage.unknown')}
+          </span>
+          {itemDescription(item) ? (
+            <span className='text-xs text-muted-foreground'>
+              {itemDescription(item)}
+            </span>
+          ) : null}
+        </div>
+      </TableCell>
+      <TableCell>
+        {item.secret ? (
+          // 敏感项的值读不出来，只说有没有。
+          <span className='text-xs'>
+            {t(
+              hasValue(item)
+                ? 'configPage.set'
+                : 'configPage.notSet'
+            )}
+          </span>
+        ) : (
+          <span className='font-mono text-xs'>
+            {displayText(item.value, item.kind, item.unit, booleanLabels, language)}
+          </span>
+        )}
+        {item.fallback &&
+        item.fallback !== item.value ? (
+          <div className='text-xs text-muted-foreground'>
+            {t('configPage.fallback', {
+              value: displayText(
+                item.fallback,
+                item.kind,
+                item.unit,
+                booleanLabels,
+                language
+              ),
+            })}
+          </div>
+        ) : null}
+        {item.overrideValue &&
+        item.overrideValue !== item.value ? (
+          // 面板写了、但环境变量在用：这份在库里等着。
+          <div className='text-xs text-muted-foreground'>
+            {t('configPage.override', {
+              value: displayText(
+                item.overrideValue,
+                item.kind,
+                item.unit,
+                booleanLabels,
+                language
+              ),
+            })}
+          </div>
+        ) : null}
+      </TableCell>
+      <TableCell>
+        {/* 来源走词典；闭集之外的来源说「未知」，原始名放 title，
+            不把英文 token 摆到界面上。 */}
+        <Badge
+          variant='outline'
+          title={
+            sourceKey(item.source)
+              ? undefined
+              : item.source || undefined
+          }
+        >
+          {sourceKey(item.source)
+            ? t(sourceKey(item.source)!)
+            : t('configPage.unknown')}
+        </Badge>
+      </TableCell>
+      <TableCell className='text-right'>
+        <div className='flex justify-end gap-2'>
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => {
+              setEditing({
+                key: item.key,
+                title: itemTitle(item) || t('configPage.unknown'),
+                description: item.description,
+                secret: item.secret,
+                kind: item.kind,
+                unit: item.unit,
+                hasMin: item.hasMin,
+                minValue: item.minValue,
+                hasMax: item.hasMax,
+                maxValue: item.maxValue,
+              })
+              setDraft(initialDraft(item))
+              setProblem(null)
+            }}
+          >
+            <Save />
+            {t('configPage.edit')}
+          </Button>
+          {item.source === 'database' ||
+          (item.overrideValue && item.overrideValue !== '') ? (
+            <Button
+              variant='ghost'
+              size='sm'
+              disabled={busy}
+              onClick={() =>
+                void save(item.key, '', true)
+              }
+            >
+              <RotateCcw />
+              {t('configPage.reset')}
+            </Button>
+          ) : null}
+        </div>
+      </TableCell>
+    </TableRow>
+  )
+
   return (
     <PageShell
       title={t('configPage.title')}
@@ -307,6 +472,37 @@ export function ConfigPage() {
                   <CardDescription>{effectText}</CardDescription>
                 </CardHeader>
                 <CardContent className='px-0'>
+                  {group.pluginSections ? (
+                    <div className='grid gap-6 py-2'>
+                      {group.pluginSections.map((section) => (
+                        <div key={section.pluginId} className='grid gap-2'>
+                          <h3
+                            className='px-4 text-sm font-medium'
+                            title={section.pluginId}
+                          >
+                            {section.label}
+                          </h3>
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>{t('configPage.setting')}</TableHead>
+                                <TableHead>{t('configPage.currentValue')}</TableHead>
+                                <TableHead>{t('configPage.source')}</TableHead>
+                                <TableHead className='text-right'>
+                                  {t('configPage.actions')}
+                                </TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {section.items.map((item) =>
+                                renderItemRow(item)
+                              )}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -319,127 +515,10 @@ export function ConfigPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {group.items.map((item) => (
-                        <TableRow key={item.key}>
-                          <TableCell>
-                            <div className='grid gap-0.5'>
-                              {/* 显示的是给人看的名字；键名只留在 title 里，悬停能看见。 */}
-                              <span className='font-medium' title={item.key}>
-                                {itemTitle(item) || t('configPage.unknown')}
-                              </span>
-                              {itemDescription(item) ? (
-                                <span className='text-xs text-muted-foreground'>
-                                  {itemDescription(item)}
-                                </span>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            {item.secret ? (
-                              // 敏感项的值读不出来，只说有没有。
-                              <span className='text-xs'>
-                                {t(
-                                  hasValue(item)
-                                    ? 'configPage.set'
-                                    : 'configPage.notSet'
-                                )}
-                              </span>
-                            ) : (
-                              <span className='font-mono text-xs'>
-                                {displayText(item.value, item.kind, item.unit, booleanLabels, language)}
-                              </span>
-                            )}
-                            {item.fallback &&
-                            item.fallback !== item.value ? (
-                              <div className='text-xs text-muted-foreground'>
-                                {t('configPage.fallback', {
-                                  value: displayText(
-                                    item.fallback,
-                                    item.kind,
-                                    item.unit,
-                                    booleanLabels,
-                                    language
-                                  ),
-                                })}
-                              </div>
-                            ) : null}
-                            {item.overrideValue &&
-                            item.overrideValue !== item.value ? (
-                              // 面板写了、但环境变量在用：这份在库里等着。
-                              <div className='text-xs text-muted-foreground'>
-                                {t('configPage.override', {
-                                  value: displayText(
-                                    item.overrideValue,
-                                    item.kind,
-                                    item.unit,
-                                    booleanLabels,
-                                    language
-                                  ),
-                                })}
-                              </div>
-                            ) : null}
-                          </TableCell>
-                          <TableCell>
-                            {/* 来源走词典；闭集之外的来源说「未知」，原始名放 title，
-                                不把英文 token 摆到界面上。 */}
-                            <Badge
-                              variant='outline'
-                              title={
-                                sourceKey(item.source)
-                                  ? undefined
-                                  : item.source || undefined
-                              }
-                            >
-                              {sourceKey(item.source)
-                                ? t(sourceKey(item.source)!)
-                                : t('configPage.unknown')}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className='text-right'>
-                            <div className='flex justify-end gap-2'>
-                              <Button
-                                variant='outline'
-                                size='sm'
-                                onClick={() => {
-                                  setEditing({
-                                    key: item.key,
-                                    title: itemTitle(item) || t('configPage.unknown'),
-                                    description: item.description,
-                                    secret: item.secret,
-                                    kind: item.kind,
-                                    unit: item.unit,
-                                    hasMin: item.hasMin,
-                                    minValue: item.minValue,
-                                    hasMax: item.hasMax,
-                                    maxValue: item.maxValue,
-                                  })
-                                  setDraft(initialDraft(item))
-                                  setProblem(null)
-                                }}
-                              >
-                                <Save />
-                                {t('configPage.edit')}
-                              </Button>
-                              {item.source === 'database' ||
-                              (item.overrideValue && item.overrideValue !== '') ? (
-                                <Button
-                                  variant='ghost'
-                                  size='sm'
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void save(item.key, '', true)
-                                  }
-                                >
-                                  <RotateCcw />
-                                  {t('configPage.reset')}
-                                </Button>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {group.items.map((item) => renderItemRow(item))}
                     </TableBody>
                   </Table>
+                  )}
                 </CardContent>
               </Card>
             </TabsContent>
