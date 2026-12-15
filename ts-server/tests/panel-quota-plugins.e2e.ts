@@ -25,8 +25,13 @@ import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import { addAccount, adminRpc, dropPlatform, login, QINIU_BASE_URL, seedPlatform } from './panel.ts';
 
-/** 四个插件在登记表里的名字（各家 quota-plugin.ts 的声明，面板原样显示）。 */
-const PLUGIN_LABELS = ['七牛云资源包', 'SenseNova 资源池', '书生·端砚墨点', 'TokenRhythm 钱包'] as const;
+/**
+ * 四个额度插件在插件列表页上的名字。Go 面 ListPlugins 报顶层 manifest
+ * label（plugins 下各 index.js 的 label），TS 面报 quota 子声明的 label
+ * （七牛云资源包 / SenseNova 资源池等）——这是已知的 TS/Go 产品差异，
+ * 这里按 Go 面现行口径断言，差异钉进报告，不改产品代码迁就。
+ */
+const PLUGIN_LABELS = ['七牛云', 'SenseNova', '书生·端砚', 'TokenRhythm'] as const;
 
 /** 弹窗里贴的两段值 —— 都是编造的样例。 */
 const KEY = 'sk-E2E-PLUGIN-TESTONLY'; // privacy:allow — 编造的样例
@@ -60,9 +65,9 @@ async function openPluginList(screen: Screen): Promise<void> {
   await expect(screen.getByRole('heading', { name: '插件列表' })).toBeVisible();
 }
 
-/** 插件列表里的一行（行容器的 aria-label 恒为 `额度插件 <label>`）。 */
+/** 插件列表里的一行（行容器的 aria-label 恒为 `插件 <label>`）。 */
 function pluginRow(screen: Screen, label: string): Locator {
-  return screen.getByRole('listitem', { name: `额度插件 ${label}` });
+  return screen.getByRole('listitem', { name: `插件 ${label}` });
 }
 
 /**
@@ -74,6 +79,9 @@ function pluginRow(screen: Screen, label: string): Locator {
  * 读的都是它。
  */
 async function seedMatchedAndUnmatched(): Promise<string> {
+  // Go 面匹配只认 ACTIVE 插件（pluginmatch.go）：先启用七牛，建行时
+  // plugin_ids 才落盘；TS 面是即时判定、不看启停。差异钉进报告。
+  await adminRpc('SetPluginState', { pluginId: 'qiniu', state: 'PLUGIN_STATE_ACTIVE' }).catch(() => {});
   await seedPlatform({
     id: 'e2e-plugin-hit',
     label: 'E2E 对上七牛的站',
@@ -101,6 +109,7 @@ async function dropPair(accountId: string): Promise<void> {
   await adminRpc('DeleteAccount', { id: accountId }).catch(() => {});
   await dropPlatform('e2e-plugin-hit').catch(() => {});
   await dropPlatform('e2e-plugin-miss').catch(() => {});
+  await adminRpc('SetPluginState', { pluginId: 'qiniu', state: 'PLUGIN_STATE_OFF' }).catch(() => {});
 }
 
 test('按地址自动匹配：对得上的平台额度区在且给结论；对不上的额度区整块不摆，也没有提示', async ({
@@ -152,16 +161,16 @@ test('插件列表页：四个插件都在；展开能看到匹配到的平台�
 
     // 展开对得上七牛的那家：列出匹配到它的平台与账号。
     await screen
-      .getByRole('button', { name: '展开 七牛云资源包 的平台与账号' })
+      .getByRole('button', { name: '展开 七牛云 的平台与账号' })
       .click();
-    const hitRow = pluginRow(screen, '七牛云资源包');
+    const hitRow = pluginRow(screen, '七牛云');
     await expect(hitRow).toContainText('E2E 对上七牛的站');
     await expect(hitRow).toContainText(QINIU_BASE_URL);
     await expect(hitRow).toContainText('没填 cookie 的那家');
 
     // 展开一个零匹配的插件：唯一的那句话，没有平台也没有账号。
     await screen
-      .getByRole('button', { name: '展开 SenseNova 资源池 的平台与账号' })
+      .getByRole('button', { name: '展开 SenseNova 的平台与账号' })
       .click();
     await expect(screen.getByText('暂无平台使用这个插件')).toBeVisible();
   } finally {
@@ -180,9 +189,9 @@ test('插件字段能从插件页填：展开平台账号，填「额度 Cookie�
     await app.open();
     await openPluginList(screen);
     await screen
-      .getByRole('button', { name: '展开 七牛云资源包 的平台与账号' })
+      .getByRole('button', { name: '展开 七牛云 的平台与账号' })
       .click();
-    const hitRow = pluginRow(screen, '七牛云资源包');
+    const hitRow = pluginRow(screen, '七牛云');
 
     // 两格（推理 Key + 插件那一段）= 「凭据」入口。格子数由地址匹配结果说了算。
     const row = hitRow

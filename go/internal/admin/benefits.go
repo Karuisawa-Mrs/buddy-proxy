@@ -17,14 +17,13 @@ package admin
 //   - lib/runtime/benefits.ts — platformHasBenefits (kind.benefits),
 //     benefitUpstreams (enabled + hasBenefits, BENEFITS_DISABLED off).
 //
-// The Go health snapshot does not exist yet (snapshot order): quota
-// probes are read from the cache table's quota:<accountId> rows the
-// periodic sweeper writes, and benefit outcomes live in this
-// process's lastRun (TS keeps the same in-memory shape). Reads never
-// probe an upstream (派单 discipline for the benefit/usage faces) —
-// except RunBenefitNow, whose whole job is to run the check-in once
-// through the plugin benefits hook (TS runOnce), which is exactly
-// what TS does on this RPC.
+// The Go health snapshot lives in the cache table's quota:<accountId> rows
+// the quota sweeper writes (quota_refresh.go: quotaProbe probes, GetBalance's
+// refresh trigger, main.go's periodic sweeper). Benefit outcomes live in this
+// process's lastRun (TS keeps the same in-memory shape). Reads never probe an
+// upstream (派单纪律 for the benefit/usage faces) — except RunBenefitNow, whose
+// whole job is to run the check-in once through the plugin benefits hook
+// (TS runOnce), which is exactly what TS does on this RPC.
 
 import (
 	"context"
@@ -46,6 +45,7 @@ type benefitsStore interface {
 	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
 	GetProvider(ctx context.Context, id string) (store.ProviderRow, bool, error)
 	GetCache(ctx context.Context, id string) (store.CacheRow, bool, error)
+	SetCache(ctx context.Context, id, data string) error
 	ListCacheByPrefix(ctx context.Context, prefix string) ([]store.CacheRow, error)
 	ListPlatforms(ctx context.Context) ([]store.PlatformRow, error)
 	GetPlatformFull(ctx context.Context, id string) (store.PlatformRow, bool, error)
@@ -283,11 +283,11 @@ type quotaProbeRow struct {
 }
 
 type balanceSummaryJSON struct {
-	AvailableCny float64             `json:"availableCny"`
-	Currency     string              `json:"currency"`
-	Lots         []balanceLotJSON    `json:"lots"`
-	NextExpiryAt int64               `json:"nextExpiryAt"`
-	ExpiringCny  float64             `json:"expiringCny"`
+	AvailableCny float64          `json:"availableCny"`
+	Currency     string           `json:"currency"`
+	Lots         []balanceLotJSON `json:"lots"`
+	NextExpiryAt int64            `json:"nextExpiryAt"`
+	ExpiringCny  float64          `json:"expiringCny"`
 }
 
 type balanceLotJSON struct {
@@ -319,11 +319,11 @@ type tokenPlanJSON struct {
 }
 
 type tokenPlanWindowJSON struct {
-	Label          string `json:"label"`
+	Label           string `json:"label"`
 	IntervalPercent int32  `json:"intervalPercent"`
 	WeeklyPercent   int32  `json:"weeklyPercent"`
-	IntervalEndsAt int64  `json:"intervalEndsAt"`
-	WeeklyEndsAt   int64  `json:"weeklyEndsAt"`
+	IntervalEndsAt  int64  `json:"intervalEndsAt"`
+	WeeklyEndsAt    int64  `json:"weeklyEndsAt"`
 }
 
 // balanceScopeOf is TS balanceScope: platform id → its accounts;
@@ -444,11 +444,13 @@ func (s *service) quotaConclusionOf(ctx context.Context, st benefitsStore, row s
 	return nil
 }
 
-// GetBalance answers stored quota snapshots (TS getBalance minus the
-// live refresh: 派单纪律 — reads only snapshots, never triggers an
-// upstream probe; the periodic sweeper owns refresh):
-// numeric rows first, conclusion-only rows after, scoped by
-// upstreamId (platform id or account id).
+// GetBalance answers stored quota snapshots (TS getBalance): numeric rows
+// first, conclusion-only rows after, scoped by upstreamId (platform id or
+// account id). The refresh half of TS getBalance runs before the read:
+// wanted non-empty refreshes just that scope, blank refreshes everything;
+// force or a round older than FRESH_MIN_MS triggers it (TS
+// freshHealthSnapshot / freshPlatformSnapshot), otherwise the snapshot
+// is read as-is. The round is awaited (quota_refresh.go).
 func (s *service) GetBalance(
 	ctx context.Context,
 	req *connect.Request[adminv1.GetBalanceRequest],
@@ -461,7 +463,11 @@ func (s *service) GetBalance(
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	rows := balanceScopeOf(st, all, strings.TrimSpace(req.Msg.GetUpstreamId()))
+	wanted := strings.TrimSpace(req.Msg.GetUpstreamId())
+	rows := balanceScopeOf(st, all, wanted)
+	// Refresh half of TS getBalance (quota_refresh.go): awaited, so the
+	// read below sees what this round just wrote.
+	s.maybeRefreshQuotas(ctx, st, all, wanted, req.Msg.GetForce())
 	quotas := []*adminv1.UpstreamQuota{}
 	withNumbers := map[string]bool{}
 	for _, row := range rows {

@@ -32,6 +32,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 
 	"connectrpc.com/connect"
 
@@ -94,6 +95,12 @@ func serviceVersion() string {
 // cmd/server. opts are forwarded to the generated registation
 // (interceptors), keeping the brief's registy-shaped slot open
 // without inventing a type connect-go does not have.
+// NewServer builds the Connect handler for AdminService from deps and
+// returns (path, handler): mount handler at path (the generated
+// "/agentfacade.admin.v1.AdminService/") on the caller's mux — chi in
+// cmd/server. opts are forwarded to the generated registation
+// (interceptors), keeping the brief's registy-shaped slot open
+// without inventing a type connect-go does not have.
 //
 // The token check is installed here, ahead of any caller interceptor:
 // TS checks the panel token before the handler runs (lib/runtime/
@@ -101,8 +108,21 @@ func serviceVersion() string {
 // Authorization header), so no AdminService method is reachable
 // without it. deps.Token empty fails closed (see Server.Token).
 func NewServer(deps Server, opts ...connect.HandlerOption) (path string, handler http.Handler) {
-	opts = append([]connect.HandlerOption{connect.WithInterceptors(authInterceptor(deps.Token))}, opts...)
-	return v1connect.NewAdminServiceHandler(&service{deps: deps}, opts...)
+	return NewServerForService(NewService(deps), opts...)
+}
+
+// NewService builds the service from deps. main.go owns the returned
+// instance to run the periodic quota sweeper (quota_refresh.go); the
+// handler assembly below keeps NewServer's (path, handler) shape.
+func NewService(deps Server) *service {
+	return &service{deps: deps}
+}
+
+// NewServerForService mounts an existing service. Same token interceptor
+// discipline as NewServer.
+func NewServerForService(svc *service, opts ...connect.HandlerOption) (path string, handler http.Handler) {
+	opts = append([]connect.HandlerOption{connect.WithInterceptors(authInterceptor(svc.deps.Token))}, opts...)
+	return v1connect.NewAdminServiceHandler(svc, opts...)
 }
 
 // authInterceptor rejects a unary call whose Authorization header does not
@@ -146,6 +166,10 @@ func validAdminToken(raw, expected string) bool {
 type service struct {
 	v1connect.UnimplementedAdminServiceHandler
 	deps Server
+	// quotaMu/quotaState carry the refresh timestamps (quota_refresh.go);
+	// lazily built because tests construct &service directly.
+	quotaMu    sync.Mutex
+	quotaState *quotaRefresh
 }
 
 var _ v1connect.AdminServiceHandler = (*service)(nil)
@@ -172,15 +196,37 @@ func (s *service) ListUpstreams(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	byPlatform := make(map[string]*adminv1.Upstream)
+	accountsByPlatform := make(map[string][]store.ProviderRow)
+	// 行集合是平台的数据源（TS listUpstreams: platformMessages），不是账号的：
+	// 一个平台下没有账号也照样列出来，面板要在它下面「新增账号」。平台行先落，
+	// 账号行随后挂上去；平台行不存在的（老行）回退由账号行带出的那几格。
+	if st := s.benefitsStoreOf(); st != nil {
+		if plats, perr := st.ListPlatforms(ctx); perr == nil {
+			for _, p := range plats {
+				up := &adminv1.Upstream{
+					Id:               p.ID,
+					Label:            p.Label,
+					Kind:             p.Kind,
+					BaseUrl:          p.BaseURL,
+					ModelsUrl:        p.ModelsURL,
+					TraitsFromCommon: p.TraitsFromCommon,
+					PluginIds:        p.PluginIDs,
+				}
+				if !isSimulatedKind(p.Kind) {
+					for _, t := range parseStoredHeaders(p.Headers) {
+						up.Headers = append(up.Headers, &adminv1.HeaderTemplate{Name: t.Name, Value: t.Value})
+					}
+				}
+				byPlatform[p.ID] = up
+				out.Upstreams = append(out.Upstreams, up)
+			}
+		}
+	}
 	for _, r := range rows {
 		up, ok := byPlatform[r.Platform]
 		if !ok {
-			// 平台行的三格（label/headers/traitsFromCommon）随 provider 行
-			// 的 LEFT JOIN 带出来（store.ProviderRow）：label 空（无平台行/
-			// 老行）回退 platform id（TS platformMessage: label ?? id）；
-			// headers 只有开放族的行才报——模拟客户端那族滤掉后为空
-			// （TS openRows 的 isSimulatedClientKind 过滤），不给面板回填
-			// 任何值；traitsFromCommon 照平台行那份（不分族）。
+			// 平台行不存在的老行：label 回退 platform id（TS platformMessage:
+			// label ?? id），其余照平台行那份（JOIN 带出的三格）。
 			label := r.Label
 			if label == "" {
 				label = r.Platform
@@ -209,6 +255,25 @@ func (s *service) ListUpstreams(
 			up.EnabledAccounts++
 		}
 		up.Accounts = append(up.Accounts, accountToProto(r))
+		accountsByPlatform[r.Platform] = append(accountsByPlatform[r.Platform], r)
+	}
+	// 开放平台的额度结论（TS getUpstreamsViews 的 quota 那一格）：平台级
+	// 合并一行，从各账号的 quota:<accountId> 快照读（quota_refresh.go）。
+	// 模拟客户端那族没有额度接口（TS kind.quotas 空），额度面留零。
+	if st := s.benefitsStoreOf(); st != nil {
+		for _, up := range out.Upstreams {
+			if up.Kind != openPlatformKindName {
+				continue
+			}
+			up.Quota = s.platformQuotaOf(ctx, st, up.Id, accountsByPlatform[up.Id])
+			if q, ok := matchedQuotaPlugin(s.deps.Plugins, up.BaseUrl); ok {
+				up.QuotaPluginId = q.ID
+				up.QuotaPluginLabel = q.Label
+				for _, raw := range q.Fields {
+					up.QuotaPluginFields = append(up.QuotaPluginFields, quotaFieldToProto(raw))
+				}
+			}
+		}
 	}
 	return connect.NewResponse(out), nil
 }

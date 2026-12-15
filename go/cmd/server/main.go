@@ -162,11 +162,12 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 			log.Warn("platform plugin backfill failed", "error", err.Error())
 		}
 	}
-	adminPath, adminHandler := admin.NewServer(admin.Server{
+	svc := admin.NewService(admin.Server{
 		Token:     token,
 		Providers: st,
 		Plugins:   host,
 	})
+	adminPath, adminHandler := admin.NewServerForService(svc)
 	srv := &httpapi.Server{
 		Pipe:            pipe,
 		Upstream:        up,
@@ -193,6 +194,16 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+
+	// Periodic quota snapshot sweeper (TS periodic's snapshot step): one
+	// full refresh right away, then every HEALTH_CACHE_MS; PERIODIC_ENABLED
+	// gates it (TS periodicEnabled, startup read). Stops with ctx.
+	if svc != nil && st != nil && periodicEnabledOf(st) {
+		sweeperInterval := healthCacheIntervalOf(st)
+		stopSweeper := admin.StartQuotaSweeper(ctx, svc, sweeperInterval)
+		defer stopSweeper()
+		log.Info("quota sweeper started", "interval_ms", sweeperInterval.Milliseconds())
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", httpSrv.Addr, "data_dir", cfg.dataDir,
@@ -269,6 +280,57 @@ func envInt(key string, def int) int {
 		return def
 	}
 	return n
+}
+
+// healthCacheIntervalOf resolves the snapshot sweeper interval (TS
+// HEALTH_CACHE_MS): env > DB override > 300000 default — the same
+// resolveSetting order system.go uses for the panel-facing setting.
+func healthCacheIntervalOf(st *store.Store) time.Duration {
+	if v := strings.TrimSpace(os.Getenv("HEALTH_CACHE_MS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Millisecond
+		}
+	}
+	if st != nil {
+		if rows, err := st.ListConfigRows(context.Background()); err == nil {
+			for _, r := range rows {
+				if r.Key == "HEALTH_CACHE_MS" {
+					if n, err := strconv.Atoi(strings.TrimSpace(r.Value)); err == nil && n > 0 {
+						return time.Duration(n) * time.Millisecond
+					}
+				}
+			}
+		}
+	}
+	return 5 * time.Minute
+}
+
+// periodicEnabledOf resolves PERIODIC_ENABLED (TS periodicEnabled, a
+// startup read): env > DB override > default on.
+func periodicEnabledOf(st *store.Store) bool {
+	if v, ok := os.LookupEnv("PERIODIC_ENABLED"); ok {
+		return parsePeriodicFlag(v)
+	}
+	if st != nil {
+		if rows, err := st.ListConfigRows(context.Background()); err == nil {
+			for _, r := range rows {
+				if r.Key == "PERIODIC_ENABLED" {
+					return parsePeriodicFlag(r.Value)
+				}
+			}
+		}
+	}
+	return true
+}
+
+func parsePeriodicFlag(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
 }
 
 func upstreamDialectOf(s string) dialect.Dialect {

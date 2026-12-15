@@ -261,6 +261,11 @@ type pooledRuntime struct {
 	rt     *moejs.Runtime
 	holder *callHolder
 	pool   chan *pooledRuntime // pool captured at checkout
+	// hostBound records that __bindHost(host) ran on this runtime: IO-doing
+	// plugins read the host through that hook (they take no host argument),
+	// and binding is once per runtime — the holder's account is read at
+	// call time, so a pooled runtime serves many accounts safely.
+	hostBound bool
 }
 
 // NewHost prepares a host over pluginsDirs (each scanned for plugin
@@ -580,6 +585,27 @@ func (h *Host) call(ctx context.Context, pluginID, accountID, hook string, args 
 		pr.holder.ctx = nil
 		pr.holder.accountID = ""
 	}()
+	// Bind the host object into the module once per runtime: IO-doing
+	// plugins (qiniu quotaProbe, minimax health…) take no host argument
+	// and read it through the __bindHost hook the module exports. The
+	// global `host` stays for plugins that read it directly. A bind
+	// failure is not fatal: the hook still runs, its IO-free paths
+	// answer, and the next call retries the bind.
+	if !pr.hostBound {
+		pr.hostBound = true
+		if hv, err := pr.rt.FromGo(h.hostObject(pr.holder)); err == nil {
+			if hk, herr := pr.rt.Module().Hook("__bindHost"); herr == nil {
+				if _, err := pr.rt.Call(hk, hv); err != nil {
+					pr.hostBound = false
+					h.logger.WarnContext(callCtx, "pluginrt: __bindHost failed; plugin runs unbound",
+						"plugin", pluginID, "error", err.Error())
+				}
+			}
+		} else {
+			h.logger.WarnContext(callCtx, "pluginrt: host object conversion failed; plugin runs unbound",
+				"plugin", pluginID, "error", err.Error())
+		}
+	}
 
 	argVals, err := pr.rtArgs(args)
 	if err != nil {
