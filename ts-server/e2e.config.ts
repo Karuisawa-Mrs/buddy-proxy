@@ -146,7 +146,7 @@ export default {
         url: 'http://127.0.0.1:6799/admin/',
         command: {
           executable: 'bash',
-          args: ['ts-server/test/panel-e2e-app.sh'],
+          args: ['test/panel-e2e-app.sh'],
           env: {
             DATA_DIR_MARKER,
             ROUTER_PORT: '6799',
@@ -157,6 +157,12 @@ export default {
             // app 命令的 env 是白名单（只继承 PATH / HOME / 临时目录），
             // mise 给的这个得自己带过去。
             NODE_OPTIONS: process.env.NODE_OPTIONS ?? '',
+            // 目标开关（默认 go，见 test/panel-e2e-app.sh）：从运行环境透传，
+            // 这样 PANEL_E2E_TARGET=ts 或证红时指到旧 Go 二进制
+            // （PANEL_E2E_GO_BIN）都真生效，不被子进程的白名单 env 吃掉。
+            PANEL_E2E_TARGET: process.env.PANEL_E2E_TARGET ?? 'go',
+            PANEL_E2E_GO_BIN: process.env.PANEL_E2E_GO_BIN ?? '',
+            PANEL_E2E_UPSTREAM_PORT: process.env.PANEL_E2E_UPSTREAM_PORT ?? '6820',
           },
           startupTimeout: 60_000,
           log: `${OUTPUT}/logs/app.log`,

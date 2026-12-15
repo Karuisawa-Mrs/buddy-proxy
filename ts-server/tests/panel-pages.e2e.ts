@@ -119,3 +119,32 @@ test('控制台：走完六个页面、开了两个弹窗，全程 0 条报错',
   // 断言的是条数，不是「页面没崩」：一条 console.error 都算失败。
   expect(await consoleErrors(browser)).toEqual([]);
 });
+
+/**
+ * 删 RPC 守卫（上次漏测的直接钉子）：ListQuotaPlugins 已删（8fd840f），
+ * 但陈旧的 web/dist 里前端还在调它，调了就是 404，还被当成「没有插件」
+ * 蒙过去了。这里在真正发请求前拦一道：harness 记录每一条对
+ * ListQuotaPlugins 的请求，巡完六个页面后断言零命中。
+ * route.continue() 放行真请求，不替服务端回答、不吞状态码。
+ */
+test('删 RPC 守卫：巡完六个页面，没有一条对 ListQuotaPlugins 的请求', async ({
+  app,
+  screen,
+  browser,
+}) => {
+  const seen: string[] = [];
+  await browser.route('**/ListQuotaPlugins', async (route) => {
+    seen.push(route.request.url);
+    await route.continue();
+  });
+
+  await app.open();
+  await login(screen);
+
+  for (const page of PAGES) {
+    await screen.getByRole('link', { name: page.link }).click();
+    await expect(screen.getByRole('heading', { name: page.heading })).toBeVisible();
+  }
+
+  expect(seen).toEqual([]);
+});

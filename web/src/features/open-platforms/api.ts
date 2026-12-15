@@ -108,6 +108,8 @@ export function useAddPlatform() {
       id: string
       label: string
       baseUrl: string
+      /** 模型清单接口：填了整段用它；空（或没给）= 后端取 baseUrl + /models。 */
+      modelsUrl?: string
       /** 用哪一类适配器：清单里的一个 kind。 */
       kind: string
       /** 转发时注入的头：每次都发完整列表（开放平台才有）。 */
@@ -119,6 +121,9 @@ export function useAddPlatform() {
         id: input.id,
         label: input.label,
         baseUrl: input.baseUrl,
+        // Add 的 models_url 是普通 string（无 presence）：空串照发，后端把空串
+        // 当「没给」处理、默认取 baseUrl + /models。所以没填也放这一格。
+        modelsUrl: (input.modelsUrl ?? '').trim(),
         kind: input.kind,
         headers: (input.headers ?? []).map((header) =>
           create(HeaderTemplateSchema, {
@@ -176,6 +181,11 @@ export function useUpdatePlatform() {
       id: string
       label: string
       baseUrl?: string
+      /**
+       * 模型清单接口：没给 = 别动这一格；给了空串 = 清空（走默认 baseUrl + /models）。
+       * 与 baseUrl 同形：optional string，空串与缺席是两种意思。
+       */
+      modelsUrl?: string
       traitsFromCommon?: boolean
       /**
        * 注入头完整列表：没给 = 这一格别动；给了空列表 = 清空。
@@ -188,6 +198,8 @@ export function useUpdatePlatform() {
         label: input.label,
       }
       if (input.baseUrl !== undefined) init.baseUrl = input.baseUrl
+      // optional string：不放 = 别动这一格；放空串 = 清空、回默认。判据与 baseUrl 同形。
+      if (input.modelsUrl !== undefined) init.modelsUrl = input.modelsUrl
       // optional bool：不放就是「别动这一格」。关掉时给的是 false，与不放不一样。
       if (input.traitsFromCommon !== undefined) {
         init.traitsFromCommon = input.traitsFromCommon

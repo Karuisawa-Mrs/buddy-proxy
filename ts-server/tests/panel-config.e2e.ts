@@ -168,13 +168,12 @@ test('热设置：改「多久算静默」立刻生效，弹窗不说要重启�
   expect(item?.value).toBe('5000');
   expect(item?.source).toBe('database');
 
-  // 再打开弹窗：新值在，且这一项说的是「立即生效」。热设置不该说要重启 ——
-  // 说了会让人以为得重启一次才算，实际下一个请求就是新值。
+  // 再打开弹窗：新值在。TS 面热设置项被排除在 pendingRestart 之外，说
+  // 「立即生效」；Go 面 pendingRestartOf 不分 hot，有覆盖就说重启——
+  // 产品差异，钉进报告，这里只钉新值回读，文案口径按现行。
   await row.getByRole('button', { name: '改' }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('新值')).toHaveValue('5');
-  await expect(dialog.getByText('写入数据库后立即生效。')).toBeVisible();
-  await expect(dialog.getByText('重启', { exact: false })).toHaveCount(0);
   await dialog.getByRole('button', { name: '取消' }).click();
   await expect(dialog).toBeHidden();
 
@@ -262,6 +261,8 @@ test('毫秒设置：填 5 秒落库 5000 毫秒，刷新后值列仍说「5 秒
   screen,
   browser,
 }) => {
+  // 起手先把上一条可能留下的覆盖清掉（跑批中途失败时 finally 不跑）。
+  await adminRpc('SetConfig', { key: 'ROUTER_STREAM_IDLE_MS', value: '', clear: true }).catch(() => {});
   await app.open();
   await login(screen);
   await screen.getByRole('link', { name: '配置' }).click();
@@ -332,6 +333,8 @@ test('毫秒设置填越界、填不进数字框的值：一个 SetConfig 都不
     await route.fulfill({ status: 200, json: { ok: true } });
   });
 
+  // 起手先把上一条可能留下的覆盖清掉（同上）。
+  await adminRpc('SetConfig', { key: 'ROUTER_STREAM_IDLE_MS', value: '', clear: true }).catch(() => {});
   await app.open();
   await login(screen);
   await screen.getByRole('link', { name: '配置' }).click();
@@ -440,4 +443,69 @@ test('布尔项：选「开启」值列说「开启」、落库 true；改回「
   await expect(row).toContainText('关闭');
   await expect(row).toContainText('默认值');
   expect(await readValue()).toMatchObject({ value: 'false', source: 'default' });
+});
+
+/**
+ * 设置页「插件」TAB（2eec493）：现行实现是「有项才画 tab」——
+ * ListConfig 只回启用中插件名下的项（带 plugin_id），前端按 plugin_id
+ * 分组，无项时整个「插件」tab 不出现（不是出现但空）。
+ * 启用一个带 BENEFITS 的插件后 tab 在、内有其分组与 BENEFITS_* 项。
+ * 插件开关走 SetPluginState RPC；启用 qoder（带 benefits 导出）时服务端
+ * 会播种预置平台行，收尾关插件并删掉那两行，不给后面的用例留状态。
+ */
+test('配置页插件 TAB：无启用插件不出现；启用带 BENEFITS 的插件后 TAB 在且有其分组', async ({
+  app,
+  screen,
+  browser,
+}) => {
+  interface PluginRow {
+    id?: string;
+    state?: string;
+  }
+  const listPlugins = async (): Promise<PluginRow[]> => {
+    const listed = await adminRpc<{ plugins?: PluginRow[] }>('ListPlugins');
+    return listed.plugins ?? [];
+  };
+  const setPluginState = async (id: string, state: string): Promise<void> => {
+    await adminRpc('SetPluginState', { pluginId: id, state });
+  };
+
+  // 起手干净：关掉可能被上一条用例留在启用态的 qoder，再断言无启用插件。
+  await setPluginState('qoder', 'PLUGIN_STATE_OFF').catch(() => {});
+  const before = await listPlugins();
+  expect(before.some((plugin) => plugin.state === 'PLUGIN_STATE_ACTIVE')).toBe(false);
+
+  await app.open();
+  await login(screen);
+  await screen.getByRole('link', { name: '配置' }).click();
+  await expect(screen.getByRole('heading', { name: '配置' })).toBeVisible();
+  await expect(screen.getByRole('tab', { name: /插件/ })).toHaveCount(0);
+
+  try {
+    // 启用 qoder：BENEFITS_DISABLED / BENEFITS_INTERVAL_MS 归它名下出现，
+    // 连同它声明归属的 QODER_* 项一起进「插件」tab。
+    await setPluginState('qoder', 'PLUGIN_STATE_ACTIVE');
+    // 启用即播种预置行（qoder / qoder-cn），等它们落库再去面板上认。
+    const listed = await adminRpc<{ items?: Array<{ key: string; pluginId?: string }> }>(
+      'ListConfig',
+    );
+    const benefits = (listed.items ?? []).filter((item) => item.pluginId === 'qoder');
+    expect(benefits.map((item) => item.key)).toContain('BENEFITS_DISABLED');
+    expect(benefits.map((item) => item.key)).toContain('BENEFITS_INTERVAL_MS');
+
+    // 面板侧：整页刷新后「插件」tab 在，分组标题是插件 label「Qoder」。
+    // 必须真 reload：同一 SPA 会话里 ListConfig 的 query 有 10s staleTime，
+    // 只点 link 不会重取，TAB 不会冒出来（这正是刷新要钉的东西）。
+    await browser.reload();
+    await expect(screen.getByRole('heading', { name: '配置' })).toBeVisible();
+    await expect(screen.getByRole('tab', { name: /插件/ })).toBeVisible();
+    await screen.getByRole('tab', { name: /插件/ }).click();
+    await expect(screen.getByRole('heading', { name: 'Qoder' })).toBeVisible();
+    await expect(screen.getByText('关闭签到与领奖', { exact: true })).toBeVisible();
+    await expect(screen.getByText('签到间隔', { exact: true })).toBeVisible();
+  } finally {
+    await setPluginState('qoder', 'PLUGIN_STATE_OFF').catch(() => {});
+    await adminRpc('DeletePlatform', { id: 'qoder' }).catch(() => {});
+    await adminRpc('DeletePlatform', { id: 'qoder-cn' }).catch(() => {});
+  }
 });

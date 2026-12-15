@@ -344,6 +344,64 @@ describe('面板上的开放平台', () => {
     })
   })
 
+  it('新建填了模型接口 URL：AddPlatform 请求体带 modelsUrl', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: { modelsUrl?: string }[] = []
+    const client = clientWith([], {
+      AddPlatform: (input) => {
+        sent.push(input)
+        return create(AddPlatformResponseSchema, {})
+      },
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+    await user.click(await screen.findByRole('button', { name: '新增平台' }))
+    const dialog = await screen.findByRole('dialog')
+    await fillNewPlatform(user, dialog, 'my-gateway')
+    await user.type(
+      within(dialog).getByLabelText('模型接口 URL（可选）'),
+      'https://api.example.com/custom-models'
+    )
+    await user.click(within(dialog).getByRole('button', { name: '加上' }))
+
+    await waitFor(() => {
+      expect(sent).toHaveLength(1)
+    })
+    // 弹窗填的那一格必须落进请求体：api 层（useAddPlatform）不许把它丢掉。
+    expect(sent[0].modelsUrl).toBe('https://api.example.com/custom-models')
+  })
+
+  it('改平台填了模型接口 URL：UpdatePlatform 请求体带新值；清空则带空串', async () => {
+    const user = userEvent.setup({ delay: null })
+    const custom = 'https://api.example.com/custom-models'
+    const sent: { modelsUrl?: string }[] = []
+    const client = clientWith([openPlatform()], {
+      UpdatePlatform: (input) => {
+        sent.push(input)
+        return create(UpdatePlatformResponseSchema, {})
+      },
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+    await screen.findByText('我的中转站')
+
+    // 第一次：填新值保存。
+    const first = await openEdit(user, '我的中转站')
+    const urlInput = within(first).getByLabelText('模型接口 URL（可选）')
+    await user.type(urlInput, custom)
+    await user.click(within(first).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0].modelsUrl).toBe(custom)
+
+    // 第二次：清空整格再保存。空串是「清空走默认」，不是不发这一格——
+    // 不发这一格的话服务端那份旧值会留着。
+    const again = await openEdit(user, '我的中转站')
+    await user.clear(within(again).getByLabelText('模型接口 URL（可选）'))
+    await user.click(within(again).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent[1].modelsUrl).toBe('')
+  })
+
   it('面板放行了、服务端仍然拒：它那句话原样显示，弹窗不关', async () => {
     const user = userEvent.setup({ delay: null })
     // 三格在面板这一侧都是合法的：这条错误只有服务端知道（它认得的比面板多）。
@@ -535,6 +593,7 @@ describe('面板上的开放平台', () => {
       id: 'my-gateway',
       label: '新的名字',
       baseUrl: 'https://api.example.com/v1',
+      modelsUrl: '',
       headers: { items: [{ name: 'x-env', value: '{session-id}' }] },
     })
     // 逐键对：请求体里只有上面那几格（目录那两格不在其中）。
@@ -542,7 +601,7 @@ describe('面板上的开放平台', () => {
       Object.keys(sent[0])
         .filter((key) => key !== '$typeName')
         .sort()
-    ).toEqual(['baseUrl', 'headers', 'id', 'label'])
+    ).toEqual(['baseUrl', 'headers', 'id', 'label', 'modelsUrl'])
   })
 
   it('改平台：开关没动过就不发这一格，动了才带', async () => {
@@ -697,12 +756,13 @@ describe('面板上的开放平台', () => {
     expect(sent[0]).toMatchObject({
       headers: { items: [{ name: 'x-env', value: '{session-id}' }] },
     })
-    // 逐键对：目录那两格（目录清单与自动拉开关）都不在请求体里。
+    // 逐键对：目录那两格（目录清单与自动拉开关）都不在请求体里；modelsUrl 是
+    // 编辑整单里的一格（行上没有 = 空串，空串 = 清空走默认），它在。
     expect(
       Object.keys(sent[0])
         .filter((key) => key !== '$typeName')
         .sort()
-    ).toEqual(['baseUrl', 'headers', 'id', 'label'])
+    ).toEqual(['baseUrl', 'headers', 'id', 'label', 'modelsUrl'])
   })
 
   it('刷新模型目录：发的是 RefreshPlatformModels，成功那句由面板按条数说', async () => {

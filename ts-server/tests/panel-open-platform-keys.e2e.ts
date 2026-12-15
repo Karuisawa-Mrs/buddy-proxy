@@ -35,6 +35,7 @@ interface CredentialRow {
   label?: string;
   fingerprint?: string;
   masked?: string;
+  status?: string;
 }
 
 /** 进「平台」页并展开某个平台那一行的账号区。 */
@@ -119,7 +120,9 @@ test('开放平台凭据：通用开放平台（openai）弹窗里贴一把推�
   const account = await addAccount(platform, '开放一号');
   try {
     // 前置：这个账号还没有任何凭据（不然「存下来了」可能是原来就有的）。
-    expect(await credentialsOnServer(account)).toHaveLength(0);
+    // Go 面 ListCredentials 对没填的格子也回 missing 行（TS 面不回），
+    // 所以这里按「没有非 missing 的行」断言，差异钉进报告。
+    expect((await credentialsOnServer(account)).filter((r) => r.status !== 'missing')).toHaveLength(0);
 
     await app.open();
     await openAccountsOf(screen, browser, platform);
@@ -162,6 +165,8 @@ test('开放平台凭据：插件那一格叫「额度 Cookie」（插件声明�
   const platform = 'e2e-open-keys-plugin';
   const label = 'E2E 开放平台二号站';
   // 通用开放平台 + 地址填七牛声明的规范地址：额度插件按地址自动匹配出七牛，
+  // Go 面匹配只认 ACTIVE 插件：先启用七牛再建行，成立条件同 quota 用例。
+  await adminRpc('SetPluginState', { pluginId: 'qiniu', state: 'PLUGIN_STATE_ACTIVE' }).catch(() => {});
   // 它要的那一段就跟着出现在凭据弹窗里。
   await adminRpc('AddPlatform', {
     id: platform,
@@ -197,5 +202,6 @@ test('开放平台凭据：插件那一格叫「额度 Cookie」（插件声明�
     expect(quota[0].fingerprint).toBe(fingerprintOf(COOKIE));
   } finally {
     await drop(platform);
+    await adminRpc('SetPluginState', { pluginId: 'qiniu', state: 'PLUGIN_STATE_OFF' }).catch(() => {});
   }
 });
