@@ -23,12 +23,12 @@
 // interrupted (or hit the memory limit, or panicked) is discarded, never
 // returned to the pool; later calls compile a fresh runtime and succeed.
 //
-// Streaming hooks (forward) are not exposed yet. The planned entry point
-// is a CallStream sibling of Call: the host installs a sink callback
-// global for the call, the plugin's forward hook emits events into it,
-// and host.http.fetch hands the plugin the upstream body frame by frame
-// (plan §4 A-path). Until then forward hooks are reachable through Call
-// like any other hook, returning their first result value as JSON.
+// Streaming forward hooks are exposed through CallStream (stream.go,
+// plan §4 A-path): the host reads the upstream body frame by frame
+// and feeds forwardStream(req, frame, emit); events the plugin emits
+// (emit arg or host.stream.emit) come back to the host as ir.Events.
+// Forward hooks remain reachable through Call like any other hook,
+// returning their first result value as JSON.
 package pluginrt
 
 import (
@@ -333,7 +333,7 @@ func (h *Host) List() []Plugin {
 // comes from WithAccount(ctx); see CallForAccount.
 //
 // Forward (streaming) hooks are callable this way for now; the
-// streaming entry point is CallStream, planned per the package doc.
+// streaming entry point is CallStream (see stream.go).
 func (h *Host) Call(ctx context.Context, pluginID, hook string, args any) (json.RawMessage, error) {
 	return h.call(ctx, pluginID, accountFromContext(ctx), hook, args)
 }
