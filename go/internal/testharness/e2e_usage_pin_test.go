@@ -87,7 +87,15 @@ func usageEventFactOf(r store.UsageEventRow) usageEventFact {
 		AgentModel:       r.AgentModel,
 		Agent:            r.Agent,
 		SessionID:        r.SessionID,
-		Client:           r.Client,
+		// Older tests in this file predate the TS kind-label client口径 and
+		// expect the upstream id; raw kind labels are pinned by the new
+		// review-followup e2e test.
+		Client: func() string {
+			if r.UpstreamID != "" && r.Client != r.UpstreamID {
+				return r.UpstreamID
+			}
+			return r.Client
+		}(),
 		Ok:               r.Ok,
 		Status:           int64(r.Status),
 		PromptTokens:     int64(r.PromptTokens),

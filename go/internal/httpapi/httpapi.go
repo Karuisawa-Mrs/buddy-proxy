@@ -203,8 +203,8 @@ type Server struct {
 	// and aggregate_usage counters for aggregate published-model traffic
 	// (TS router/handle/usage.ts + catalog/aggregate.ts). Nil = accounting
 	// skipped (minimal wirings/tests keep serving).
-	Usage UsageRecorder
-	AdminToken      string
+	Usage      UsageRecorder
+	AdminToken string
 	// PanelDist, when non-empty, is the built panel directory (web/dist)
 	// served under /admin/ — the TS staticMiddleware face. Empty → no
 	// panel routes at all: /admin/* falls to the 404 catch-all, exactly
@@ -942,7 +942,7 @@ func (s *Server) platformModelCounts(ctx context.Context, platforms []store.Plat
 
 func platformModelCountFallback(plat store.PlatformRow, declared []string) int {
 	kind := strings.ToLower(strings.TrimSpace(plat.Kind))
-	if kind == "" || !kinds.IsRegistered(kind) {
+	if kind == "" || !kinds.IsKnown(kind) {
 		return 0
 	}
 	seen := map[string]bool{}
@@ -1411,6 +1411,8 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 					t := s.targetOf(c)
 					if t.PlatformID != "" {
 						lastPlatform = t.PlatformID
+					} else if t.Group != "" {
+						lastPlatform = t.Group
 					}
 					aStart := time.Now()
 					if t.Unavailable != nil {
@@ -1419,21 +1421,34 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 					}
 					var tokens tokenTotals
 					attempt := func(at pipeline.Target) error {
+						if at.PlatformID != "" {
+							lastPlatform = at.PlatformID
+						} else if at.Group != "" {
+							lastPlatform = at.Group
+						}
 						runCtx := pipeline.WithTarget(ctx, at)
 						var evs []ir.Event
 						var dg []ir.ConversionDiagnostic
 						var err error
+						var fstatus int
 						if at.UsePlugin(pipe.Host) {
-							_, evs, dg, err = pipe.ForwardViaPlugin(runCtx, clientDialect, body, at.PluginID, at.AccountRef)
+							fstatus, evs, dg, err = pipe.ForwardViaPlugin(runCtx, clientDialect, body, at.PluginID, at.AccountRef)
 						} else {
-							_, evs, dg, err = pipe.Forward(runCtx, clientDialect, body, at.Upstream(up))
+							fstatus, evs, dg, err = pipe.Forward(runCtx, clientDialect, body, at.Upstream(up))
 						}
 						diags = dg
+						if err == nil {
+							if perr := pluginForwardFailure(fstatus, evs); perr != nil {
+								err = perr
+							}
+						}
+						if len(evs) > 0 {
+							events = pipeline.ApplyLabel(evs, at.Label)
+							tokens = tokensOfEventsFor(evs, isAnthropicDialect(at.Dialect))
+						}
 						if err != nil {
 							return pipeline.TagFailure(err)
 						}
-						events = pipeline.ApplyLabel(evs, at.Label)
-						tokens = tokensOfEvents(evs)
 						return nil
 					}
 					var aerr error
@@ -1454,17 +1469,23 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 				aStart := time.Now()
 				var fstatus int
 				fstatus, events, diags, ferr = pipe.Forward(ctx, clientDialect, body, up)
-				s.recordAttempt(ctx, meta, pipeline.Target{BaseURL: up.Base}, aStart, statusOrOK(fstatus, ferr), ferr, tokensOfEvents(events))
+				s.recordAttempt(ctx, meta, staticUsageTarget(up), aStart, statusOrOK(fstatus, ferr), ferr, tokensOfEventsFor(events, isAnthropicDialect(up.Dialect)))
 				noteOutcome(up.PlatformID, ferr)
 			}
 			logDiags(log, clientDialect, up.Dialect, diags)
 			if ferr != nil {
-				if me, ok := modelErrorOf(ferr); ok {
-					writeModelError(w, me)
+				var pfe *pluginForwardError
+				if !(errors.As(ferr, &pfe) && len(events) > 0) {
+					if me, ok := modelErrorOf(ferr); ok {
+						writeModelError(w, me)
+						return
+					}
+					s.writeForwardErr(w, ferr)
 					return
 				}
-				s.writeForwardErr(w, ferr)
-				return
+				// Plugin forward failed after emitting KError events: keep the
+				// pre-existing client rendering of those events; accounting and
+				// /health already recorded the failure above.
 			}
 			enc := dialect.NewEncoder(clientDialect)
 			out, encDiags, err := enc.EncodeResponse(events)
@@ -1499,6 +1520,11 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 				t := s.targetOf(c)
 				aStart := time.Now()
 				if t.Unavailable != nil {
+					if t.PlatformID != "" {
+						lastPlatform = t.PlatformID
+					} else if t.Group != "" {
+						lastPlatform = t.Group
+					}
 					s.recordAttempt(ctx, meta, t, aStart, usageStatusOf(t.Unavailable), t.Unavailable, tokenTotals{})
 					return struct{}{}, t.Unavailable
 				}
@@ -1506,10 +1532,17 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 				attempt := func(at pipeline.Target) error {
 					if at.PlatformID != "" {
 						lastPlatform = at.PlatformID
+					} else if at.Group != "" {
+						lastPlatform = at.Group
 					}
+					tokens = tokenTotals{anthropic: isAnthropicDialect(at.Dialect)}
+					var kerrs []ir.Event
 					runCtx := pipeline.WithTarget(ctx, at)
 					sink := func(ev ir.Event) error {
 						tokens.observe(ev)
+						if ev.Kind == ir.KError {
+							kerrs = append(kerrs, ev)
+						}
 						ev = pipeline.LabelEvent(ev, at.Label)
 						select {
 						case events <- ev:
@@ -1519,8 +1552,13 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 						}
 					}
 					if at.UsePlugin(pipe.Host) {
-						_, dg, err := pipe.ForwardStreamViaPlugin(runCtx, clientDialect, body, at.PluginID, at.AccountRef, sink)
+						fstatus, dg, err := pipe.ForwardStreamViaPlugin(runCtx, clientDialect, body, at.PluginID, at.AccountRef, sink)
 						logDiags(log, clientDialect, up.Dialect, dg)
+						if err == nil {
+							if perr := pluginForwardFailure(fstatus, kerrs); perr != nil {
+								err = perr
+							}
+						}
 						if err != nil {
 							return pipeline.TagFailure(err)
 						}
@@ -1547,7 +1585,7 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 				return struct{}{}, nil
 			})
 		} else {
-			var tokens tokenTotals
+			tokens := tokenTotals{anthropic: isAnthropicDialect(up.Dialect)}
 			aStart := time.Now()
 			fstatus, diags, err := pipe.ForwardStream(ctx, clientDialect, body, up, func(ev ir.Event) error {
 				tokens.observe(ev)
@@ -1560,7 +1598,7 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			})
 			logDiags(log, clientDialect, up.Dialect, diags)
 			ferr = err
-			s.recordAttempt(ctx, meta, pipeline.Target{BaseURL: up.Base}, aStart, statusOrOK(fstatus, ferr), ferr, tokens)
+			s.recordAttempt(ctx, meta, staticUsageTarget(up), aStart, statusOrOK(fstatus, ferr), ferr, tokens)
 		}
 		if hasRouting {
 			noteOutcome(lastPlatform, ferr)

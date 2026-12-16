@@ -192,6 +192,9 @@ type Target struct {
 	Label string
 	// Group is the owning platform id on an aggregate root target candidate.
 	Group string
+	// PlatformKind is the platform row's kind word ("openai"/"qoder"/...)
+	// for usage_event.client (TS kindOf(template.kind)?.label ?? route.platform).
+	PlatformKind string
 	// Accounts are the platform's account candidates for a two-level
 	// aggregate target (root target -> platform account policy -> account).
 	Accounts []Target
@@ -640,18 +643,39 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 		provs := byPlatform[group]
 		avail := c.platformAvailabilityOf(ctx, platPtr, provs, cooldowns, now)
 		switch avail.state {
-		case stateReady, stateCooling:
+		case stateReady, stateCooling, stateOutOfCredits:
 			if catalogIsEmpty(plat.Models) {
 				emptyCatalog = appendUniqueString(emptyCatalog, group)
 				continue
 			}
-			root, rerr := c.aggregateRootTarget(ctx, name, group, t, avail)
-			if rerr != nil {
-				return nil, "", rerr
+			var root *Target
+			if avail.state == stateOutOfCredits {
+				// TS aggregate.ts routeInGroup catch: an out-of-credits target
+				// is still a candidate (catalog keeps it), answers
+				// platformUnavailable 402, and records aggregate_usage(ok:false)
+				// + usage_event (recordUnroutedUsage口径) through the normal
+				// attempt path. Carry Unavailable so httpapi records that row
+				// with zero upstream round trips.
+				root = &Target{
+					Group:         group,
+					UpstreamModel: t.UpstreamModel,
+					Weight:        int(t.Weight),
+					Label:         name,
+					PlatformLabel: group,
+					PlatformKind:  plat.Kind,
+					Unavailable:   platformStateError(group, avail.state, avail.untilMs),
+				}
+			} else {
+				var rerr error
+				root, rerr = c.aggregateRootTarget(ctx, name, group, t, avail)
+				if rerr != nil {
+					return nil, "", rerr
+				}
 			}
 			if root == nil {
 				continue
 			}
+			root.PlatformKind = plat.Kind
 			targets = append(targets, *root)
 		case stateMissingPlatform:
 			// platform row gone or kind unregistered: not a published model
@@ -878,6 +902,7 @@ func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.Provider
 			AccountRef:    r.ID,
 			AccountID:     r.ID,
 			PlatformID:    r.Platform,
+			PlatformKind:  r.Kind,
 			PlatformLabel: r.Label,
 			BaseURL:       r.BaseURL,
 			Dialect:       dialectOfKind(r.Kind),
@@ -1044,6 +1069,7 @@ func pluginRequestJSON(req *ir.Request, clientDialect, upstreamDialect dialect.D
 		"stream":          req.Stream,
 		"tools":           req.Tools,
 		"accountRef":      accountRef,
+		"accountId":       accountRef,
 		"pluginID":        pluginID,
 		"system":          req.System,
 		"maxTokens":       req.MaxTokens,

@@ -89,6 +89,30 @@ func (h *Host) hostObject(c *callHolder) map[string]any {
 				return c.configGet(r, args)
 			}),
 		},
+		"crypto": map[string]any{
+			"encryptSecret": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				p, t := moejs.Arg(args, 0), moejs.Arg(args, 1)
+				if !p.IsString() || !t.IsString() {
+					return moejs.Null(), errors.New("host.crypto.encryptSecret: pem and plaintext strings required")
+				}
+				out, err := cryptoEncryptSecret(p.AsString().GoString(), t.AsString().GoString())
+				if err != nil {
+					return moejs.Null(), err
+				}
+				return moejs.String(out), nil
+			}),
+			"aes128CbcEncrypt": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				k, iv, pt := moejs.Arg(args, 0), moejs.Arg(args, 1), moejs.Arg(args, 2)
+				if !k.IsString() || !iv.IsString() || !pt.IsString() {
+					return moejs.Null(), errors.New("host.crypto.aes128CbcEncrypt: key, iv and plaintext strings required")
+				}
+				out, err := cryptoAES128CBCEncrypt(k.AsString().GoString(), iv.AsString().GoString(), pt.AsString().GoString())
+				if err != nil {
+					return moejs.Null(), err
+				}
+				return moejs.String(out), nil
+			}),
+		},
 		"log": map[string]any{
 			"debug": c.logFn("debug"),
 			"info":  c.logFn("info"),
@@ -260,7 +284,7 @@ func (c *callHolder) doFetch(ctx context.Context, m Manifest, rawURL string, opt
 			return moejs.Null(), fmt.Errorf("host.http.fetch: response body too large (>%d bytes)", maxFetchBody)
 		}
 		return c.rt.FromGo(map[string]any{
-			"status":   resp.Status,
+			"status":   resp.StatusCode,
 			"headers":  headerMap(resp.Header),
 			"body":     string(data),
 			"bodyText": string(data),

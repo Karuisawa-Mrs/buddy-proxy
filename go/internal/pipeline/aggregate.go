@@ -282,7 +282,9 @@ var stateRemedy = map[string]string{
 }
 
 func kindRegistered(kind string) bool {
-	return kinds.IsRegistered(kind)
+	// IsKnown accepts Go legacy platform rows (gemini/vendor/empty) while
+	// TS kindOf strictness lives in kinds.IsRegistered.
+	return kinds.IsKnown(kind)
 }
 
 // catalogIsEmpty reports whether the platform row has no usable model

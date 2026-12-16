@@ -1,18 +1,28 @@
 package httpapi
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"agentfacade/internal/admin"
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/fakeupstream"
+	"agentfacade/internal/ir"
 	"agentfacade/internal/kinds"
 	"agentfacade/internal/pipeline"
+	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/store"
+	"agentfacade/internal/upstreamfailures"
 )
 
 // ── 共享 kind registry 一致性 ──────────────────────────────────────────────
@@ -20,7 +30,7 @@ import (
 // 三处（admin catalogKindRegistered / pipeline kindRegistered / httpapi
 // platformModelCountFallback）现在都从 internal/kinds 读同一张表。本用例
 // 钉住共享表本身，并验证 httpapi 的 fallback 计数对表内每个 kind 都一致：
-// 新增 simulated / open-platform kind 时只改 kinds 包就不会再漂移。
+// 新增 TS simulated / open-platform kind 时只改 kinds 包就不会再漂移。
 
 func TestPlatformModelCountFallbackMatchesKindRegistry(t *testing.T) {
 	for _, k := range kinds.All() {
@@ -44,7 +54,13 @@ func TestPlatformModelCountFallbackMatchesKindRegistry(t *testing.T) {
 }
 
 func TestKindRegistryInvariants(t *testing.T) {
+	// TS kindOf exact lookup: the seven kinds registered by TS platform
+	// modules (openai/anthropic/responses/minimax/qoder/workbuddy/zcode).
+	wantRegistered := []string{"openai", "anthropic", "responses", "minimax", "qoder", "workbuddy", "zcode"}
 	all := kinds.All()
+	if len(all) != len(wantRegistered) {
+		t.Fatalf("kinds.All() = %v, want the 7 TS registered kinds %v", all, wantRegistered)
+	}
 	seen := map[string]bool{}
 	for _, k := range all {
 		if seen[k] {
@@ -54,7 +70,7 @@ func TestKindRegistryInvariants(t *testing.T) {
 		if !kinds.IsRegistered(k) {
 			t.Fatalf("kind %q in All() but IsRegistered false", k)
 		}
-		if kinds.Dialect(k) == "" && !kinds.IsSimulated(k) && !kinds.IsOpenPlatform(k) {
+		if !kinds.IsDialect(k) && !kinds.IsSimulated(k) && !kinds.IsOpenPlatform(k) {
 			t.Fatalf("kind %q in All() but belongs to no group", k)
 		}
 		if kinds.IsDialect(k) && kinds.IsSimulated(k) {
@@ -64,18 +80,42 @@ func TestKindRegistryInvariants(t *testing.T) {
 			t.Fatalf("kind %q is both simulated and open-platform", k)
 		}
 	}
-	// Empty kind defaults to openai (dialect), matching the old admin/pipeline
-	// tables; it is never simulated.
-	if !kinds.IsRegistered("") || kinds.Dialect("") != "openai" {
-		t.Fatalf("empty kind: IsRegistered=%v Dialect=%q, want true/openai", kinds.IsRegistered(""), kinds.Dialect(""))
-	}
-	if kinds.IsSimulated("") {
-		t.Fatalf("empty kind must not be simulated")
-	}
-	for _, k := range []string{"gemini", "responses", "minimax", "qoder", "workbuddy", "zcode", "sensenova", "intern-ai", "tokenrhythm", "qiniu", "xinghuo"} {
+	for _, k := range wantRegistered {
 		if !seen[k] {
 			t.Fatalf("expected kind %q missing from registry", k)
 		}
+	}
+	// TS kindOf is an exact registry lookup: no trim/lowercase, empty is null.
+	if kinds.IsRegistered("") || kinds.IsRegistered("OpenAI") || kinds.IsRegistered(" qoder ") {
+		t.Fatalf("IsRegistered must mirror TS kindOf exact lookup")
+	}
+	// Go legacy compatibility: empty kind still canonicalises to openai for
+	// dialect/default behavior, and Go-known legacy gemini/vendor rows stay
+	// usable through IsKnown (never via IsRegistered).
+	if !kinds.IsKnown("") || kinds.Dialect("") != "openai" {
+		t.Fatalf("empty kind compatibility: IsKnown=%v Dialect=%q, want true/openai", kinds.IsKnown(""), kinds.Dialect(""))
+	}
+	for _, k := range []string{"gemini", "sensenova", "intern-ai", "tokenrhythm", "qiniu", "xinghuo"} {
+		if kinds.IsRegistered(k) {
+			t.Fatalf("legacy Go kind %q must not satisfy TS kindOf/IsRegistered", k)
+		}
+		if !kinds.IsKnown(k) {
+			t.Fatalf("legacy Go kind %q should stay accepted by IsKnown", k)
+		}
+	}
+	// TS openPlatform=true for the three compatible-platform dialect kinds.
+	for _, k := range []string{"openai", "anthropic", "responses"} {
+		if !kinds.IsOpenPlatform(k) {
+			t.Fatalf("kind %q must be openPlatform", k)
+		}
+	}
+	for _, k := range []string{"minimax", "qoder", "workbuddy", "zcode", "qiniu"} {
+		if kinds.IsOpenPlatform(k) {
+			t.Fatalf("kind %q must not be openPlatform", k)
+		}
+	}
+	if kinds.IsSimulated("") {
+		t.Fatalf("empty kind must not be simulated")
 	}
 	if kinds.IsRegistered("bogus") {
 		t.Fatalf("bogus kind must not be registered")
@@ -231,5 +271,305 @@ func TestAggregateInvalidStrategyHTTP500(t *testing.T) {
 	}
 	if n := len(up.Requests()); n != 0 {
 		t.Fatalf("upstream got %d requests, want 0 for invalid strategy", n)
+	}
+}
+
+// ── review follow-up unit pins ──────────────────────────────────────────────
+
+func TestTokenTotalsCacheAccounting(t *testing.T) {
+	// OpenAI/Responses/Gemini prompt/input totals already INCLUDE the cached
+	// subset: do not add CacheRead/CacheWrite on top.
+	openai := []ir.Event{{Kind: ir.KUsage, Usage: ir.Usage{Input: 100, CacheRead: 40, CacheWrite: 5, Output: 7}}}
+	if got := tokensOfEvents(openai); got.Prompt != 100 || got.Completion != 7 {
+		t.Fatalf("openai tokens = %+v, want prompt=100 completion=7 (cached subset not added)", got)
+	}
+	if got := tokensOfEventsFor(openai, true); got.Prompt != 145 {
+		t.Fatalf("anthropic-reading tokens = %+v, want prompt=145", got)
+	}
+	// Anthropic input_tokens EXCLUDES cache_read/cache_creation: both are added.
+	anth := []ir.Event{{Kind: ir.KUsage, Usage: ir.Usage{Input: 10, CacheRead: 5, CacheWrite: 2, Output: 3}}}
+	if got := tokensOfEventsFor(anth, true); got.Prompt != 17 || got.Completion != 3 {
+		t.Fatalf("anthropic tokens = %+v, want prompt=17 completion=3", got)
+	}
+	if got := tokensOfEventsFor(anth, false); got.Prompt != 10 {
+		t.Fatalf("non-anthropic reading = %+v, want prompt=10", got)
+	}
+}
+
+func TestPluginForwardFailureBridge(t *testing.T) {
+	queued := []ir.Event{{Kind: ir.KError, Code: "queued", Status: 429, Text: "模型排队中"}}
+	err := pluginForwardFailure(429, queued)
+	if err == nil {
+		t.Fatal("queued plugin forward must produce a failure error")
+	}
+	if !pipeline.IsQueuedFailure(err) {
+		t.Fatalf("queued plugin failure not recognized as queued: %v", err)
+	}
+	if got := usageStatusOf(err); got != 429 {
+		t.Fatalf("queued status = %d, want 429", got)
+	}
+	if got := outcomeKindOf(err); got != "queued" {
+		t.Fatalf("queued outcome kind = %q, want queued", got)
+	}
+	if err := pluginForwardFailure(403, []ir.Event{{Kind: ir.KError, Code: "permission_error", Status: 403, Text: "denied"}}); err == nil || pipeline.IsQueuedFailure(err) || usageStatusOf(err) != 403 {
+		t.Fatalf("403 plugin failure = %v (status %d), want failure at 403", err, usageStatusOf(err))
+	}
+	if err := pluginForwardFailure(200, []ir.Event{{Kind: ir.KText, Text: "ok"}}); err != nil {
+		t.Fatalf("successful plugin forward = %v, want nil", err)
+	}
+	if err := pluginForwardFailure(500, nil); err == nil || usageStatusOf(err) != 500 {
+		t.Fatalf("500 plugin forward = %v (status %d), want failure at 500", err, usageStatusOf(err))
+	}
+}
+
+type captureUsage struct {
+	mu   sync.Mutex
+	rows []store.UsageRow
+	aggs []store.AggregateUsageEntry
+}
+
+func (c *captureUsage) RecordUsage(ctx context.Context, u store.UsageRow) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rows = append(c.rows, u)
+	return nil
+}
+
+func (c *captureUsage) RecordAggregateUsage(ctx context.Context, e store.AggregateUsageEntry) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.aggs = append(c.aggs, e)
+	return nil
+}
+
+func TestUsageEventClientLabelAndUpstreamModel(t *testing.T) {
+	for kind, want := range map[string]string{
+		"openai": "开放平台（OpenAI 兼容）", "anthropic": "Anthropic 兼容", "responses": "Responses 兼容",
+		"minimax": "MiniMax Code", "qoder": "Qoder", "workbuddy": "WorkBuddy", "zcode": "ZCode",
+	} {
+		if got, ok := kinds.Label(kind); !ok || got != want {
+			t.Fatalf("kinds.Label(%q) = %q/%v, want %q/true", kind, got, ok, want)
+		}
+	}
+	if _, ok := kinds.Label("qiniu"); ok {
+		t.Fatal("legacy vendor kind must not have a TS kind label")
+	}
+
+	rec := &captureUsage{}
+	s := &Server{Usage: rec}
+	ctx := context.Background()
+	s.recordAttempt(ctx, usageMeta{Agent: "pi", RequestedModel: "plat-prefix/model-x"},
+		pipeline.Target{PlatformID: "plat-prefix", PlatformKind: "openai", Dialect: dialect.DialectChat},
+		time.Now(), 200, nil, tokenTotals{})
+	if len(rec.rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rec.rows))
+	}
+	row := rec.rows[0]
+	if row.Client != "开放平台（OpenAI 兼容）" {
+		t.Fatalf("client = %q, want kind label openai", row.Client)
+	}
+	if row.ProviderID != "plat-prefix" || row.Model != "model-x" {
+		t.Fatalf("provider/model = %q/%q, want plat-prefix/model-x (prefix stripped)", row.ProviderID, row.Model)
+	}
+
+	// Aggregate unavailable target: failure row + aggregate_usage failed, client label from kind.
+	rec2 := &captureUsage{}
+	s2 := &Server{Usage: rec2}
+	me := &pipeline.ModelError{Status: 402, Type: "usage_limit_error", Message: "upstream plat-g is out of credits"}
+	s2.recordAttempt(ctx, usageMeta{RequestedModel: "alias"},
+		pipeline.Target{Group: "plat-g", UpstreamModel: "up-m", PlatformKind: "anthropic", Label: "alias"},
+		time.Now(), 402, me, tokenTotals{})
+	if len(rec2.rows) != 1 || len(rec2.aggs) != 1 {
+		t.Fatalf("rows/aggs = %d/%d, want 1/1", len(rec2.rows), len(rec2.aggs))
+	}
+	if rec2.rows[0].Client != "Anthropic 兼容" || rec2.rows[0].Ok || rec2.rows[0].Status != 402 {
+		t.Fatalf("aggregate failure row = %+v, want client Anthropic 兼容 / ok=false / 402", rec2.rows[0])
+	}
+	if rec2.aggs[0].Ok || rec2.aggs[0].Group != "plat-g" || rec2.aggs[0].UpstreamModel != "up-m" {
+		t.Fatalf("aggregate_usage = %+v, want failed plat-g/up-m", rec2.aggs[0])
+	}
+
+	// Static no-routing path: upstream_id is a stable static identifier, not BaseURL.
+	rec3 := &captureUsage{}
+	s3 := &Server{Usage: rec3}
+	s3.recordAttempt(ctx, usageMeta{RequestedModel: "m"},
+		pipeline.Target{BaseURL: "http://127.0.0.1:54321", Dialect: dialect.DialectChat},
+		time.Now(), 200, nil, tokenTotals{})
+	if len(rec3.rows) != 1 || rec3.rows[0].ProviderID != "static:chat" {
+		t.Fatalf("static provider id = %q, want static:chat (never the base URL)", rec3.rows[0].ProviderID)
+	}
+	if rec3.rows[0].Client != "static:chat" {
+		t.Fatalf("static client = %q, want static:chat fallback", rec3.rows[0].Client)
+	}
+}
+
+type qoderRewriteTransport struct{ target string }
+
+func (t qoderRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	u, err := url.Parse(t.target)
+	if err != nil {
+		return nil, err
+	}
+	cu := *req.URL
+	cu.Scheme = u.Scheme
+	cu.Host = u.Host
+	out := req.Clone(req.Context())
+	out.URL = &cu
+	out.Host = u.Host
+	return http.DefaultTransport.RoundTrip(out)
+}
+
+type qoderMemStore map[string]json.RawMessage
+
+func (s qoderMemStore) Get(ctx context.Context, accountID, key string) (json.RawMessage, error) {
+	return s[accountID+":"+key], nil
+}
+func (s qoderMemStore) Set(ctx context.Context, accountID, key string, v json.RawMessage) error {
+	s[accountID+":"+key] = v
+	return nil
+}
+
+// TestQoderPluginForwardQueuedHealthAndUsage drives the real qoder plugin
+// forward hook (loaded from plugins/qoder, with a loopback-rewriting host
+// fetch transport standing in for the allowed api2.qoder.sh host) and asserts
+// the queued answer becomes a failed usage_event + /health queued outcome,
+// and a success breaks it.
+func TestQoderPluginForwardQueuedHealthAndUsage(t *testing.T) {
+	upstreamfailures.Reset()
+	t.Cleanup(upstreamfailures.Reset)
+
+	var queued atomic.Bool
+	queued.Store(true)
+	const queuedFrame = `{"code":"10605","message":"{\"isQueued\":true,\"retryAfterSeconds\":30}"}`
+	const okFrame = `{"body":"{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion\",\"model\":\"seed-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"qd-ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}"}`
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if queued.Load() {
+			_, _ = w.Write([]byte(queuedFrame))
+			return
+		}
+		_, _ = w.Write([]byte(okFrame))
+	}))
+	defer fake.Close()
+
+	host := pluginrt.NewHost([]string{filepath.Join("..", "..", "..", "plugins", "qoder")}, pluginrt.HostOptions{
+		AllowInternal: true,
+		Fetch:         &http.Client{Transport: qoderRewriteTransport{target: fake.URL}},
+		Store:         qoderMemStore{},
+		ConfigGet: func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
+			if key == "QODER_SKIP_QUEUE_WAIT" {
+				return json.RawMessage("true"), nil
+			}
+			return nil, nil
+		},
+	})
+	ctx := context.Background()
+	if err := host.Scan(ctx); err != nil {
+		t.Fatalf("scan qoder plugin: %v", err)
+	}
+	if !host.HasHook("qoder", "forward") {
+		t.Fatal("qoder plugin must export forward")
+	}
+	session, _ := json.Marshal(map[string]any{
+		"schemaVersion": 1, "region": "global", "accessToken": "dt-test-not-real-0123456789",
+		"refreshToken": "rt-test-not-real-0123456789", "userId": "uid-test",
+		"expiresAtMs": time.Now().Add(time.Hour).UnixMilli(),
+		"machineId":   "mid-test", "machineToken": "mt-test", "machineType": "linux", "generation": 1,
+	})
+	_ = host
+
+	st, hctx := newHealthFixStore(t)
+	seedHealthFix(t, st, hctx, "qplat", "qoder", "qacct", true, `{"items":["seed-model"]}`)
+	if err := st.SetSecret(hctx, "session:provider:qacct", "session", string(session)); err != nil {
+		t.Fatalf("set session secret: %v", err)
+	}
+	if err := st.SetSecret(hctx, "key:provider:qacct:key", "api_key",
+		fmt.Sprintf(`{"apiKey":%q}`, "sk-qoder-test-not-real")); err != nil { // privacy:allow — 编造的样例
+		t.Fatalf("set key secret: %v", err)
+	}
+	// host store is a plain map here; seed the account-scoped session row.
+	hostStore := qoderMemStore{
+		"qacct:session:provider:qacct": session,
+	}
+
+	catalog := &pipeline.Catalog{Published: map[string][]pipeline.Target{
+		"seed-model": {{
+			PluginID: "qoder", AccountRef: "qacct", PlatformID: "qplat",
+			PlatformKind: "qoder", BaseURL: "https://api2.qoder.sh",
+			Dialect: dialect.DialectChat, Weight: 10,
+		}},
+	}}
+	_ = hostStore
+
+	usage := &captureUsage{}
+	// Per-test host with the seeded in-memory store.
+	h2 := pluginrt.NewHost([]string{filepath.Join("..", "..", "..", "plugins", "qoder")}, pluginrt.HostOptions{
+		AllowInternal: true,
+		Fetch:         &http.Client{Transport: qoderRewriteTransport{target: fake.URL}},
+		Store:         hostStore,
+		ConfigGet: func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
+			if key == "QODER_SKIP_QUEUE_WAIT" {
+				return json.RawMessage("true"), nil
+			}
+			return nil, nil
+		},
+	})
+	if err := h2.Scan(ctx); err != nil {
+		t.Fatalf("scan qoder host: %v", err)
+	}
+	s := &Server{
+		Pipe:                &pipeline.Pipe{Host: h2},
+		Upstream:            pipeline.Upstream{Base: "https://api2.qoder.sh", Dialect: dialect.DialectChat},
+		Routing:             catalog,
+		Store:               st,
+		Admin:               healthFixAdmin(st),
+		Usage:               usage,
+		HealthCacheMaxAgeMs: 300000,
+	}
+	gw := httptest.NewServer(s.Handler())
+	defer gw.Close()
+
+	const reqBody = `{"model":"seed-model","messages":[{"role":"user","content":"hi"}]}`
+	post := func() (int, string) {
+		status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/chat/completions", reqBody, nil)
+		return status, string(body)
+	}
+	if state, _, _ := healthStateOf(t, gw.URL, "qplat"); state != "ready" {
+		t.Fatalf("baseline state = %q, want ready", state)
+	}
+	if _, _ = post(); false {
+		// first queued request: client keeps the KError-event reply (200), accounting is failure
+	}
+	status, body := post()
+	if status != http.StatusOK || !strings.Contains(body, "排队") {
+		t.Fatalf("queued request = %d (%s), want preserved KError reply 200 with queue text", status, body)
+	}
+	status, body = post()
+	if status != http.StatusOK || !strings.Contains(body, "排队") {
+		t.Fatalf("second queued request = %d (%s), want 200 queue reply", status, body)
+	}
+	if len(usage.rows) < 2 {
+		t.Fatalf("usage rows = %d, want >=2", len(usage.rows))
+	}
+	last := usage.rows[len(usage.rows)-1]
+	if last.Ok || last.Status != 429 || last.UpstreamStatus != 429 || last.Error == "" {
+		t.Fatalf("queued usage row = %+v, want failed status 429/upstream 429/error", last)
+	}
+	if last.Client != "Qoder" || last.ProviderID != "qplat" || last.Model != "seed-model" {
+		t.Fatalf("queued usage attribution = client %q provider %q model %q, want Qoder/qplat/seed-model", last.Client, last.ProviderID, last.Model)
+	}
+	if state, _, _ := healthStateOf(t, gw.URL, "qplat"); state != "queued" {
+		t.Fatalf("state after two queued requests = %q, want queued", state)
+	}
+	queued.Store(false)
+	status, body = post()
+	if status != http.StatusOK || !strings.Contains(body, "qd-ok") {
+		t.Fatalf("successful request = %d (%s), want 200 with qd-ok", status, body)
+	}
+	last = usage.rows[len(usage.rows)-1]
+	if !last.Ok || last.Status != 200 {
+		t.Fatalf("success usage row = %+v, want ok/200", last)
+	}
+	if state, _, _ := healthStateOf(t, gw.URL, "qplat"); state != "ready" {
+		t.Fatalf("state after success = %q, want ready", state)
 	}
 }

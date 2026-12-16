@@ -50,7 +50,9 @@ type overrideLister interface {
 // catalogKindRegistered mirrors TS kindOf(kind) registration: dialect kinds,
 // simulated-client presets and the open-platform kinds.
 func catalogKindRegistered(kind string) bool {
-	return kinds.IsRegistered(kind)
+	// Go platform rows may carry legacy gemini/vendor kinds; IsKnown accepts
+	// them while IsRegistered stays the strict TS kindOf lookup.
+	return kinds.IsKnown(kind)
 }
 
 // platformServing is TS availability.serving.length > 0: an enabled account

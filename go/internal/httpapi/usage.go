@@ -2,12 +2,16 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"agentfacade/internal/dialect"
 	"agentfacade/internal/ir"
+	"agentfacade/internal/kinds"
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/routing"
 	"agentfacade/internal/store"
@@ -55,6 +59,15 @@ type tokenTotals struct {
 	Prompt     int
 	Completion int
 	Reasoning  int
+	// anthropic selects the Anthropic input_tokens口径: its input_tokens
+	// EXCLUDES cache_read/cache_creation, while OpenAI/Responses/Gemini
+	// prompt/input totals already INCLUDE the cached subset (TS
+	// store/usage.ts uses the normalized promptTokens total directly).
+	anthropic bool
+}
+
+func isAnthropicDialect(d dialect.Dialect) bool {
+	return d == dialect.DialectAnthropic
 }
 
 func (t *tokenTotals) observe(ev ir.Event) {
@@ -62,10 +75,12 @@ func (t *tokenTotals) observe(ev ir.Event) {
 		return
 	}
 	u := ev.Usage
-	// prompt_tokens is the TOTAL input: uncached + cache_read + cache_write
-	// (TS usageTotals folds the three cells; cache_write_1h is already part
-	// of cache_write).
-	prompt := u.Input + u.CacheRead + u.CacheWrite
+	prompt := u.Input
+	if t.anthropic {
+		// Anthropic input_tokens excludes cache; only then add the cache cells
+		// (cache_write_1h is already part of cache_write).
+		prompt += u.CacheRead + u.CacheWrite
+	}
 	if prompt > t.Prompt {
 		t.Prompt = prompt
 	}
@@ -77,8 +92,16 @@ func (t *tokenTotals) observe(ev ir.Event) {
 	}
 }
 
+// tokensOfEvents keeps the historical non-Anthropic reading (OpenAI-shaped
+// totals where Usage.Input is already the total input).
 func tokensOfEvents(events []ir.Event) tokenTotals {
-	var t tokenTotals
+	return tokensOfEventsFor(events, false)
+}
+
+// tokensOfEventsFor sums usage with the upstream dialect口径 selected: only
+// Anthropic adds cache_read/cache_write to input_tokens.
+func tokensOfEventsFor(events []ir.Event, anthropic bool) tokenTotals {
+	t := tokenTotals{anthropic: anthropic}
 	for _, ev := range events {
 		t.observe(ev)
 	}
@@ -189,6 +212,95 @@ func statusOrOK(status int, err error) int {
 	return status
 }
 
+// staticUsageTarget is the accounting target of the no-routing env upstream:
+// the static path has no platform/group row, so upstream_id uses a stable
+// dialect tag ("static" or "static:<dialect>") instead of the upstream
+// BaseURL (a host:port address is neither a platform id nor stable across
+// restarts/tests).
+func staticUsageTarget(up pipeline.Upstream) pipeline.Target {
+	id := strings.TrimSpace(up.PlatformID)
+	if id == "" {
+		id = "static"
+		if up.Dialect != "" {
+			id = "static:" + string(up.Dialect)
+		}
+	}
+	return pipeline.Target{PlatformID: id, Dialect: up.Dialect}
+}
+
+// pluginForwardError bridges a plugin forward result whose emitted events
+// already carry the failure (pluginrt CallForward returns only {status} plus
+// emitted ir events; the plugins' {status, queued, upstreamError} reply is
+// reflected as a KError event with Code/Status/Text). It implements error and
+// unwraps to *pipeline.UpstreamError so outcomeKindOf/usageStatusOf/
+// recordAttempt see the upstream status/body while Error() surfaces the
+// plugin's message for the usage row error column.
+type pluginForwardError struct {
+	message  string
+	status   int
+	queued   bool
+	upstream *pipeline.UpstreamError
+}
+
+func (e *pluginForwardError) Error() string { return e.message }
+func (e *pluginForwardError) Unwrap() error { return e.upstream }
+
+// pluginForwardFailure recognizes a failed plugin forward call from its
+// returned status and emitted events. A 2xx status with no KError event is a
+// success; any non-2xx status, a queued KError (Code "queued"/10605) or an
+// upstreamError KError (e.g. qoder business error envelope on a 200 status)
+// becomes a failure error for routing/accounting/health while the caller still
+// keeps the emitted events for the existing client response path.
+func pluginForwardFailure(status int, events []ir.Event) error {
+	var kerr *ir.Event
+	for i := range events {
+		if events[i].Kind == ir.KError {
+			kerr = &events[i]
+			break
+		}
+	}
+	if kerr == nil {
+		if status >= 200 && status < 300 {
+			return nil
+		}
+		st := status
+		if st <= 0 {
+			st = 502
+		}
+		msg := fmt.Sprintf("plugin forward failed with status %d", st)
+		return &pluginForwardError{
+			message:  msg,
+			status:   st,
+			upstream: &pipeline.UpstreamError{Status: st, Body: []byte(msg)},
+		}
+	}
+	st := kerr.Status
+	if status < 200 || status >= 300 {
+		st = status
+	}
+	if st <= 0 {
+		st = 502
+	}
+	queued := strings.EqualFold(kerr.Code, "queued") || kerr.Code == "10605"
+	body := []byte(kerr.Text)
+	if queued {
+		// Encode the queue marker in the synthetic upstream body so
+		// pipeline.IsQueuedFailure and outcomeKindOf classify it as "queued".
+		b, _ := json.Marshal(map[string]any{
+			"code":    "10605",
+			"message": kerr.Text,
+			"queued":  true,
+		})
+		body = b
+	}
+	return &pluginForwardError{
+		message:  kerr.Text,
+		status:   st,
+		queued:   queued,
+		upstream: &pipeline.UpstreamError{Status: st, Body: body},
+	}
+}
+
 // recordAttempt writes one usage_event row for one root-target attempt and,
 // when the target is an aggregate published-model target, the aggregate_usage
 // counter row. Accounting failures are swallowed (TS recordUsage discipline).
@@ -198,7 +310,12 @@ func (s *Server) recordAttempt(ctx context.Context, meta usageMeta, t pipeline.T
 		return
 	}
 	// Missing-session template rejection happens before any upstream round
-	// trip and writes no usage row (TS call.ts comment: 也不写一行上游失败的用量).
+	// trip and writes no usage_event (TS call.ts returns before
+	// recordRequestUsage). TS handleAggregate's run closure then still records
+	// aggregate_usage(ok:true, 0 tokens) because callUpstream returned early
+	// instead of throwing; that is a TS artifact (a 400 rejection counted as a
+	// successful attempt). Intentional deviation (2026-12-15 Go口径): write
+	// neither usage_event nor aggregate_usage for this pre-round-trip 400.
 	var mse *pipeline.MissingSessionError
 	if errors.As(err, &mse) {
 		return
@@ -208,11 +325,20 @@ func (s *Server) recordAttempt(ctx context.Context, meta usageMeta, t pipeline.T
 		upstreamID = t.PlatformID
 	}
 	if upstreamID == "" {
-		upstreamID = t.BaseURL
+		// Static/no-routing fallback: never use BaseURL as an upstream id.
+		upstreamID = "static"
+		if t.Dialect != "" {
+			upstreamID = "static:" + string(t.Dialect)
+		}
 	}
 	upstreamModel := t.UpstreamModel
 	if upstreamModel == "" {
 		upstreamModel = meta.RequestedModel
+	}
+	// TS usage.ts: route.model.includes("/") → use the part after the first
+	// slash (non-aggregate platform prefix "platform/model" yields "model").
+	if i := strings.Index(upstreamModel, "/"); i >= 0 {
+		upstreamModel = upstreamModel[i+1:]
 	}
 	agentModel := t.Label
 	if agentModel == "" {
@@ -235,8 +361,17 @@ func (s *Server) recordAttempt(ctx context.Context, meta usageMeta, t pipeline.T
 			upstreamMessage = clipRunes(strings.TrimSpace(string(ue.Body)), 400)
 		}
 	}
-	client := t.PlatformLabel
-	if client == "" {
+	// client is TS kind?.label ?? route.platform: the platform row's kind
+	// label from the shared registry, falling back to the platform/group id
+	// when kind is unknown/legacy (not the row's display label).
+	client := ""
+	if label, ok := kinds.Label(t.PlatformKind); ok {
+		client = label
+	} else if t.Group != "" {
+		client = t.Group
+	} else if t.PlatformID != "" {
+		client = t.PlatformID
+	} else {
 		client = upstreamID
 	}
 	dbctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
