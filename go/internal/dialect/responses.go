@@ -10,10 +10,13 @@ package dialect
 // ToolResult{Loads} in history / observable query in responses.
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"agentfacade/internal/ir"
 )
@@ -1355,13 +1358,15 @@ func (c responsesCodec) DecodeStream(r io.Reader, sink func(ir.Event) error) err
 		var emit []ir.Event
 		switch typ {
 		case "response.created", "response.in_progress":
-			ev := ir.Event{Kind: ir.KStart}
-			if resp := mapField(m, "response"); resp != nil {
-				ev.MsgID = strField(resp, "id")
-				ev.Model = strField(resp, "model")
+			if !started {
+				ev := ir.Event{Kind: ir.KStart}
+				if resp := mapField(m, "response"); resp != nil {
+					ev.MsgID = strField(resp, "id")
+					ev.Model = strField(resp, "model")
+				}
+				emit = append(emit, ev)
+				started = true
 			}
-			emit = append(emit, ev)
-			started = true
 		case "response.output_text.delta":
 			emit = append(emit, ir.Event{Kind: ir.KText, Text: strField(m, "delta")})
 		case "response.reasoning.delta", "response.reasoning_summary_text.delta":
@@ -1469,137 +1474,573 @@ func responsesStreamItemDone(item map[string]any) []ir.Event {
 
 // ---------- responses stream encode ----------
 
+func responsesStreamID(prefix string) string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%s_%x", prefix, time.Now().UnixNano())
+	}
+	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
 func (c responsesCodec) EncodeStream(w io.Writer, next func() (ir.Event, bool)) error {
-	src := &evSource{next: next}
 	var msgID, model string
 	seq := 0
-	emit := func(typ string, payload map[string]any) error {
-		seq++
-		payload["type"] = typ
-		if msgID != "" {
-			payload["response_id"] = msgID
+	emit := func(typ string, extra map[string]any) error {
+		if extra == nil {
+			extra = map[string]any{}
 		}
-		payload["sequence_number"] = seq
-		return writeSSEEvent(w, typ, payload)
+		extra["type"] = typ
+		extra["sequence_number"] = seq
+		seq++
+		return writeSSEEvent(w, typ, extra)
 	}
+
 	started := false
-	textItem := false
+	ensureStarted := func() error {
+		if started {
+			return nil
+		}
+		started = true
+		if msgID == "" {
+			msgID = responsesStreamID("resp")
+		}
+		skeleton := map[string]any{
+			"id":                 msgID,
+			"object":             "response",
+			"created_at":         time.Now().Unix(),
+			"status":             "in_progress",
+			"incomplete_details": nil,
+			"error":              nil,
+			"model":              model,
+			"output":             []any{},
+		}
+		if err := emit("response.created", map[string]any{"response": skeleton}); err != nil {
+			return err
+		}
+		return emit("response.in_progress", map[string]any{"response": skeleton})
+	}
+
+	outputIndex := 0
+	var outputItems []any
+
+	// reasoning state
+	reasoningOpen := false
+	reasoningItemID := ""
+	reasoningIndex := 0
+	reasoningBuf := ""
+
+	// text/message state
+	textOpen := false
+	textItemID := ""
+	textIndex := 0
+	textBuf := ""
+
+	// tool call state
+	toolOpen := false
+	toolItemID := ""
+	toolCallID := ""
+	toolName := ""
+	toolArgs := ""
+	toolIndex := 0
+	toolKind := "" // "function_call" or "custom_tool_call"
+
+	closeReasoning := func() error {
+		if !reasoningOpen {
+			return nil
+		}
+		if err := emit("response.reasoning_summary_text.done", map[string]any{
+			"item_id":      reasoningItemID,
+			"output_index": reasoningIndex,
+			"summary_index": 0,
+			"text":         reasoningBuf,
+		}); err != nil {
+			return err
+		}
+		item := map[string]any{
+			"type": "reasoning",
+			"id":   reasoningItemID,
+			"summary": []any{map[string]any{
+				"type": "summary_text",
+				"text": reasoningBuf,
+			}},
+		}
+		if err := emit("response.output_item.done", map[string]any{
+			"output_index": reasoningIndex,
+			"item":         item,
+		}); err != nil {
+			return err
+		}
+		outputItems = append(outputItems, item)
+		reasoningOpen = false
+		outputIndex++
+		return nil
+	}
+
+	closeText := func() error {
+		if !textOpen {
+			return nil
+		}
+		if err := emit("response.output_text.done", map[string]any{
+			"item_id":       textItemID,
+			"output_index":  textIndex,
+			"content_index": 0,
+			"text":          textBuf,
+		}); err != nil {
+			return err
+		}
+		part := map[string]any{"type": "output_text", "text": textBuf, "annotations": []any{}}
+		if err := emit("response.content_part.done", map[string]any{
+			"item_id":       textItemID,
+			"output_index":  textIndex,
+			"content_index": 0,
+			"part":          part,
+		}); err != nil {
+			return err
+		}
+		item := map[string]any{
+			"type":   "message",
+			"id":     textItemID,
+			"status": "completed",
+			"role":   "assistant",
+			"content": []any{map[string]any{
+				"type":        "output_text",
+				"text":        textBuf,
+				"annotations": []any{},
+			}},
+		}
+		if err := emit("response.output_item.done", map[string]any{
+			"output_index": textIndex,
+			"item":         item,
+		}); err != nil {
+			return err
+		}
+		outputItems = append(outputItems, item)
+		textOpen = false
+		outputIndex++
+		return nil
+	}
+
+	closeTool := func() error {
+		if !toolOpen {
+			return nil
+		}
+		args := toolArgs
+		if args == "" {
+			args = "{}"
+		}
+		if toolKind == "custom_tool_call" {
+			item := map[string]any{
+				"type":    "custom_tool_call",
+				"id":      toolItemID,
+				"call_id": toolCallID,
+				"name":    toolName,
+				"input":   args,
+				"status":  "completed",
+			}
+			// custom_tool_call uses input text; emit done with arguments-shaped field? keep as item.done only.
+			if err := emit("response.output_item.done", map[string]any{
+				"output_index": toolIndex,
+				"item":         item,
+			}); err != nil {
+				return err
+			}
+			outputItems = append(outputItems, item)
+			toolOpen = false
+			outputIndex++
+			return nil
+		}
+		if err := emit("response.function_call_arguments.done", map[string]any{
+			"item_id":       toolItemID,
+			"output_index":  toolIndex,
+			"arguments":     args,
+		}); err != nil {
+			return err
+		}
+		item := map[string]any{
+			"type":      "function_call",
+			"id":        toolItemID,
+			"call_id":   toolCallID,
+			"name":      toolName,
+			"arguments": args,
+			"status":    "completed",
+		}
+		if err := emit("response.output_item.done", map[string]any{
+			"output_index": toolIndex,
+			"item":         item,
+		}); err != nil {
+			return err
+		}
+		outputItems = append(outputItems, item)
+		toolOpen = false
+		outputIndex++
+		return nil
+	}
+
+	openReasoning := func(id string) error {
+		if err := ensureStarted(); err != nil {
+			return err
+		}
+		if reasoningOpen {
+			return nil
+		}
+		reasoningOpen = true
+		reasoningItemID = id
+		if reasoningItemID == "" {
+			reasoningItemID = responsesStreamID("rs")
+		}
+		reasoningIndex = outputIndex
+		reasoningBuf = ""
+		return emit("response.output_item.added", map[string]any{
+			"output_index": reasoningIndex,
+			"item": map[string]any{
+				"type":    "reasoning",
+				"id":      reasoningItemID,
+				"summary": []any{},
+			},
+		})
+	}
+
+	openText := func() error {
+		if err := ensureStarted(); err != nil {
+			return err
+		}
+		if reasoningOpen {
+			if err := closeReasoning(); err != nil {
+				return err
+			}
+		}
+		if textOpen {
+			return nil
+		}
+		textOpen = true
+		textItemID = responsesStreamID("msg")
+		textIndex = outputIndex
+		textBuf = ""
+		if err := emit("response.output_item.added", map[string]any{
+			"output_index": textIndex,
+			"item": map[string]any{
+				"type":    "message",
+				"id":      textItemID,
+				"status":  "in_progress",
+				"role":    "assistant",
+				"content": []any{},
+			},
+		}); err != nil {
+			return err
+		}
+		return emit("response.content_part.added", map[string]any{
+			"item_id":       textItemID,
+			"output_index":  textIndex,
+			"content_index": 0,
+			"part": map[string]any{
+				"type":        "output_text",
+				"text":        "",
+				"annotations": []any{},
+			},
+		})
+	}
+
+	openTool := func(id, name string, kind string) error {
+		if err := ensureStarted(); err != nil {
+			return err
+		}
+		// Close previous text/reasoning to keep output_index ordering sane.
+		if textOpen {
+			if err := closeText(); err != nil {
+				return err
+			}
+		}
+		if reasoningOpen {
+			if err := closeReasoning(); err != nil {
+				return err
+			}
+		}
+		if toolOpen {
+			if err := closeTool(); err != nil {
+				return err
+			}
+		}
+		toolOpen = true
+		toolKind = kind
+		if kind == "custom_tool_call" {
+			toolItemID = responsesStreamID("ctc")
+		} else {
+			toolItemID = responsesStreamID("fc")
+		}
+		toolCallID = id
+		toolName = name
+		toolArgs = ""
+		toolIndex = outputIndex
+		item := map[string]any{
+			"type":    toolKind,
+			"id":      toolItemID,
+			"call_id": toolCallID,
+			"name":    toolName,
+			"status":  "in_progress",
+		}
+		if toolKind == "custom_tool_call" {
+			item["input"] = ""
+		} else {
+			item["arguments"] = ""
+		}
+		return emit("response.output_item.added", map[string]any{
+			"output_index": toolIndex,
+			"item":         item,
+		})
+	}
+
 	var usage *ir.Usage
 	stop := "stop"
 	for {
-		ev, ok := src.get()
+		ev, ok := next()
 		if !ok {
 			break
 		}
 		switch ev.Kind {
 		case ir.KStart:
-			msgID, model = ev.MsgID, ev.Model
-			started = true
-			if err := emit("response.created", map[string]any{"response": map[string]any{
-				"id": msgID, "status": "in_progress", "model": model, "output": []any{}}}); err != nil {
+			if ev.MsgID != "" {
+				msgID = ev.MsgID
+			}
+			if ev.Model != "" {
+				model = ev.Model
+			}
+			if err := ensureStarted(); err != nil {
 				return err
 			}
 		case ir.KText:
-			if !started {
-				started = true
-			}
-			text := src.mergedText(ev)
-			textItem = true
-			if err := emit("response.output_text.delta", map[string]any{"delta": text}); err != nil {
+			if err := openText(); err != nil {
 				return err
 			}
-		case ir.KThink:
-			text := src.mergedText(ev)
-			if err := emit("response.reasoning_summary_text.delta", map[string]any{"delta": text}); err != nil {
+			textBuf += ev.Text
+			if err := emit("response.output_text.delta", map[string]any{
+				"item_id":       textItemID,
+				"output_index":  textIndex,
+				"content_index": 0,
+				"delta":         ev.Text,
+				"logprobs":      []any{},
+			}); err != nil {
 				return err
 			}
 		case ir.KThinkStart:
-			if err := emit("response.output_item.added", map[string]any{"item": map[string]any{
-				"type": "reasoning", "id": ev.ID}}); err != nil {
+			// close text before reasoning? unusual, but keep ordering valid
+			if textOpen {
+				if err := closeText(); err != nil {
+					return err
+				}
+			}
+			if err := openReasoning(ev.ID); err != nil {
+				return err
+			}
+		case ir.KThink:
+			if !reasoningOpen {
+				if err := openReasoning(""); err != nil {
+					return err
+				}
+			}
+			reasoningBuf += ev.Text
+			if err := emit("response.reasoning_summary_text.delta", map[string]any{
+				"item_id":       reasoningItemID,
+				"output_index":  reasoningIndex,
+				"summary_index": 0,
+				"delta":         ev.Text,
+			}); err != nil {
 				return err
 			}
 		case ir.KSig:
 			if ev.Name != "responses" && ev.Text != "" {
 				continue // cross-dialect signature dropped (stream has no diag channel)
 			}
-			if ev.Text != "" {
-				if err := emit("response.output_text.delta", map[string]any{"delta": ""}); err != nil {
-					return err
-				}
-			}
+			// no-op for responses signatures in stream
 		case ir.KSealed:
 			if ev.Name != "responses" && ev.Name != "" {
 				continue
 			}
-			if ev.Text != "" {
-				var v any
-				if err := json.Unmarshal([]byte(ev.Text), &v); err == nil {
-					if err := emit("response.output_item.done", map[string]any{"item": v}); err != nil {
-						return err
-					}
-				}
+			if ev.Text == "" {
+				continue
 			}
-		case ir.KToolStart:
-			args := ev.Text
-			if p, ok := src.peek(); ok && p.Kind == ir.KToolArgs && (p.ID == "" || p.ID == ev.ID || p.Name == ev.Name) {
-				src.get()
-				args += p.Text
-				for {
-					p2, ok2 := src.peek()
-					if !ok2 || p2.Kind != ir.KToolArgs {
-						break
-					}
-					src.get()
-					args += p2.Text
-				}
+			if err := ensureStarted(); err != nil {
+				return err
 			}
-			if !looksLikeJSON(args) && strings.TrimSpace(args) != "" && ev.Text == "" {
-				// free-text args were merged above; custom shape
-				if err := emit("response.output_item.added", map[string]any{"item": map[string]any{
-					"type": "custom_tool_call", "call_id": ev.ID, "name": ev.Name, "input": args}}); err != nil {
+			// close any open items before emitting a standalone done item
+			if toolOpen {
+				if err := closeTool(); err != nil {
 					return err
 				}
-			} else {
-				if err := emit("response.output_item.added", map[string]any{"item": map[string]any{
-					"type": "function_call", "call_id": ev.ID, "name": ev.Name, "arguments": args}}); err != nil {
+			}
+			if reasoningOpen {
+				if err := closeReasoning(); err != nil {
+					return err
+				}
+			}
+			if textOpen {
+				if err := closeText(); err != nil {
+					return err
+				}
+			}
+			var v any
+			if err := json.Unmarshal([]byte(ev.Text), &v); err == nil {
+				itemMap, _ := v.(map[string]any)
+				if err := emit("response.output_item.done", map[string]any{
+					"output_index": outputIndex,
+					"item":         v,
+				}); err != nil {
+					return err
+				}
+				if itemMap != nil {
+					outputItems = append(outputItems, itemMap)
+				} else {
+					outputItems = append(outputItems, v)
+				}
+				outputIndex++
+			}
+		case ir.KToolStart:
+			if err := openTool(ev.ID, ev.Name, "function_call"); err != nil {
+				return err
+			}
+			if ev.Text != "" {
+				toolArgs += ev.Text
+				if err := emit("response.function_call_arguments.delta", map[string]any{
+					"item_id":      toolItemID,
+					"output_index": toolIndex,
+					"delta":        ev.Text,
+				}); err != nil {
 					return err
 				}
 			}
 		case ir.KToolArgs:
-			text := src.mergedText(ev)
-			if err := emit("response.function_call_arguments.delta", map[string]any{"delta": text}); err != nil {
+			if !toolOpen {
+				// stray args without a start: synthesize a tool item
+				if err := openTool(ev.ID, ev.Name, "function_call"); err != nil {
+					return err
+				}
+			}
+			toolArgs += ev.Text
+			if err := emit("response.function_call_arguments.delta", map[string]any{
+				"item_id":      toolItemID,
+				"output_index": toolIndex,
+				"delta":        ev.Text,
+			}); err != nil {
 				return err
 			}
 		case ir.KSearch:
-			if err := emit("response.output_item.done", map[string]any{"item": map[string]any{
-				"type": "web_search_call", "id": wsCallID(ev.ID, seq+1), "status": "completed",
-				"action": map[string]any{"type": "search", "query": ev.Text}}}); err != nil {
+			if err := ensureStarted(); err != nil {
 				return err
 			}
+			if toolOpen {
+				if err := closeTool(); err != nil {
+					return err
+				}
+			}
+			if reasoningOpen {
+				if err := closeReasoning(); err != nil {
+					return err
+				}
+			}
+			if textOpen {
+				if err := closeText(); err != nil {
+					return err
+				}
+			}
+			item := map[string]any{
+				"type":   "web_search_call",
+				"id":     wsCallID(ev.ID, seq+1),
+				"status": "completed",
+				"action": map[string]any{"type": "search", "query": ev.Text},
+			}
+			if err := emit("response.output_item.done", map[string]any{
+				"output_index": outputIndex,
+				"item":         item,
+			}); err != nil {
+				return err
+			}
+			outputItems = append(outputItems, item)
+			outputIndex++
 		case ir.KAdvice:
-			if err := emit("response.output_item.done", map[string]any{"item": map[string]any{
-				"type": "advisor_call", "id": ev.ID, "text": ev.Text}}); err != nil {
+			if err := ensureStarted(); err != nil {
 				return err
 			}
+			if toolOpen {
+				if err := closeTool(); err != nil {
+					return err
+				}
+			}
+			if reasoningOpen {
+				if err := closeReasoning(); err != nil {
+					return err
+				}
+			}
+			if textOpen {
+				if err := closeText(); err != nil {
+					return err
+				}
+			}
+			item := map[string]any{
+				"type": "advisor_call",
+				"id":   ev.ID,
+				"text": ev.Text,
+			}
+			if err := emit("response.output_item.done", map[string]any{
+				"output_index": outputIndex,
+				"item":         item,
+			}); err != nil {
+				return err
+			}
+			outputItems = append(outputItems, item)
+			outputIndex++
 		case ir.KStop:
 			stop = ev.Stop
 		case ir.KUsage:
 			u := ev.Usage
 			usage = &u
 		case ir.KError:
+			if err := ensureStarted(); err != nil {
+				return err
+			}
 			if err := emit("response.error", map[string]any{"error": map[string]any{
-				"message": ev.Text, "code": ev.Code}}); err != nil {
+				"message": ev.Text,
+				"code":    ev.Code,
+			}}); err != nil {
 				return err
 			}
 		case ir.KAlive:
+			// keepalive: no-op
 		}
-		_ = textItem
 	}
+
+	if err := ensureStarted(); err != nil {
+		return err
+	}
+	// Close open items in the same order as TS: reasoning, text, tools.
+	if reasoningOpen {
+		if err := closeReasoning(); err != nil {
+			return err
+		}
+	}
+	if textOpen {
+		if err := closeText(); err != nil {
+			return err
+		}
+	}
+	if toolOpen {
+		if err := closeTool(); err != nil {
+			return err
+		}
+	}
+
 	status := "completed"
 	if stop == "length" || stop == "filter" {
 		status = "incomplete"
 	}
-	completed := map[string]any{"id": msgID, "status": status, "model": model, "output": []any{}}
+	completed := map[string]any{
+		"id":                 msgID,
+		"object":             "response",
+		"created_at":         time.Now().Unix(),
+		"status":             status,
+		"incomplete_details": nil,
+		"error":              nil,
+		"model":              model,
+		"output":             outputItems,
+	}
 	if usage != nil {
 		completed["usage"] = encodeResponsesUsage(*usage)
 	}
