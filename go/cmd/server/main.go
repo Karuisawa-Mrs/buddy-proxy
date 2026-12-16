@@ -160,8 +160,12 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	// forward path), and the store reads each account's inference key
 	// so that direct path sends the account's real Authorization.
 	catalog.Hooks = host
+	catalog.Hooks = host
 	if st != nil {
 		catalog.Keys = st
+		// SESSION_HEADER 设置面（env > DB）：Catalog 构建 Target 时解析
+		// 并盖章到每个 Target.custom 会话头（pipeline session.go）。
+		catalog.Config = st
 	}
 	if st != nil {
 		registerScannedPlugins(context.Background(), st, host, pluginsDirs(cfg.dataDir), log)

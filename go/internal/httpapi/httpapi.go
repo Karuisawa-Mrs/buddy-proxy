@@ -651,6 +651,9 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 		up := s.upstream(r)
 		pipe := s.pipe()
 		ctx := r.Context()
+		// 客户端头包进 ctx（pipeline preparePeek 读它做 deny-list 透传 +
+		// 会话提取，TS ctx.request.headers 的 Go 形）。
+		ctx = pipeline.WithClientHeaders(ctx, r.Header)
 		log := s.logger()
 		// Path-model threading (gemini): the upstream picker and the
 		// plugin reqJSON read the model from the decoded ir.Request,
@@ -863,6 +866,13 @@ func logDiags(log *slog.Logger, from, to dialect.Dialect, diags []ir.ConversionD
 // status + body verbatim; a missing-upstream error (empty Base) is 502;
 // everything else (decode/encode/transport) is 502 with the message.
 func (s *Server) writeForwardErr(w http.ResponseWriter, err error) {
+	// 缺会话（{session-id} 模板无可渲染会话）：TS 在上游往返前打回
+	// 400 invalid_request_error + missingSessionMessage 中文正文。
+	var mse *pipeline.MissingSessionError
+	if errors.As(err, &mse) {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", mse.Message)
+		return
+	}
 	var ue *pipeline.UpstreamError
 	if errors.As(err, &ue) {
 		w.Header().Set("Content-Type", "application/json")

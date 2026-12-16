@@ -135,6 +135,14 @@ type AccountKeyReader interface {
 	GetSecret(ctx context.Context, id string) (store.SecretRow, bool, error)
 }
 
+// ConfigReader is the read side of the settings table this slice needs
+// (*store.Store satisfies it via ListConfigRows). Catalog resolves
+// SESSION_HEADER (env > DB > "") from it once per Candidates build and
+// stamps the parsed names onto every Target.
+type ConfigReader interface {
+	ListConfigRows(ctx context.Context) ([]store.ConfigRow, error)
+}
+
 // Target is one concrete routing outcome: the (upstream, account)
 // pair for one candidate. PluginID non-empty names the forward
 // plugin kind; AccountRef is the account id handed to the plugin
@@ -150,6 +158,29 @@ type Target struct {
 	Path       string
 	APIKey     string
 	Weight     int
+	// Headers is the platform row's header templates, parsed from
+	// platform.headers at Catalog construction time (TS
+	// template?.headers). Nil = no platform row (env fallback).
+	Headers []HeaderTemplate
+	// PlatformLabel is the platform row's label for the missing-session
+	// message (TS template?.label ?? route.platform); empty falls back
+	// to the platform id.
+	PlatformLabel string
+	// AccountID is the account id for the x-account-id attribution header
+	// (TS attributionHeaders). AccountRef already carries it on the
+	// provider-row path; this field keeps the static path explicit.
+	// AccountID is the account id for the x-account-id attribution header
+	// (TS attributionHeaders). AccountRef already carries it on the
+	// provider-row path; this field keeps the static path explicit.
+	AccountID string
+	// PlatformID is the owning platform's id for the missing-session log
+	// and message (TS resolveForwardedHeaders platformId); Catalog fills
+	// it from the provider row. Empty on env-fallback/static targets.
+	PlatformID string
+	// SessionCustom is the Catalog-stamped SESSION_HEADER names (env > DB),
+	// appended after the built-in chain at extraction time. Nil on
+	// static/env targets (env read fallback in the pipeline).
+	SessionCustom []string
 }
 
 // UsePlugin reports whether this target should take the plugin
@@ -190,9 +221,13 @@ func (t Target) UsePlugin(host PluginHost) bool {
 // Upstream renders the static-forward shape of this target, borrowing
 // the client from def when the target carries none.
 func (t Target) Upstream(def Upstream) Upstream {
-	u := Upstream{Base: t.BaseURL, Dialect: t.Dialect, Path: t.Path, APIKey: t.APIKey, Client: def.Client}
+	u := Upstream{Base: t.BaseURL, Dialect: t.Dialect, Path: t.Path, APIKey: t.APIKey, Client: def.Client,
+		Forwarded: def.Forwarded, Headers: t.Headers, PlatformID: t.PlatformID, PlatformLabel: t.PlatformLabel, AccountID: t.AccountID, SessionCustom: t.SessionCustom}
 	if u.Dialect == "" {
 		u.Dialect = def.Dialect
+	}
+	if u.AccountID == "" {
+		u.AccountID = t.AccountRef
 	}
 	return u
 }
@@ -302,6 +337,11 @@ type Catalog struct {
 	// no-plugin platform row forwards with the account's real key
 	// instead of an empty Authorization header. Nil → APIKey stays empty.
 	Keys     AccountKeyReader
+	// Config, when set, reads config overrides (ListConfigRows) so the
+	// Candidates construction can resolve SESSION_HEADER (env > DB > "")
+	// and stamp it onto every Target — the forward path must not re-read
+	// env per request. Nil → env-only resolution.
+	Config   ConfigReader
 	Fallback *Target
 }
 
@@ -405,7 +445,28 @@ func (c *Catalog) Candidates(ctx context.Context, published string) ([]routing.C
 // three legs via the Hooks forward gate, real inference key via
 // Keys), exported so the catalogue seeder (admin) builds its
 // Published entries with the same Target口径 instead of a second copy.
+// sessionCustomNames resolves the SESSION_HEADER setting once per
+// Candidates build: env > DB override > "" (TS resolve() order), then
+// the TS customHeaderNames parse. A DB read failure degrades to env-only.
+func (c *Catalog) sessionCustomNames(ctx context.Context) []string {
+	if v := os.Getenv("SESSION_HEADER"); strings.TrimSpace(v) != "" {
+		return parseSessionHeaderSetting(v)
+	}
+	if c != nil && c.Config != nil {
+		if rows, err := c.Config.ListConfigRows(ctx); err == nil {
+			for _, r := range rows {
+				if r.Key == "SESSION_HEADER" {
+					return parseSessionHeaderSetting(r.Value)
+				}
+			}
+		}
+	}
+	return nil
+}
 func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.ProviderRow) []Target {
+	// SESSION_HEADER resolved once per build (env > DB > "") and stamped
+	// onto every target — extraction appends it after the built-ins.
+	custom := c.sessionCustomNames(ctx)
 	var targets []Target
 	for _, r := range rows {
 		if !r.Enabled {
@@ -421,10 +482,24 @@ func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.Provider
 		// gate at run time, so a target built here never takes the
 		// plugin path unless the plugin owns whole requests.
 		t := Target{
-			AccountRef: r.ID,
-			BaseURL:    r.BaseURL,
-			Dialect:    dialectOfKind(r.Kind),
-			Weight:     r.Weight,
+			AccountRef:    r.ID,
+			AccountID:     r.ID,
+			PlatformID:    r.Platform,
+			PlatformLabel: r.Label,
+			BaseURL:       r.BaseURL,
+			Dialect:       dialectOfKind(r.Kind),
+			Weight:        r.Weight,
+			// 平台行头模板（platform.headers JSON 列随行读出，TS
+			// template?.headers）：转发路径在组请求时渲染 {session-id}，
+			// 取不到会话整请求 400（TS resolveForwardedHeaders）。坏数据
+			// 按空（parseStoredHeaders 口径）。
+			Headers: ParseStoredHeaders(r.Headers),
+			SessionCustom: custom,
+		}
+		if t.PlatformLabel == "" {
+			// TS: template?.label ?? route.platform —— 平台行没填 label
+			// 时用平台 id 称呼平台（缺会话文案里报的就是这个名）。
+			t.PlatformLabel = r.Platform
 		}
 		if c != nil && c.Hooks != nil && c.Hooks.HasHook(r.Platform, "forward") {
 			t.PluginID = r.Platform
@@ -490,12 +565,29 @@ func (c *Catalog) SelectTarget(ctx context.Context, published string, sel routin
 
 // TagFailure tags a forward error with the routing FailureKind its
 // status implies, so routing.Select's degrade decision can act on
-// it. Client cancellation is client-gone (never degrades); an
-// *UpstreamError maps by status; anything else stays untagged
+// it. Client cancellation is client-gone (never degrades); a
+// *MissingSessionError keeps its typed 400 (see the branch below —
+// engine rule 2 lets it degrade under RootDegradeAll to the next
+// candidate, which fails identically with zero upstream round trips
+// and the same client-facing 400; TS rejects pre-selection, the
+// observable result is the same);
+// an *UpstreamError maps by status; anything else stays untagged
 // (degrades only under RootDegradeAll, per engine rule 2).
 func TagFailure(err error) error {
 	if err == nil {
 		return nil
+	}
+	// Missing-session: keep the typed error untagged so it survives
+	// routing.Fail wrapping untouched (the 400 mapping in httpapi
+	// errors.As-es through). Engine rule 2 may degrade it under
+	// RootDegradeAll; every candidate fails identically before any
+	// upstream round trip, so the client still sees the same 400.
+	// (TS rejects pre-selection; here each candidate fails the same
+	// pre-round-trip check — same observable 400, zero upstream calls.)
+	// errors.As unwraps the run closure's wrapping.
+	var mse *MissingSessionError
+	if errors.As(err, &mse) {
+		return err
 	}
 	if _, ok := routing.Classify(err); ok {
 		return err
@@ -977,6 +1069,16 @@ func (p *Pipe) preparePeek(ctx context.Context, clientDialect dialect.Dialect, b
 	httpReq.Header.Set("Accept", "application/json")
 	if up.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+up.APIKey)
+	}
+	// 平台头模板注入 + 客户端头 deny-list 透传（TS resolveForwardedHeaders，
+	// lib/system/header-injection.ts）：透传在前、模板按序覆盖（同名小写
+	// 归一）；模板带 {session-id} 而取不到会话 → 整请求在上游往返之前
+	// 失败（typed 400，httpapi 映射成 TS 的 invalid_request_error 正文），
+	// 绝不带着未展开的占位符去问上游。up.Forwarded 为 nil（env fallback /
+	// 直调 Forward 的调用方）时透传为空、模板照常按空头渲染——routed
+	// 路径由 httpapi 把客户端头填进 ctx。
+	if err := applyForwardedHeaders(ctx, httpReq.Header, up, body); err != nil {
+		return nil, nil, diags, err
 	}
 	return httpReq, nil, diags, nil
 }

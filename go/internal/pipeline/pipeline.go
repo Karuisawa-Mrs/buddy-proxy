@@ -74,6 +74,23 @@ type Upstream struct {
 	// (e.g. a platform-specific "/v2/chat/completions"). Empty = dialect
 	// default.
 	Path string
+	// Forwarded, when non-nil, is the client's raw header bag for the
+	// deny-list passthrough + session extraction (nil = no client headers
+	// reached pipeline — the env fallback / direct Forward callers).
+	Forwarded map[string][]string
+	// Headers is the platform row's header templates (nil = no platform
+	// row, env fallback: no template injection, passthrough order only).
+	Headers []HeaderTemplate
+	// PlatformID/PlatformLabel name the platform for the missing-session
+	// 400 log + message (TS resolveForwardedHeaders platformId/label).
+	PlatformID    string
+	PlatformLabel string
+	// AccountID is the chosen account, forwarded as x-account-id when set
+	// (TS attributionHeaders); empty sends nothing.
+	AccountID string
+	// SessionCustom is the Catalog-stamped SESSION_HEADER names; nil
+	// falls back to the env read (direct Forward callers).
+	SessionCustom []string
 }
 
 // Pipe forwards normalized requests. It holds no state beyond what each
