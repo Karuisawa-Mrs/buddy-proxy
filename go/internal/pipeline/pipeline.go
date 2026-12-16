@@ -162,9 +162,22 @@ func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 	if strings.TrimSpace(u.Base) == "" {
 		return "", errNoUpstream
 	}
+	base := strings.TrimRight(u.Base, "/")
 	path := u.Path
 	if path == "" {
 		path = upstreamPath(u.Dialect, stream)
+		// A platform row's base may already carry the dialect's version
+		// segment (e.g. ".../openai/v1"); the default path must not stack
+		// a second one (".../openai/v1/v1/responses" 404s upstream). Fold
+		// exactly once when base ends with the path's version segment and
+		// the path starts with it. An explicit Upstream.Path never folds:
+		// it is the caller's override, appended verbatim as before.
+		for _, seg := range []string{"/v1", "/v1beta"} {
+			if strings.HasSuffix(base, seg) && strings.HasPrefix(path, seg+"/") {
+				path = strings.TrimPrefix(path, seg)
+				break
+			}
+		}
 	} else if stream && strings.HasSuffix(path, ":generateContent") {
 		// Gemini streaming selects the :streamGenerateContent suffix;
 		// an explicit Path (a routing target's) still carrying the
@@ -179,7 +192,7 @@ func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 		}
 		path = strings.Replace(path, "{model}", model, 1)
 	}
-	return strings.TrimRight(u.Base, "/") + path, nil
+	return base + path, nil
 }
 
 // prepare runs the shared request half: decode the client body to ir,

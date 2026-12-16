@@ -384,3 +384,104 @@ func eventKinds(events []ir.Event) []ir.EventKind {
 }
 
 func kindsOf(events []ir.Event) []ir.EventKind { return eventKinds(events) }
+// TestTargetURLVersionFold pins the /v1 (and gemini /v1beta) fold in
+// targetURL: a platform row whose base already ends in the dialect's version
+// segment must not get it twice (e.g. base .../openai/v1 + responses ->
+// .../openai/v1/responses, never .../openai/v1/v1/responses). An explicit
+// Upstream.Path is NOT folded (caller override semantics unchanged).
+func TestTargetURLVersionFold(t *testing.T) {
+	const responsesRespBody = `{"id":"resp_1","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"好"}]}` + `],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`
+	const geminiRespBody = `{"candidates":[{"content":{"role":"model","parts":[{"text":"好"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}`
+
+	cases := []struct {
+		name       string
+		baseSuffix string
+		baseTrail  string // appended after baseSuffix (trailing-slash variant)
+		client     dialect.Dialect
+		upstream   Upstream
+		ctxModel   string
+		body       []byte
+		respBody   string
+		wantPath   string
+	}{
+		{
+			name:       "responses: base ends /v1 folds to single /v1",
+			baseSuffix: "/openai/v1",
+			client:     dialect.DialectResponses,
+			upstream:   Upstream{Dialect: dialect.DialectResponses},
+			body:       []byte(`{"model":"m","input":"你好"}`),
+			respBody:   responsesRespBody,
+			wantPath:   "/openai/v1/responses",
+		},
+		{
+			name:       "chat: base ends /v1 folds to single /v1",
+			baseSuffix: "/v1",
+			client:     dialect.DialectChat,
+			upstream:   Upstream{Dialect: dialect.DialectChat},
+			body:       []byte(chatReqBody),
+			respBody:   chatRespBody,
+			wantPath:   "/v1/chat/completions",
+		},
+		{
+			name:       "responses: base without /v1 appends /v1 as before",
+			baseSuffix: "",
+			client:     dialect.DialectResponses,
+			upstream:   Upstream{Dialect: dialect.DialectResponses},
+			body:       []byte(`{"model":"m","input":"你好"}`),
+			respBody:   responsesRespBody,
+			wantPath:   "/v1/responses",
+		},
+		{
+			name:       "gemini: base ends /v1beta folds to single /v1beta",
+			baseSuffix: "/v1beta",
+			client:     dialect.DialectChat,
+			upstream:   Upstream{Dialect: dialect.DialectGemini},
+			ctxModel:   "gemini-m",
+			body:       []byte(chatReqBody),
+			respBody:   geminiRespBody,
+			wantPath:   "/v1beta/models/gemini-m:generateContent",
+		},
+		{
+			name:       "explicit Path is not folded",
+			baseSuffix: "/v1",
+			client:     dialect.DialectResponses,
+			upstream:   Upstream{Dialect: dialect.DialectResponses, Path: "/v1/responses"},
+			body:       []byte(`{"model":"m","input":"你好"}`),
+			respBody:   responsesRespBody,
+			wantPath:   "/v1/v1/responses",
+		},
+		{
+			name:       "trailing slash on base still folds once",
+			baseSuffix: "/openai/v1",
+			baseTrail:  "/",
+			client:     dialect.DialectResponses,
+			upstream:   Upstream{Dialect: dialect.DialectResponses},
+			body:       []byte(`{"model":"m","input":"你好"}`),
+			respBody:   responsesRespBody,
+			wantPath:   "/openai/v1/responses",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeUpstream{status: 200, body: tc.respBody}
+			srv := httptest.NewServer(fake.handler())
+			defer srv.Close()
+
+			up := tc.upstream
+			up.Base = srv.URL + tc.baseSuffix + tc.baseTrail
+
+			ctx := context.Background()
+			if tc.ctxModel != "" {
+				ctx = WithPathModel(ctx, tc.ctxModel)
+			}
+			p := &Pipe{}
+			if _, _, _, err := p.Forward(ctx, tc.client, tc.body, up); err != nil {
+				t.Fatalf("Forward: %v", err)
+			}
+			if fake.path != tc.wantPath {
+				t.Fatalf("upstream path = %q, want %q", fake.path, tc.wantPath)
+			}
+		})
+	}
+}
