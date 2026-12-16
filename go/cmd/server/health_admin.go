@@ -1,8 +1,9 @@
 package main
 
 // health_admin.go — /health 的装配：Store 与 admin 的运行态读面（benefits
-// lastRun、额度探测判定、凭据槽、快照轮次）接进 httpapi.Server；鉴权开关
-// 照 TS requireApiKey()（REQUIRE_API_KEY，env > DB 配置 > false）。
+// lastRun、额度探测判定、凭据槽、快照轮次、平台模型计数）接进
+// httpapi.Server；鉴权开关照 TS requireApiKey()（REQUIRE_API_KEY，env > DB
+// 配置 > false，每请求解析）。
 
 import (
 	"context"
@@ -22,6 +23,7 @@ type healthRuntime interface {
 	HealthCredentialOf(ctx context.Context, row store.ProviderRow) (admin.HealthCredential, bool)
 	HealthOutOfCredits(ctx context.Context, accountID string) bool
 	HealthSnapshotMeta(ctx context.Context) (atMs int64, refreshing bool)
+	HealthPlatformModels(ctx context.Context) (map[string]int, error)
 }
 
 // healthAdminAdapter copies admin's /health read face onto
@@ -77,9 +79,14 @@ func (a healthAdminAdapter) HealthSnapshotMeta(ctx context.Context) (int64, bool
 	return a.svc.HealthSnapshotMeta(ctx)
 }
 
+func (a healthAdminAdapter) HealthPlatformModels(ctx context.Context) (map[string]int, error) {
+	return a.svc.HealthPlatformModels(ctx)
+}
+
 // requireAPIKeyOf resolves REQUIRE_API_KEY (TS requireApiKey, api-keys.ts
 // configFlag("REQUIRE_API_KEY", false)): env > DB config row > false — the
-// same order the panel's system settings use for the same key.
+// same order the panel's system settings use for the same key. Called per
+// request so runtime DB config changes show up in /health auth.
 func requireAPIKeyOf(st *store.Store) bool {
 	if v := strings.TrimSpace(os.Getenv("REQUIRE_API_KEY")); v != "" {
 		return v == "true" || v == "1"

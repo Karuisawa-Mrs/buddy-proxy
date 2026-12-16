@@ -64,7 +64,9 @@ func (s *service) benefitsStoreOf() benefitsStore {
 // (TS kind.benefits — MiniMax check-in). Dialog kinds (open platforms)
 // never register it.
 var benefitKinds = map[string]bool{
-	"minimax": true,
+	"minimax":   true,
+	"qoder":     true,
+	"workbuddy": true,
 }
 
 func kindWordOfRow(row store.ProviderRow) string {
@@ -266,7 +268,7 @@ func (s *service) runBenefitsRound(ctx context.Context) error {
 	if st == nil {
 		return nil
 	}
-	if raw, _ := resolveSetting(userSettingByKey["BENEFITS_DISABLED"], map[string]string{}); raw != "" {
+	if raw, _ := resolveSetting(userSettingByKey["BENEFITS_DISABLED"], configOverridesOf(ctx, st)); raw != "" {
 		if b, ok := parseBoolValue(raw); ok && b {
 			setBenefitOutcomes(nil)
 			return nil

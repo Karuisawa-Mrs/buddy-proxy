@@ -204,7 +204,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		// answer honest empties.
 		Store:               st,
 		Admin:               healthAdminOf(svc),
-		RequireAPIKey:       requireAPIKeyOf(st),
+		RequireAPIKeyOf:     func(context.Context) bool { return requireAPIKeyOf(st) },
 		HealthCacheMaxAgeMs: healthCacheIntervalOf(st).Milliseconds(),
 		// Routing injection point: catalog candidates + Selector
 		// resolve per request in httpapi; the static Upstream above
