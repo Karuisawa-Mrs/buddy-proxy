@@ -105,56 +105,78 @@ type healthRoundBuilder struct {
 	mu        sync.Mutex
 	platforms map[string]map[string]any
 	plugins   map[string]map[string]any
-	failed    bool
+	// cacheRows holds each accounted account's serialized quota:<id> cache
+	// value, written to the store only after the snapshot commit.
+	cacheRows map[string]string
+	// missed marks in-scope accounts that were probed but produced no usable
+	// answer (probe panic / unrecognized state): their stale cache row is
+	// deleted at flush time and they get no snapshot row.
+	missed map[string]bool
 }
 
 func newHealthRoundBuilder() *healthRoundBuilder {
 	return &healthRoundBuilder{
 		platforms: map[string]map[string]any{},
 		plugins:   map[string]map[string]any{},
+		cacheRows: map[string]string{},
+		missed:    map[string]bool{},
 	}
 }
 
-func (b *healthRoundBuilder) putPlatform(kind, accountID string, row *quotaProbeRow) {
+// recordQuota stages one account's quotaProbe conclusion: the snapshot row
+// (platforms[kind] or plugins[pluginID]) and the serialized cache value
+// quota:<accountId>. Nothing reaches the store until flushQuotaCache runs
+// after the snapshot commit, so a failed round leaves no new cache residue.
+func (b *healthRoundBuilder) recordQuota(pluginBucket bool, bucket, accountID string, row *quotaProbeRow) bool {
 	value, ok := snapshotValueOf(row)
-	if !ok || kind == "" || accountID == "" {
+	if !ok || bucket == "" || accountID == "" {
+		return false
+	}
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tables := b.platforms
+	if pluginBucket {
+		tables = b.plugins
+	}
+	table := tables[bucket]
+	if table == nil {
+		table = map[string]any{}
+		tables[bucket] = table
+	}
+	table[accountID] = value
+	b.cacheRows[accountID] = string(raw)
+	delete(b.missed, accountID)
+	return true
+}
+
+// markMissed records that an in-scope account was probed but produced no
+// usable answer (probe panic or an unrecognized state): the account gets no
+// new snapshot row and its quota cache row is cleared at flush time, without
+// disturbing any other account or aborting the round.
+func (b *healthRoundBuilder) markMissed(accountID string) {
+	if accountID == "" {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	table := b.platforms[kind]
-	if table == nil {
-		table = map[string]any{}
-		b.platforms[kind] = table
+	for bucket, table := range b.platforms {
+		delete(table, accountID)
+		if len(table) == 0 {
+			delete(b.platforms, bucket)
+		}
 	}
-	table[accountID] = value
-}
-
-func (b *healthRoundBuilder) putPlugin(pluginID, accountID string, row *quotaProbeRow) {
-	value, ok := snapshotValueOf(row)
-	if !ok || pluginID == "" || accountID == "" {
-		return
+	for bucket, table := range b.plugins {
+		delete(table, accountID)
+		if len(table) == 0 {
+			delete(b.plugins, bucket)
+		}
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	table := b.plugins[pluginID]
-	if table == nil {
-		table = map[string]any{}
-		b.plugins[pluginID] = table
-	}
-	table[accountID] = value
-}
-
-func (b *healthRoundBuilder) markFailed() {
-	b.mu.Lock()
-	b.failed = true
-	b.mu.Unlock()
-}
-
-func (b *healthRoundBuilder) failedRound() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.failed
+	delete(b.cacheRows, accountID)
+	b.missed[accountID] = true
 }
 
 func cloneSnapshotTables(src map[string]map[string]any) map[string]map[string]any {
@@ -291,25 +313,6 @@ func (s *service) putPluginAccountSnapshot(pluginID, accountID string, row *quot
 	table[accountID] = value
 }
 
-// forgetAccountSnapshot drops one account's row from the named platform
-// table and (when the kind is the open-platform kind / a plugin id) from the
-// plugin bucket as well.
-func (s *service) forgetAccountSnapshot(kind, accountID string) {
-	if kind == "" || accountID == "" {
-		return
-	}
-	hs := s.healthSnapshotOf()
-	hs.mu.Lock()
-	defer hs.mu.Unlock()
-	if table := hs.platforms[kind]; table != nil {
-		delete(table, accountID)
-		if len(table) == 0 {
-			delete(hs.platforms, kind)
-		}
-	}
-	deletePluginAccountLocked(hs, accountID)
-}
-
 func deletePluginAccountLocked(hs *healthSnapshot, accountID string) {
 	for pid, table := range hs.plugins {
 		delete(table, accountID)
@@ -337,15 +340,6 @@ func (s *service) forgetAccountSnapshotByID(accountID string) {
 		}
 	}
 	deletePluginAccountLocked(hs, accountID)
-}
-
-// markHealthSnapshot advances the snapshot clock without changing data
-// (kept as a small seam for callers/tests).
-func (s *service) markHealthSnapshot(at time.Time) {
-	hs := s.healthSnapshotOf()
-	hs.mu.Lock()
-	defer hs.mu.Unlock()
-	hs.at = at
 }
 
 func (s *service) healthSnapshotAt() time.Time {

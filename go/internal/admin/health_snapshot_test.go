@@ -232,8 +232,8 @@ func TestHealthSnapshotFullRoundAtomicAndMissing(t *testing.T) {
 	}
 	at3, _ := svc.HealthSnapshotMeta(ctx)
 
-	// Round 4: a probe panics. The round aborts without committing: previous
-	// snapshot rows and clock stay untouched.
+	// Round 4: a1's probe panics. Only a1 is skipped (no snapshot row, stale
+	// cache cleared); a2 still commits and the round clock advances.
 	resetSnapFullGate(svc)
 	fake.setRespond(func(id string) (string, error) {
 		if id == "a1" {
@@ -242,15 +242,15 @@ func TestHealthSnapshotFullRoundAtomicAndMissing(t *testing.T) {
 		return `{"state":"ok","message":"r4-a2","views":[]}`, nil
 	})
 	svc.RefreshAllQuotas(ctx)
-	if got := snapRowOf(t, svc, ctx, "openai", "a1")["message"]; got != "r3-a1" {
-		t.Fatalf("after panic round a1 message = %v, want previous round r3-a1", got)
+	if _, ok := svc.HealthAccountSnapshot(ctx, "openai", "a1"); ok {
+		t.Fatal("after a1 probe panic, a1 must be absent (skipped account)")
 	}
-	if _, ok := svc.HealthAccountSnapshot(ctx, "openai", "a2"); ok {
-		t.Fatal("after panic round a2 must stay absent (round did not commit)")
+	if got := snapRowOf(t, svc, ctx, "openai", "a2")["message"]; got != "r4-a2" {
+		t.Fatalf("after a1 probe panic, a2 message = %v, want r4-a2 (other accounts still commit)", got)
 	}
 	at4, _ := svc.HealthSnapshotMeta(ctx)
-	if at4 != at3 {
-		t.Fatalf("after panic round at = %d, want unchanged %d", at4, at3)
+	if at4 <= at3 {
+		t.Fatalf("after partial-panic round at = %d, want > %d", at4, at3)
 	}
 }
 

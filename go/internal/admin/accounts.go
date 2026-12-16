@@ -70,6 +70,7 @@ type accountStore interface {
 	DeleteProviderRow(ctx context.Context, id string) (bool, error)
 	DeleteProviderCredentials(ctx context.Context, id string) (int, error)
 	DeleteCooldown(ctx context.Context, providerID string) error
+	DeleteCache(ctx context.Context, id string) (int, error)
 	GetSecret(ctx context.Context, id string) (store.SecretRow, bool, error)
 	ListSecrets(ctx context.Context, prefix string) ([]store.SecretRow, error)
 	UpsertSecret(ctx context.Context, id, kind, data string) error
@@ -373,20 +374,36 @@ func (s *service) SetAccountEnabled(
 
 // forgetAccountRecords deletes everything an account carried except its
 // provider row (TS forgetAccountRecords, manage.ts:50-72): every secret
-// under the session:/key:/account: prefixes, the cooldown row, and the
-// account's rows in the in-memory health snapshot (both the platform kind
-// bucket and every plugin bucket — logout/delete is a thorough delete, so
-// derived snapshot state must not linger or bleed into a later login).
-// Returns the number of secret rows removed.
+// under the session:/key:/account: prefixes, the login cache rows carrying
+// the account id, the cooldown row, the account's derived quota cache row
+// (quota:<id>), and the account's rows in the in-memory health snapshot
+// (both the platform kind bucket and every plugin bucket — logout/delete is
+// a thorough delete, so derived state must not linger or bleed into a later
+// login). usage_event / request logs stay. Returns the number of secret
+// rows removed.
 func (s *service) forgetAccountRecords(ctx context.Context, st accountStore, id string) (int, error) {
+	// Login sessions live in cache rows (login:<loginId>) whose payload
+	// carries the account id, so they must be scanned here rather than
+	// deleted by key. Doing it inside this shared helper keeps LogoutAccount
+	// and DeleteAccount on one thorough-delete path.
+	if lst := s.loginStoreOf(); lst != nil {
+		s.forgetLoginsOf(ctx, lst, id)
+	}
 	removed, err := st.DeleteProviderCredentials(ctx, id)
 	if err != nil {
 		return removed, err
 	}
 	// Credentials are gone, so the in-memory snapshot rows are already stale;
-	// drop them now even if the cooldown delete below fails so a half-deleted
-	// account never keeps stale quota numbers.
+	// drop them now even if a later delete fails so a half-deleted account
+	// never keeps stale quota numbers.
 	s.forgetAccountSnapshotByID(id)
+	// The quota snapshot cache row is derived state keyed by the account id.
+	// A later login reuses the id, so it must not read the retired session's
+	// quota. Other accounts' quota rows and platform-scoped catalog caches
+	// stay untouched.
+	if _, err := st.DeleteCache(ctx, quotaCacheKey(id)); err != nil {
+		return removed, err
+	}
 	// Cooldown goes with the credentials: account ids are never reissued,
 	// but a stale cooldown row would still misreport a same-platform
 	// successor. TS logs-and-continues on a cooldown delete failure; the
@@ -419,9 +436,6 @@ func (s *service) LogoutAccount(
 		return connect.NewResponse(&adminv1.LogoutAccountResponse{
 			Message: fmt.Sprintf("没有这个账号：%s", id),
 		}), nil
-	}
-	if lst := s.loginStoreOf(); lst != nil {
-		s.forgetLoginsOf(ctx, lst, id)
 	}
 	removed, err := s.forgetAccountRecords(ctx, st, id)
 	if err != nil {
@@ -458,9 +472,6 @@ func (s *service) DeleteAccount(
 		return connect.NewResponse(&adminv1.DeleteAccountResponse{
 			Message: fmt.Sprintf("没有这个账号：%s", id),
 		}), nil
-	}
-	if lst := s.loginStoreOf(); lst != nil {
-		s.forgetLoginsOf(ctx, lst, id)
 	}
 	removed, err := s.forgetAccountRecords(ctx, st, id)
 	if err != nil {
