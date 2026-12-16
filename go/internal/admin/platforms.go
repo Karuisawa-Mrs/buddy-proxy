@@ -680,7 +680,7 @@ func (s *service) fetchPlatformModels(ctx context.Context, st platformStore, row
 	endpoint := modelsURL(row.ModelsURL, row.BaseURL)
 	fetched, ferr := fetchModelListDetailed(ctx, endpoint, key)
 	if ferr != nil {
-		return nil, nil, scrubCredentialText(fmt.Sprintf("无法获取模型目录（%s）：%v，保留原有的一份", endpoint, ferr), []string{key}), false
+		return nil, nil, scrubCredentialText(fmt.Sprintf("无法获取模型目录（%s）：%v", endpoint, ferr), []string{key}), false
 	}
 	return fetched.ids, fetched.traits, "", true
 }

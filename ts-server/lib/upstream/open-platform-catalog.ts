@@ -495,7 +495,7 @@ async function runRefresh(id: string, force: boolean): Promise<CatalogOutcome> {
     };
     catalogState.set(id, state);
     const models = await fetchOpenPlatformModels(row, key);
-    if (!models) return { ok: false, message: "无法获取模型目录，保留原有的一份" };
+    if (!models) return { ok: false, message: "无法获取模型目录" };
     const ids = models.map((model) => model.id);
     // 只收这次真报了的参数：「不知道」不占一格，没报的那几个模型由
     // mergeModelTraits 留着行里原来那份。
