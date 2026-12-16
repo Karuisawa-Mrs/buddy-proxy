@@ -1670,20 +1670,110 @@ async function loadClaimSnapshot(host, accountId) {
   if (!raw || typeof raw !== "object") return null;
   return raw;
 }
-export async function health(accountRef) {
+function makeProbe(state, message, extra = {}) {
+  return { state, views: extra.views ?? [], recoverAt: extra.recoverAt ?? null, message };
+}
+
+// 领到了、但还没生效的计划（status active + 权益生效时刻全在未来，取最早）。
+function zcodePendingPlanOf(plans, nowMs) {
+  if (!Array.isArray(plans)) return null;
+  let best = null;
+  for (const plan of plans) {
+    if (String(plan?.status ?? "").toLowerCase() !== "active") continue;
+    const times = (plan.entitlements ?? [])
+      .map((e) => (e?.effectiveAt ? Date.parse(String(e.effectiveAt)) : NaN))
+      .filter((t) => Number.isFinite(t));
+    if (!times.length) continue;
+    if (times.some((t) => t <= nowMs)) continue;
+    const at = Math.min(...times);
+    if (!best || at < best.effectiveAtMs) {
+      best = {
+        name: String(plan.name ?? ""),
+        effectiveAtMs: at,
+        grantUnits: (plan.entitlements ?? []).reduce((sum, e) => sum + num(e?.grantUnits), 0),
+      };
+    }
+  }
+  return best;
+}
+
+// 领取那一格的话（claim 值只进 note 不进数字）。
+function zcodeClaimNoteOf(claim) {
+  if (!claim || typeof claim !== "object") return "";
+  const message = String(claim.message ?? "");
+  switch (claim.state) {
+    case "claimed": {
+      const name = String(claim.planName ?? "");
+      const at = String(claim.effectiveAt ?? "");
+      const what = name ? `「${name}」` : "";
+      const when = at ? `（${at} 生效）` : "";
+      return `领取：已领到${what}${when}`;
+    }
+    case "already":
+      return `领取：已领过${message ? `（${message}）` : ""}`;
+    case "none":
+      return `领取：此刻没有可领的${message ? `（${message}）` : ""}`;
+    case "captcha":
+      return `领取：${message || "可领，但需在官方客户端点一次领取"}`;
+    case "missing_device":
+      return `领取：问不了投放（这个账号没有设备标识）${message ? `（${message}）` : ""}`;
+    case "unauthorized":
+      return `领取：上游拒绝了这把凭据${message ? `（${message}）` : ""}`;
+    case "failed":
+      return `领取：没领成${message ? `（${message}）` : ""}`;
+    default:
+      return "";
+  }
+}
+
+// quotaProbe 钩子（TS kind.ts zcodeQuotas/outOfCredits/recoverAt 的平移，统一形状 §3.1）。
+// health 退役：老 health 导出删除，额度面走 quotaProbe。
+export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "zcode");
-  const missingCell = () => ({ quota: vendorMissing(host ?? { now: () => Date.now() }), claim: null });
-  if (!host) return missingCell();
+  if (!host) return makeProbe("unknown", "宿主未绑定 host，无法查询 ZCode 额度");
   try {
     const quota = await quotaOnce(host, accountId);
-    const claim = await loadClaimSnapshot(host, accountId);
-    return { quota, claim };
+    if (quota.state === "missing") return makeProbe("missing", "还没有登录 ZCode，无法查询额度");
+    if (quota.state === "unauthorized") return makeProbe("unauthorized", quota.message);
+    if (quota.state === "failed") return makeProbe("unknown", `未能查询 ZCode 额度：${quota.message}`);
+    const value = quota.value;
+    const buckets = Array.isArray(value?.buckets) ? value.buckets : [];
+    const nowMs = nowOf(host);
+    if (!buckets.length) {
+      const pending = zcodePendingPlanOf(value?.plans, nowMs);
+      if (pending) {
+        return makeProbe("no_quota", `已领到「${pending.name}」，${new Date(pending.effectiveAtMs).toISOString()} 生效（${pending.grantUnits} token）`, {
+          recoverAt: pending.effectiveAtMs,
+        });
+      }
+      const claim = await loadClaimSnapshot(host, accountId);
+      const claimNote = zcodeClaimNoteOf(claim);
+      return makeProbe("no_quota", `套餐额度已用完（平台没有返回额度桶）${claimNote ? `；${claimNote}` : ""}`);
+    }
+    const lots = buckets.map((b, i) => ({
+      id: `zcode-bucket-${i}`,
+      sourceLabel: b.showName || "额度桶",
+      remaining: num(b.remaining),
+      expiresAt: b.expiresAt ? Date.parse(String(b.expiresAt)) : 0,
+      status: "有效",
+    }));
+    const balance = {
+      available: buckets.reduce((sum, b) => sum + num(b.remaining), 0),
+      total: buckets.reduce((sum, b) => sum + num(b.total), 0),
+      used: buckets.reduce((sum, b) => sum + num(b.used), 0),
+      unit: "token",
+      lots,
+      nextExpiryAt: lots.map((l) => l.expiresAt).filter((at) => at > 0).sort((a, b) => a - b)[0] ?? 0,
+      expiring: lots.filter((l) => l.expiresAt > 0).reduce((sum, l) => sum + l.remaining, 0),
+      note: "Start Plan 的额度桶",
+    };
+    return makeProbe("ok", "ZCode 额度已取到", { views: [{ balance }] });
   } catch (e) {
     try {
-      host.log?.warn?.(`[zcode] health ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
+      host.log?.warn?.(`[zcode] quotaProbe ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
     } catch {}
-    return missingCell();
+    return makeProbe("unknown", `查询 ZCode 额度时抛出异常：${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -2386,5 +2476,4 @@ export const loginFlow = {
   },
 };
 
-// §3 表里 quota 面本插件没有独立钩子（额度走 health 的 quota 格，无独立 quotaProbe）——
-// 不导出 quotaProbe（缺省即没有）。startup 面 TS 无（纯登录会话，无自登录）—— 不导出。
+// quota 面走 quotaProbe 导出（统一形状 §3.1，health 已退役）。startup 面 TS 无（纯登录会话，无自登录）—— 不导出。

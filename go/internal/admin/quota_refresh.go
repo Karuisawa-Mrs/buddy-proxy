@@ -68,7 +68,6 @@ type quotaViewJSON struct {
 	UpstreamID string              `json:"upstreamId"`
 	AccountID  string              `json:"accountId"`
 	Balance    *balanceSummaryJSON `json:"balance"`
-	Credits    *creditSummaryJSON  `json:"credits"`
 	TokenPlan  *tokenPlanJSON      `json:"tokenPlan"`
 }
 
@@ -265,14 +264,11 @@ func parseQuotaReply(raw json.RawMessage) *quotaProbeRow {
 		row.RecoverAtMs = *reply.RecoverAt
 	}
 	for _, view := range reply.Views {
-		if view.Balance == nil && view.Credits == nil && view.TokenPlan == nil {
+		if view.Balance == nil && view.TokenPlan == nil {
 			continue
 		}
 		if view.Balance != nil {
 			row.Balance = view.Balance
-		}
-		if view.Credits != nil {
-			row.Credits = view.Credits
 		}
 		if view.TokenPlan != nil {
 			row.TokenPlan = view.TokenPlan
@@ -379,7 +375,7 @@ func (s *service) platformQuotaOf(
 		if conclusion == nil && probe.State != "" {
 			conclusion = probe
 		}
-		if probe.Balance == nil && probe.Credits == nil && probe.TokenPlan == nil {
+		if probe.Balance == nil && probe.TokenPlan == nil {
 			continue
 		}
 		if numbers == nil {
@@ -413,11 +409,12 @@ func (s *service) platformQuotaOf(
 		numbers.Message = conclusion.Message
 		numbers.RecoverAtMs = conclusion.RecoverAtMs
 	}
-	return quotaMessageOf(*row, numbers)
+	cooldowns, _ := st.Cooldowns(ctx)
+	return quotaMessageOf(*row, numbers, cooldowns, time.Now().UnixMilli())
 }
 
 // mergeProbeRow folds one account's probe into the merged platform row
-// (TS mergeQuotas: balances/credits sum, lots concatenate, tokenPlan first
+// (TS mergeQuotas: balance sums, lots concatenate, tokenPlan first
 // non-nil wins).
 func mergeProbeRow(dst, src *quotaProbeRow) {
 	if src.Balance != nil {
@@ -425,27 +422,18 @@ func mergeProbeRow(dst, src *quotaProbeRow) {
 			dst.Balance = &balanceSummaryJSON{}
 		}
 		b, sb := dst.Balance, src.Balance
-		b.AvailableCny += sb.AvailableCny
-		if b.Currency == "" {
-			b.Currency = sb.Currency
+		b.Available += sb.Available
+		b.Total += sb.Total
+		b.Used += sb.Used
+		if b.Unit == "" {
+			b.Unit = sb.Unit
 		}
 		b.Lots = append(b.Lots, sb.Lots...)
 		if sb.NextExpiryAt > 0 && (b.NextExpiryAt == 0 || sb.NextExpiryAt < b.NextExpiryAt) {
 			b.NextExpiryAt = sb.NextExpiryAt
 		}
-		b.ExpiringCny += sb.ExpiringCny
-	}
-	if src.Credits != nil {
-		if dst.Credits == nil {
-			dst.Credits = &creditSummaryJSON{}
-		}
-		c, sc := dst.Credits, src.Credits
-		c.Total += sc.Total
-		c.Used += sc.Used
-		c.Remaining += sc.Remaining
-		c.Lots = append(c.Lots, sc.Lots...)
-		if c.Note == "" {
-			c.Note = sc.Note
+		if b.Note == "" {
+			b.Note = sb.Note
 		}
 	}
 	if src.TokenPlan != nil && dst.TokenPlan == nil {

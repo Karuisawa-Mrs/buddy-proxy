@@ -6,7 +6,6 @@ import { RouterProvider } from '@tanstack/react-router'
 import {
   BalanceSummarySchema,
   BenefitStatusSchema,
-  CreditSummarySchema,
   GetBenefitStatusResponseSchema,
   GetSystemStatusResponseSchema,
   GetUsageSummaryResponseSchema,
@@ -54,14 +53,9 @@ describe('总览页', () => {
               quota: create(UpstreamQuotaSchema, {
                 upstreamId: 'tokenrhythm',
                 accountId: 'tokenrhythm:1',
-                credits: create(CreditSummarySchema, {
-                  total: 1200,
-                  used: 0,
-                  remaining: 1200,
-                }),
                 balance: create(BalanceSummarySchema, {
-                  availableCny: 42.5,
-                  currency: 'CNY',
+                  available: 42.5,
+                  unit: 'CNY',
                 }),
               }),
             }),
@@ -109,17 +103,25 @@ describe('总览页', () => {
               id: 'tokenrhythm',
               label: 'TokenRhythm',
               enabled: true,
-              quota: create(UpstreamQuotaSchema, {
-                upstreamId: 'tokenrhythm',
-                accountId: 'tokenrhythm:1',
-                credits: create(CreditSummarySchema, {
-                  total: 1200,
-                  used: 0,
-                  remaining: 1200,
+                quota: create(UpstreamQuotaSchema, {
+                  upstreamId: 'tokenrhythm',
+                  accountId: 'tokenrhythm:1',
+                  balance: create(BalanceSummarySchema, {
+                    available: 1200,
+                    unit: 'credits',
+                  }),
                 }),
+            }),
+            create(UpstreamSchema, {
+              id: 'tokenrhythm-money',
+              label: 'TokenRhythm 余额',
+              enabled: true,
+              quota: create(UpstreamQuotaSchema, {
+                upstreamId: 'tokenrhythm-money',
+                accountId: 'tokenrhythm-money:1',
                 balance: create(BalanceSummarySchema, {
-                  availableCny: 42.5,
-                  currency: 'CNY',
+                  available: 42.5,
+                  unit: 'CNY',
                 }),
               }),
             }),
@@ -143,10 +145,9 @@ describe('总览页', () => {
       { timeout: 5000 }
     )
 
-    expect(screen.getByText('积分')).toBeInTheDocument()
     // 侧边栏里也有一个「余额」，所以这里按「至少有一个」来断言。
     expect(screen.getAllByText('余额').length).toBeGreaterThan(0)
-    expect(screen.getByText('剩 1,200 点')).toBeInTheDocument()
+    expect(screen.getByText('1,200 点')).toBeInTheDocument()
     expect(screen.getByText('¥42.50')).toBeInTheDocument()
   })
 

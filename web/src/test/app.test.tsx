@@ -80,8 +80,8 @@ describe('面板', () => {
               upstreamId: 'tokenrhythm',
               accountId: 'tokenrhythm:1',
               balance: create(BalanceSummarySchema, {
-                availableCny: 42.5,
-                currency: 'CNY',
+                available: 42.5,
+                unit: 'CNY',
               }),
             }),
           ],

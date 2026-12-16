@@ -5,7 +5,6 @@ import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
   BalanceSummarySchema,
-  CreditSummarySchema,
   ListCredentialsResponseSchema,
   ListUpstreamsResponseSchema,
   ProviderPolicy,
@@ -66,11 +65,12 @@ describe('账号的额度', () => {
                 status: 'usable',
                 credentialCount: 1,
                 quota: create(UpstreamQuotaSchema, {
-                  credits: create(CreditSummarySchema, {
-                    total: 2000,
-                    used: 800,
-                    remaining: 1200,
-                  }),
+                balance: create(BalanceSummarySchema, {
+                  available: 1200,
+                  unit: 'credits',
+                  total: 2000,
+                  used: 800,
+                }),
                 }),
               }),
               create(AccountSchema, {
@@ -85,8 +85,15 @@ describe('账号的额度', () => {
                     windows: [
                       create(TokenPlanWindowSchema, {
                         label: 'general',
-                        intervalPercent: 72,
-                        weeklyPercent: 15,
+                        kind: 'interval',
+                        remainingPercent: 72,
+                        resetsAt: 0n,
+                      }),
+                      create(TokenPlanWindowSchema, {
+                        label: 'general',
+                        kind: 'weekly',
+                        remainingPercent: 15,
+                        resetsAt: 0n,
                       }),
                     ],
                   }),
@@ -101,8 +108,8 @@ describe('账号的额度', () => {
                 credentialCount: 1,
                 quota: create(UpstreamQuotaSchema, {
                   balance: create(BalanceSummarySchema, {
-                    availableCny: 42.5,
-                    currency: 'CNY',
+                    available: 42.5,
+                    unit: 'CNY',
                   }),
                 }),
               }),
@@ -119,16 +126,16 @@ describe('账号的额度', () => {
     await screen.findByText('有点数的')
 
     // 积分：点数。
-    expect(screen.getByText('积分')).toBeInTheDocument()
-    expect(screen.getByText('剩 1,200 点')).toBeInTheDocument()
+    expect(screen.getAllByText('余额').length).toBeGreaterThan(0)
+    expect(screen.getByText('1,200 点')).toBeInTheDocument()
 
     // 套餐额度：百分比，两个窗口。
     expect(screen.getByText('套餐额度')).toBeInTheDocument()
-    expect(screen.getByText(/5 小时 剩 72%/)).toBeInTheDocument()
-    expect(screen.getByText(/每周 剩 15%/)).toBeInTheDocument()
+    expect(screen.getByText('剩 72%')).toBeInTheDocument()
+    expect(screen.getByText('剩 15%')).toBeInTheDocument()
 
     // 余额：钱。
-    expect(screen.getByText('余额')).toBeInTheDocument()
+    expect(screen.getAllByText('余额').length).toBeGreaterThan(0)
     expect(screen.getByText('¥42.50')).toBeInTheDocument()
   })
 
@@ -147,14 +154,25 @@ describe('账号的额度', () => {
                 status: 'usable',
                 credentialCount: 1,
                 quota: create(UpstreamQuotaSchema, {
-                  credits: create(CreditSummarySchema, {
+                  balance: create(BalanceSummarySchema, {
+                    available: 1200,
+                    unit: 'credits',
                     total: 1200,
                     used: 0,
-                    remaining: 1200,
                   }),
+                }),
+              }),
+              create(AccountSchema, {
+                id: 'tokenrhythm-2',
+                platform: 'tokenrhythm',
+                alias: '租户二',
+                enabled: true,
+                status: 'usable',
+                credentialCount: 1,
+                quota: create(UpstreamQuotaSchema, {
                   balance: create(BalanceSummarySchema, {
-                    availableCny: 42.5,
-                    currency: 'CNY',
+                    available: 42.5,
+                    unit: 'CNY',
                   }),
                 }),
               }),
@@ -170,14 +188,12 @@ describe('账号的额度', () => {
     await openAccounts(user)
     await screen.findByText('租户一')
 
-    expect(screen.getByText('积分')).toBeInTheDocument()
-    expect(screen.getByText('余额')).toBeInTheDocument()
-    expect(screen.getByText('剩 1,200 点')).toBeInTheDocument()
+    expect(screen.getAllByText('余额').length).toBeGreaterThan(0)
+    expect(screen.getByText('1,200 点')).toBeInTheDocument()
     expect(screen.getByText('¥42.50')).toBeInTheDocument()
     // 没有把点数当钱加起来的那个数。
     expect(screen.queryByText(/1,?242\.50/)).not.toBeInTheDocument()
   })
-
   it('没有额度的账号给一个横杠', async () => {
     const user = userEvent.setup({ delay: null })
     const client = makeClient({
@@ -205,7 +221,6 @@ describe('账号的额度', () => {
     await openAccounts(user)
     await screen.findByText('租户一')
 
-    expect(screen.queryByText('积分')).not.toBeInTheDocument()
     expect(screen.queryByText('套餐额度')).not.toBeInTheDocument()
     expect(screen.queryByText('余额')).not.toBeInTheDocument()
   })
@@ -229,17 +244,19 @@ describe('账号的额度', () => {
                     windows: [
                       create(TokenPlanWindowSchema, {
                         label: 'general',
-                        intervalPercent: 72,
-                        weeklyPercent: 15,
+                        kind: 'interval',
+                        remainingPercent: 72,
+                        resetsAt: 0n,
+                      }),
+                      create(TokenPlanWindowSchema, {
+                        label: 'general',
+                        kind: 'weekly',
+                        remainingPercent: 15,
+                        resetsAt: 0n,
                       }),
                     ],
                   }),
-                  credits: create(CreditSummarySchema, {
-                    total: 2000,
-                    used: 800,
-                    remaining: 1200,
-                  }),
-                }),
+              }),
               }),
             ]),
           ],
@@ -254,6 +271,6 @@ describe('账号的额度', () => {
     await screen.findByText('主账号')
 
     expect(screen.getByText('套餐额度')).toBeInTheDocument()
-    expect(screen.queryByText('积分')).not.toBeInTheDocument()
+    expect(screen.queryByText('余额')).not.toBeInTheDocument()
   })
 })

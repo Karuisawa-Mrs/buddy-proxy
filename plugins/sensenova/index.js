@@ -531,24 +531,40 @@ function poolsViews(upstreamId, accountId, usage) {
       status: pool.grantBalance > 0 ? "可用" : "已用尽",
     }));
   const remaining = lots.reduce((sum, lot) => sum + lot.remaining, 0);
-  const windows = pools.map((pool) => ({
-    label: pool.name || pool.id,
-    intervalPercent: windowPercent(pool.window5h),
-    weeklyPercent: windowPercent(pool.window7d),
-    intervalEndsAt: pool.window5h.resetAt ? pool.window5h.resetAt * 1000 : 0,
-    weeklyEndsAt: pool.window7d.resetAt ? pool.window7d.resetAt * 1000 : 0,
-  }));
+  const windows = pools.flatMap((pool) => [
+    {
+      label: pool.name || pool.id,
+      kind: "interval",
+      remainingPercent: windowPercent(pool.window5h),
+      resetsAt: pool.window5h.resetAt ? pool.window5h.resetAt * 1000 : 0,
+    },
+    {
+      label: pool.name || pool.id,
+      kind: "weekly",
+      remainingPercent: windowPercent(pool.window7d),
+      resetsAt: pool.window7d.resetAt ? pool.window7d.resetAt * 1000 : 0,
+    },
+  ]);
   const plan = usage.plan?.name ? `${usage.plan.name}：` : "";
+  const nextExpiryAt = lots
+    .map((lot) => lot.expiresAt)
+    .filter((at) => at > 0)
+    .sort((a, b) => a - b)[0] ?? 0;
+  const expiring = lots
+    .filter((lot) => lot.expiresAt > 0)
+    .reduce((sum, lot) => sum + lot.remaining, 0);
   return [
     {
       upstreamId,
       accountId,
-      credits: {
-        // 平台不报活动积分的总额与已用，只报还剩多少。
+      balance: {
+        available: remaining,
         total: 0,
         used: 0,
-        remaining,
+        unit: "credits",
         lots,
+        nextExpiryAt,
+        expiring,
         note: `${plan}活动积分 30 天到期；周期积分按 5 小时与 7 天窗口另算`,
       },
       ...(windows.length ? { tokenPlan: { windows } } : {}),

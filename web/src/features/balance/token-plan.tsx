@@ -3,29 +3,20 @@ import { type TokenPlanWindow } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { Progress } from '@/components/ui/progress'
 import { formatDateTime } from '@/lib/format'
 import i18n from '@/lib/i18n'
-import type { zh } from '@/lib/i18n/catalogs/zh'
 
-/** 窗口的名字。视频窗口后端已经无视（网关只服务文本模型），这里不再有它。 */
-const WINDOW_LABELS: Record<string, keyof typeof zh> = {
-  general: 'balance.windowGeneral',
+/**
+ * 窗口的名字按 kind 给：三档标准窗口（interval 是 5 小时那个，weekly 是
+ * 每周那个，monthly 是本月那个）。kind 是窗口身份证，label 是自由文本
+ * （模型名 / 池名）——认 kind 不认 label。
+ */
+function windowTitle(kind: string, label: string, index: number): string {
+  if (kind === 'interval') return i18n.t('balance.windowInterval')
+  if (kind === 'weekly') return i18n.t('balance.windowWeekly')
+  if (kind === 'monthly') return i18n.t('balance.windowMonthly')
+  if (label) return label
+  return i18n.t('balance.windowN', { n: index + 1 })
 }
 
-/** 两个窗口的名字：interval 是 5 小时那个，weekly 是每周那个。 */
-export const INTERVAL_WINDOW_LABEL = () => i18n.t('balance.windowInterval')
-export const WEEKLY_WINDOW_LABEL = () => i18n.t('balance.windowWeekly')
-
-/** 窗口的名字给人看。认不出来就原样显示，不猜。 */
-export function windowLabel(label: string): string {
-  const key = WINDOW_LABELS[label]
-  return key ? i18n.t(key) : label
-}
-
-/** 剩余百分比：越少越红。 */
-function percentTone(percent: number): string {
-  if (percent <= 10) return 'text-destructive'
-  if (percent <= 30) return 'text-amber-600 dark:text-amber-400'
-  return 'text-foreground'
-}
 
 /**
  * 距离重置还有多久。
@@ -46,52 +37,42 @@ export function remainingUntil(endsAt: bigint): string {
 }
 
 /**
- * 套餐额度：MiniMax 的 5 小时窗口与周窗口各剩多少。
+ * 套餐额度：每个窗口各剩多少。
  *
- * 平台给的是「还剩多少个百分点」，所以 100 是全满。
+ * 平台给的是「还剩多少个百分点」，所以 100 是全满。每窗一条目，
+ * 一行一个 meter（percent + resetsAt）。
  */
 export function TokenPlanPanel({
   windows,
 }: {
   windows: TokenPlanWindow[]
 }) {
-  const { t } = useTranslation()
   if (windows.length === 0) return null
 
   return (
     <div className='grid gap-4'>
       {windows.map((window, index) => {
-        const name = windowLabel(window.label)
-        // 认得出的名字（general）旁边再写一遍原名；认不出来的
-        // （SenseNova 的池子名）就只写一次。
+        const name = windowTitle(window.kind, window.label, index)
+        // 认得出的名字（kind 三档）旁边再写一遍原名；认不出来的
+        // （自由窗名）就只写一次。
         const raw = window.label && window.label !== name ? window.label : ''
         return (
-        <div
-          key={`${window.label}-${index}`}
-          className='rounded-lg border p-3'
-        >
-          <div className='mb-3 flex items-center justify-between gap-2'>
-            <span className='text-sm font-medium'>
-              {name || t('balance.windowFallback')}
-            </span>
-            <span className='text-xs text-muted-foreground'>
-              {raw || '—'}
-            </span>
-          </div>
+          <div
+            key={`${window.label}-${window.kind}-${index}`}
+            className='rounded-lg border p-3'
+          >
+            <div className='mb-3 flex items-center justify-between gap-2'>
+              <span className='text-sm font-medium'>{name}</span>
+              <span className='text-xs text-muted-foreground'>
+                {raw || '—'}
+              </span>
+            </div>
 
-          <div className='grid gap-3 sm:grid-cols-2'>
             <QuotaMeter
-              title={INTERVAL_WINDOW_LABEL()}
-              percent={window.intervalPercent}
-              endsAt={window.intervalEndsAt}
-            />
-            <QuotaMeter
-              title={WEEKLY_WINDOW_LABEL()}
-              percent={window.weeklyPercent}
-              endsAt={window.weeklyEndsAt}
+              percent={window.remainingPercent}
+              endsAt={window.resetsAt}
             />
           </div>
-        </div>
         )
       })}
     </div>
@@ -99,11 +80,9 @@ export function TokenPlanPanel({
 }
 
 function QuotaMeter({
-  title,
   percent,
   endsAt,
 }: {
-  title: string
   percent: number
   endsAt: bigint
 }) {
@@ -112,8 +91,7 @@ function QuotaMeter({
   return (
     <div className='grid gap-1.5'>
       <div className='flex items-baseline justify-between gap-2'>
-        <span className='text-xs text-muted-foreground'>{title}</span>
-        <span className={`font-mono text-sm font-medium ${percentTone(value)}`}>
+        <span className='font-mono text-sm font-medium'>
           {t('balance.remainingShort', { value: `${value}%` })}
         </span>
       </div>

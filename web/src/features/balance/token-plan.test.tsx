@@ -16,7 +16,7 @@ import { BalancePage } from '@/features/balance/index'
 import { mockAdminClient } from '@/test/mock-transport'
 import { renderWithClient } from '@/test/render'
 
-const ENDS_AT = BigInt(Date.UTC(2026, 9, 23, 12, 0, 0))
+const RESets_AT = BigInt(Date.UTC(2026, 9, 23, 12, 0, 0))
 
 /** 假客户端：一行平台清单（行集合来自它），加上这一家的额度。 */
 function clientWith(upstreamId: string, quotas: UpstreamQuota[]) {
@@ -36,53 +36,126 @@ async function openPlatform(upstreamId: string) {
     .click(await screen.findByRole('button', { name: new RegExp(`^${upstreamId}`) }))
 }
 
-/** 一个带套餐额度窗口的账号。 */
-function planQuota(percent: { interval: number; weekly: number }) {
+/** 一个带套餐额度窗口的账号：每模型两窗拆两条（kind=interval/weekly）。 */
+function planQuota(windows: { kind: string; percent: number }[]) {
   return create(UpstreamQuotaSchema, {
     upstreamId: 'minimax',
     accountId: 'minimax',
     tokenPlan: create(TokenPlanSchema, {
-      windows: [
+      windows: windows.map((window) =>
         create(TokenPlanWindowSchema, {
           label: 'general',
-          intervalPercent: percent.interval,
-          weeklyPercent: percent.weekly,
-          intervalEndsAt: ENDS_AT,
-          weeklyEndsAt: ENDS_AT,
+          kind: window.kind,
+          remainingPercent: window.percent,
+          resetsAt: RESets_AT,
         }),
-      ],
+      ),
     }),
   })
 }
 
 /**
- * 套餐额度：MiniMax 的 5 小时窗口与周窗口各剩多少。
- *
- * 以前这些只在 /health 里能看到，面板上没有。明细在展开之后的那一区。
+ * 套餐额度：每窗一条目，按 kind 给标题，一行一个 meter。
  */
 describe('套餐额度', () => {
-  it('每个窗口一行，显示两个窗口的剩余百分比和重置时间', async () => {
-    const client = clientWith('minimax', [planQuota({ interval: 72, weekly: 15 })])
+  it('每个窗口一行，显示剩余百分比和重置时间', async () => {
+    const client = clientWith('minimax', [
+      planQuota([
+        { kind: 'interval', percent: 72 },
+        { kind: 'weekly', percent: 15 },
+      ]),
+    ])
 
     renderWithClient({ client, children: <BalancePage /> })
     await openPlatform('minimax')
 
-    await screen.findByText('通用')
-    expect(screen.getByText('剩 72%')).toBeInTheDocument()
-    expect(screen.getByText('剩 15%')).toBeInTheDocument()
+    // 窗口行按 kind 给标题。
+    expect(await screen.findByText('5 小时')).toBeInTheDocument()
+    expect(screen.getByText('每周')).toBeInTheDocument()
+    expect(screen.getAllByText('剩 72%').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('剩 15%').length).toBeGreaterThan(0)
     // 重置时间给出来了。
     expect(screen.getAllByText(/重置/).length).toBeGreaterThan(0)
   })
 
-  it('两个窗口的名字写清楚：5 小时和每周', async () => {
-    const client = clientWith('minimax', [planQuota({ interval: 72, weekly: 15 })])
+  it('三个已知档：interval / weekly / monthly 各是各的标题', async () => {
+    const client = clientWith('minimax', [
+      planQuota([
+        { kind: 'interval', percent: 72 },
+        { kind: 'weekly', percent: 15 },
+        { kind: 'monthly', percent: 90 },
+      ]),
+    ])
 
     renderWithClient({ client, children: <BalancePage /> })
     await openPlatform('minimax')
 
-    await screen.findByText('通用')
-    expect(screen.getByText('5 小时')).toBeInTheDocument()
+    expect(await screen.findByText('5 小时')).toBeInTheDocument()
     expect(screen.getByText('每周')).toBeInTheDocument()
+    expect(screen.getByText('本月窗')).toBeInTheDocument()
+  })
+
+  it('未知 kind 按 label 原样显示，没 label 用「窗口 N」兜底', async () => {
+    const client = clientWith('minimax', [
+      create(UpstreamQuotaSchema, {
+        upstreamId: 'minimax',
+        accountId: 'minimax',
+        tokenPlan: create(TokenPlanSchema, {
+          windows: [
+            create(TokenPlanWindowSchema, {
+              label: '自定义池',
+              kind: 'custom-pool',
+              remainingPercent: 50,
+              resetsAt: RESets_AT,
+            }),
+            create(TokenPlanWindowSchema, {
+              kind: 'another',
+              remainingPercent: 30,
+              resetsAt: RESets_AT,
+            }),
+          ],
+        }),
+      }),
+    ])
+
+    renderWithClient({ client, children: <BalancePage /> })
+    await openPlatform('minimax')
+
+    // 未知 kind：label 原样当标题。
+    expect(await screen.findByText('自定义池')).toBeInTheDocument()
+    expect(screen.getAllByText('剩 50%').length).toBeGreaterThan(0)
+    // 没 label：「窗口 2」兜底。
+    expect(screen.getByText('窗口 2')).toBeInTheDocument()
+    expect(screen.getAllByText('剩 30%').length).toBeGreaterThan(0)
+  })
+
+  it('平台没给重置时间的时候明说', async () => {
+    const client = clientWith('minimax', [
+      create(UpstreamQuotaSchema, {
+        upstreamId: 'minimax',
+        accountId: 'minimax',
+        tokenPlan: create(TokenPlanSchema, {
+          windows: [
+            create(TokenPlanWindowSchema, {
+              label: 'general',
+              kind: 'interval',
+              remainingPercent: 80,
+            }),
+            create(TokenPlanWindowSchema, {
+              label: 'general',
+              kind: 'weekly',
+              remainingPercent: 40,
+            }),
+          ],
+        }),
+      }),
+    ])
+
+    renderWithClient({ client, children: <BalancePage /> })
+    await openPlatform('minimax')
+
+    expect(screen.getAllByText('平台未给重置时间')).toHaveLength(2)
+    expect(screen.queryByText(/重置：/)).toBeNull()
   })
 
   it('没有套餐额度的时候不显示那一块', async () => {
@@ -91,8 +164,8 @@ describe('套餐额度', () => {
         upstreamId: 'tokenrhythm',
         accountId: 'tokenrhythm:1',
         balance: create(BalanceSummarySchema, {
-          availableCny: 12.5,
-          currency: 'CNY',
+          available: 12.5,
+          unit: 'CNY',
         }),
       }),
     ])

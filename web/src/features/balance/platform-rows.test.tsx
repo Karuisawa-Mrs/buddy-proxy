@@ -4,7 +4,6 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   BalanceSummarySchema,
-  CreditSummarySchema,
   GetBalanceResponseSchema,
   ListUpstreamsResponseSchema,
   TokenPlanSchema,
@@ -27,7 +26,7 @@ function platformList(upstreams: ReturnType<typeof platform>[]) {
 }
 
 /** 一条积分额度。总额大于 0：0 是「平台没报总额」，不是「额度是 0」。 */
-function creditsQuota(
+function balanceQuota(
   upstreamId: string,
   accountId: string,
   remaining: number,
@@ -37,10 +36,11 @@ function creditsQuota(
     upstreamId,
     accountId,
     accountName,
-    credits: create(CreditSummarySchema, {
+    balance: create(BalanceSummarySchema, {
+      available: remaining,
+      unit: 'credits',
       total: remaining + 800,
       used: 800,
-      remaining,
     }),
   })
 }
@@ -58,8 +58,8 @@ describe('一个平台一行', () => {
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [
-            creditsQuota('tokenrhythm', 'tenant-1', 1200, '租户一'),
-            creditsQuota('tokenrhythm', 'tenant-2', 800, '租户二'),
+            balanceQuota('tokenrhythm', 'tenant-1', 1200, '租户一'),
+            balanceQuota('tokenrhythm', 'tenant-2', 800, '租户二'),
           ],
         }),
     })
@@ -82,7 +82,7 @@ describe('一个平台一行', () => {
       ListUpstreams: () => platformList([platform('qoder-cn')]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
-          quotas: [creditsQuota('qoder-cn', 'acc-1', 1200)],
+          quotas: [balanceQuota('qoder-cn', 'acc-1', 1200)],
         }),
     })
 
@@ -119,8 +119,8 @@ describe('一个平台一行', () => {
               upstreamId: 'minimax',
               accountId: 'acc-money',
               balance: create(BalanceSummarySchema, {
-                availableCny: 8,
-                currency: 'CNY',
+                available: 8,
+                unit: 'CNY',
               }),
             }),
             create(UpstreamQuotaSchema, {
@@ -130,8 +130,15 @@ describe('一个平台一行', () => {
                 windows: [
                   create(TokenPlanWindowSchema, {
                     label: 'general',
-                    intervalPercent: 72,
-                    weeklyPercent: 15,
+                    kind: 'interval',
+                    remainingPercent: 72,
+                    resetsAt: 0n,
+                  }),
+                  create(TokenPlanWindowSchema, {
+                    label: 'general',
+                    kind: 'weekly',
+                    remainingPercent: 15,
+                    resetsAt: 0n,
                   }),
                 ],
               }),
@@ -164,7 +171,7 @@ describe('行集合来自平台清单', () => {
           // 问 sense-nova 也一条不回：它的答复是空的。
           quotas:
             (input.upstreamId ?? '') === 'minimax'
-              ? [creditsQuota('minimax', 'acc-1', 100)]
+              ? [balanceQuota('minimax', 'acc-1', 100)]
               : [],
         }),
     })
@@ -200,7 +207,7 @@ describe('行集合来自平台清单', () => {
         platformList([platform('minimax', 'MiniMax Code')]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
-          quotas: [creditsQuota('minimax', 'acc-1', 100)],
+          quotas: [balanceQuota('minimax', 'acc-1', 100)],
         }),
     })
 
@@ -219,7 +226,7 @@ describe('行集合来自平台清单', () => {
       ListUpstreams: () => platformList([platform('qoder', '')]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
-          quotas: [creditsQuota('qoder', 'acc-1', 100)],
+          quotas: [balanceQuota('qoder', 'acc-1', 100)],
         }),
     })
 
@@ -287,7 +294,7 @@ describe('收起时只摆前 5 个平台', () => {
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: ids.map((id, index) =>
-            creditsQuota(id, `${id}-acc`, 100 - index),
+            balanceQuota(id, `${id}-acc`, 100 - index),
           ),
         }),
     })
@@ -328,7 +335,7 @@ describe('收起时只摆前 5 个平台', () => {
         platformList(ids.slice(0, 3).map((id) => platform(id))),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
-          quotas: ids.slice(0, 3).map((id) => creditsQuota(id, `${id}-acc`, 10)),
+          quotas: ids.slice(0, 3).map((id) => balanceQuota(id, `${id}-acc`, 10)),
         }),
     })
 
@@ -346,7 +353,7 @@ describe('收起时只摆前 5 个平台', () => {
  * 问过了就是问过了：藏掉那个 0 等于把「知道是 0」又打回「不知道」。
  */
 describe('余量是 0', () => {
-  it('总额是 0、余量是 0：摆出「剩 0 点」，note 也在', async () => {
+  it('总额是 0、余量是 0：摆出「0 点」，note 也在', async () => {
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('zcode')]),
       GetBalance: () =>
@@ -355,10 +362,11 @@ describe('余量是 0', () => {
             create(UpstreamQuotaSchema, {
               upstreamId: 'zcode',
               accountId: 'acc-1',
-              credits: create(CreditSummarySchema, {
+              balance: create(BalanceSummarySchema, {
+                available: 0,
+                unit: 'credits',
                 total: 0,
                 used: 0,
-                remaining: 0,
                 note: '已领到「X」，23:00 生效',
               }),
             }),
@@ -370,12 +378,12 @@ describe('余量是 0', () => {
 
     const toggle = await screen.findByRole('button', { name: /^zcode/ })
     await waitFor(() => {
-      expect(toggle).toHaveTextContent('剩 0 点')
+      expect(toggle).toHaveTextContent('0 点')
     })
 
     await userEvent.setup({ delay: null }).click(toggle)
     const detail = screen.getByRole('region', { name: 'zcode 额度明细' })
-    expect(detail).toHaveTextContent('剩余 0 点')
+    expect(detail).toHaveTextContent('可用 0 点')
     // 两句并存不矛盾：现在可用额度就是 0，且 23:00 回来。
     expect(
       within(detail).getByText('已领到「X」，23:00 生效'),

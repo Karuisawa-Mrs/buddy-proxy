@@ -1,29 +1,23 @@
-import type { UpstreamQuota } from '@/gen/agentfacade/admin/v1/admin_pb'
+import { create } from '@bufbuild/protobuf'
+import { BalanceSummarySchema, type BalanceSummary, type UpstreamQuota } from '@/gen/agentfacade/admin/v1/admin_pb'
+import i18n from '@/lib/i18n'
+import { formatMoney, formatPoints } from '@/lib/format'
 
 /**
- * 这块额度里有没有数。
- *
- * 余额 0、积分 0 都算没数：平台有时会先给一条空壳记录（额度已经用完），
- * 归并时要跳过空壳记录，去找真正带数的那条。
- *
- * 只看还剩多少（余额的 availableCny、积分的 remaining）：已用多少、什么时候
- * 到期都不算「有值」 —— 那两个字段不说明还剩多少。额度用尽的账号不该被
- * 当成可用。
+ * 数值面按 unit 显示：CNY/USD 走钱格式（¥ / USD），积分及其它单位走点数
+ * 格式（不加 ¥、不加 $）。单位是插件自报的，面板原样显示，不猜、不换算。
  */
-function hasCredits(credits: UpstreamQuota['credits']): boolean {
-  if (!credits) return false
-  return credits.remaining > 0
+export function formatQuotaAmount(value: number | undefined | null, unit: string | undefined): string {
+  const code = (unit ?? '').trim()
+  if (code === 'CNY' || code === 'USD') return formatMoney(value, code)
+  return i18n.t('balance.points', { n: formatPoints(value) })
 }
 
-function hasBalance(balance: UpstreamQuota['balance']): boolean {
-  if (!balance) return false
-  return balance.availableCny > 0
-}
 
-/** 换掉额度记录里的三块内容，账号身份信息保持不变。 */
+/** 换掉额度记录里的两块内容，账号身份信息保持不变。 */
 function replaceParts(
   quota: UpstreamQuota,
-  parts: Pick<UpstreamQuota, 'tokenPlan' | 'credits' | 'balance'>,
+  parts: Pick<UpstreamQuota, 'tokenPlan' | 'balance'>,
 ): UpstreamQuota {
   const copy = Object.assign(
     Object.create(Object.getPrototypeOf(quota)) as UpstreamQuota,
@@ -33,11 +27,42 @@ function replaceParts(
 }
 
 /**
+ * 同一账号的多条余额记录归并成一条。
+ *
+ * 单位相同才汇总：available/total/used 相加、lots 拼接、
+ * nextExpiryAt 取最早、unit/note 取首个非空。单位不同不汇总——
+ * 两个不同单位的余额按现行口径只取第一个带数的，禁止相加。
+ */
+function mergeBalance(records: (BalanceSummary | undefined)[]): BalanceSummary | undefined {
+  const present = records.filter((record): record is BalanceSummary => Boolean(record))
+  if (present.length === 0) return undefined
+  const units = new Set(present.map((record) => (record.unit ?? '').trim()).filter(Boolean))
+  if (units.size > 1) {
+    return present.find((record) => record.available > 0) ?? present[0]
+  }
+  const lots = present.flatMap((record) => record.lots ?? [])
+  const nextExpiryAt = present
+    .map((record) => record.nextExpiryAt)
+    .filter((at) => at > 0n)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))[0]
+  return create(BalanceSummarySchema, {
+    available: present.reduce((sum, record) => sum + record.available, 0),
+    total: present.reduce((sum, record) => sum + record.total, 0),
+    used: present.reduce((sum, record) => sum + record.used, 0),
+    unit: present.map((record) => (record.unit ?? '').trim()).find(Boolean) ?? '',
+    lots,
+    nextExpiryAt: nextExpiryAt ?? 0n,
+    note: present.map((record) => record.note ?? '').find((note) => note.trim() !== '') ?? '',
+  })
+}
+
+/**
  * 同一账号的多条额度记录归并成一条。
  *
  * 按 upstreamId + accountId 归组，保留首次出现的顺序。
- * 额度单位不同（套餐额度是百分点，积分是点数，余额是钱），所以不求和：
- * 套餐额度取第一个有窗口的，积分与余额取第一个带数的，都没有就留第一条的。
+ * 额度单位不同（套餐额度是百分点，余额是钱或积分），所以不求和：
+ * 套餐额度取第一个有窗口的，余额按 unit 归并（同单位相加，不同单位
+ * 取第一个带数的），都没有就留第一条的。
  */
 export function mergeQuotas(quotas: UpstreamQuota[]): UpstreamQuota[] {
   const groups = new Map<string, UpstreamQuota[]>()
@@ -57,11 +82,8 @@ export function mergeQuotas(quotas: UpstreamQuota[]): UpstreamQuota[] {
     const tokenPlan =
       bucket.find((quota) => (quota.tokenPlan?.windows?.length ?? 0) > 0)?.tokenPlan ??
       first.tokenPlan
-    const credits =
-      bucket.find((quota) => hasCredits(quota.credits))?.credits ?? first.credits
-    const balance =
-      bucket.find((quota) => hasBalance(quota.balance))?.balance ?? first.balance
-    merged.push(replaceParts(first, { tokenPlan, credits, balance }))
+    const balance = mergeBalance(bucket.map((quota) => quota.balance))
+    merged.push(replaceParts(first, { tokenPlan, balance }))
   }
   return merged
 }
@@ -69,12 +91,11 @@ export function mergeQuotas(quotas: UpstreamQuota[]): UpstreamQuota[] {
 /**
  * 这一份额度能说多少话，用它在平台那一行里挑最有信息量的那一条。
  *
- * 有套餐额度就算最有信息量，其次是积分，再其次是余额；一个数都没有的是 0。
- * 三样各自是各自的单位，比的是「有没有话可说」，不是大小。
+ * 有套餐额度就算最有信息量，其次是余额；一个数都没有的是 0。
+ * 两样各自是各自的单位，比的是「有没有话可说」，不是大小。
  */
 export function quotaRank(quota: UpstreamQuota): number {
-  if ((quota.tokenPlan?.windows?.length ?? 0) > 0) return 3
-  if (quota.credits) return 2
+  if ((quota.tokenPlan?.windows?.length ?? 0) > 0) return 2
   if (quota.balance) return 1
   return 0
 }

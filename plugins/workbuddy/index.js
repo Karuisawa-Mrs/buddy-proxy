@@ -1177,22 +1177,47 @@ async function fetchResourcesProbe(host, accountId, regionHint) {
   return vendorOk(host, parseResourcesOf(data, packagesData));
 }
 // health 钩子（TS health.ts WorkBuddySnapshotEntry 的写入形 {credits, resources}）。
-export async function health(accountRef) {
+function makeProbe(state, message, extra = {}) {
+  return { state, views: extra.views ?? [], recoverAt: extra.recoverAt ?? null, message };
+}
+
+// quotaProbe 钩子（TS kind.ts workbuddyQuotas 的平移，统一形状 §3.1）。
+// health 退役：老 health 导出删除，额度面走 quotaProbe；签到格 checkedIn 不进额度面。
+export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = accountIdOf(accountRef);
   const regionHint = typeof accountRef === "object" && accountRef !== null ? accountRef.region : undefined;
-  if (!host) return { credits: null, resources: vendorMissing({ now: () => Date.now() }) };
-  try {
-    const credits = await fetchCreditsProbe(host, accountId, regionHint);
-    const resources = await fetchResourcesProbe(host, accountId, regionHint);
-    return {
-      credits: credits.state === "ok" ? credits.value : null,
-      resources,
-    };
-  } catch (e) {
-    logWarn(host, `[workbuddy] health ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
-    return { credits: null, resources: vendorMissing(host) };
+  if (!host) return makeProbe("unknown", "宿主未绑定 host，无法查询 WorkBuddy 额度");
+  const resources = await fetchResourcesProbe(host, accountId, regionHint);
+  if (resources.state === "missing") return makeProbe("missing", "还没有登录 WorkBuddy，无法查询额度");
+  if (resources.state === "unauthorized") return makeProbe("unauthorized", resources.message);
+  if (resources.state === "failed") return makeProbe("unknown", `未能查询 WorkBuddy 额度：${resources.message}`);
+  const value = resources.value;
+  const lots = (value.lots ?? []).map((lot, index) => ({
+    id: lot.id || `wb-lot-${index}`,
+    sourceLabel: lot.name || `批次 ${index + 1}`,
+    remaining: num(lot.remaining),
+    expiresAt: num(lot.expiresAt),
+    status: lot.active === false ? "已失效" : num(lot.remaining) > 0 ? "有效" : "已失效",
+  }));
+  const used = (value.groups ?? []).reduce((sum, g) => sum + num(g.used), 0);
+  const groupSummary = (value.groups ?? []).map((g) => `${g.name || g.kind}：${num(g.remaining)}`).join("，");
+  const note = [value.plan, groupSummary].filter(Boolean).join("（") + (groupSummary ? "）" : "");
+  const balance = {
+    available: num(value.total),
+    total: num(value.total),
+    used,
+    unit: "credits",
+    lots,
+    nextExpiryAt: lots.map((l) => l.expiresAt).filter((at) => at > 0).sort((a, b) => a - b)[0] ?? 0,
+    expiring: lots.filter((l) => l.expiresAt > 0).reduce((sum, l) => sum + l.remaining, 0),
+    note,
+  };
+  if (num(value.total) <= 0) {
+    const emptyLots = lots.filter((l) => l.remaining <= 0).map((l) => l.sourceLabel).join("、");
+    return makeProbe("no_quota", `WorkBuddy 额度已用尽：${emptyLots ? `空批次：${emptyLots}` : "套餐额度与加油包均为 0"}`, { views: [{ balance }] });
   }
+  return makeProbe("ok", "WorkBuddy 额度已取到", { views: [{ balance }] });
 }
 
 // credential 钩子（TS credential.ts 的平移：test 问签到状态，refresh 只报状态不换令牌）。
@@ -2571,5 +2596,4 @@ export const startup = {
   },
 };
 
-// §3 表里 quota 面本插件没有（WorkBuddy 额度走 health 桶，无独立 quota 插件）——
-// 不导出 quotaProbe（缺省即没有）。kind.refresh 由宿主调度（见偏离条 14）。
+// quota 面走 quotaProbe 导出（统一形状 §3.1，health 已退役）。kind.refresh 由宿主调度（见偏离条 14）。

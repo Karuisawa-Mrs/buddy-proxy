@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { create } from '@bufbuild/protobuf'
-import { CreditLotSchema } from '@/gen/agentfacade/admin/v1/admin_pb'
+import { BalanceLotSchema } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { setLang } from '@/lib/i18n'
-import { CreditLotsTable } from '@/features/balance/credit-lots'
+import { BalanceLotsTable } from '@/features/balance/balance-lots'
 
 /**
  * 额度页在英文下渲染出英文表头与空状态。
@@ -20,19 +20,19 @@ describe('额度批次（英文）', () => {
   it('表头、空状态与天数都是英文', async () => {
     await setLang('en')
 
-    render(<CreditLotsTable lots={[]} />)
+    render(<BalanceLotsTable lots={[]} />)
 
-    expect(screen.getByText('No credit lots')).toBeInTheDocument()
-    expect(screen.queryByText('没有积分批次')).not.toBeInTheDocument()
+    expect(screen.getByText('No balance lots')).toBeInTheDocument()
+    expect(screen.queryByText('没有余额批次')).not.toBeInTheDocument()
   })
 
   it('英文下表头与来源原样显示', async () => {
     await setLang('en')
 
     render(
-      <CreditLotsTable
+      <BalanceLotsTable
         lots={[
-          create(CreditLotSchema, {
+          create(BalanceLotSchema, {
             id: 'lot-1',
             sourceLabel: '新人活动',
             remaining: 100,
@@ -40,12 +40,13 @@ describe('额度批次（英文）', () => {
             status: 'active',
           }),
         ]}
+        unit='credits'
       />
     )
 
     expect(screen.getByText('Lot')).toBeInTheDocument()
     expect(screen.getByText('Source')).toBeInTheDocument()
-    expect(screen.getByText('Remaining')).toBeInTheDocument()
+    expect(screen.getByText('Remaining (credits)')).toBeInTheDocument()
     expect(screen.getByText('Expires at')).toBeInTheDocument()
     expect(screen.getByText('Countdown')).toBeInTheDocument()
     expect(screen.getByText('State')).toBeInTheDocument()

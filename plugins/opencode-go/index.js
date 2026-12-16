@@ -17,13 +17,9 @@
 //     minimaxLoginFlow：begin 回票据、poll 单次问一问、commit 唯一落库点）。
 //
 // 偏差与取舍（逐条）:
-//   1. TokenPlanView 窗口形状 {label, usedPercent, resetsAtMs} 是派单/设计 3.2 的口径
-//      （设计 3.2：`QuotaView.tokenPlan = { windows: [{ label, usedPercent, resetsAt }] }`，
-//      窗口来自 go/status 的 access.meters 三档原样）；TS 现行 TokenPlanView
-//      （ts-server/lib/upstream/provider-kinds.ts:286-298）是 minimax 形
-//      {label, intervalPercent, weeklyPercent, intervalEndsAt, weeklyEndsAt}，无
-//      usedPercent/resetsAtMs 两格。宿主归一面（阶段2 的三格统一视图）落地时须把本插件
-//      这份窗口形状对齐或吸收——本插件不擅自改形状（派单明文要此形状），差异记此。
+//   1. 窗口形状已统一为条目化 {label, kind(interval/weekly/monthly), remainingPercent, resetsAt}
+//      （remainingPercent = 100 - usedPercent，resetsAt = resetsAtMs 毫秒）。go/status 的
+//      access.meters 三档原样映射；无规则/无窗保持 unknown。
 //   2. quotaProbe 内刷新：派单要求「access 过期且有 refreshToken 时先刷新一次再探测」。
 //      minimax 先例的纪律是请求路径永不换令牌、定时器承担刷新（plugins/minimax/index.js
 //      偏离条12）——但那是推理请求路径；本插件没有 forward，quotaProbe 是低频探测面，
@@ -95,9 +91,9 @@ const REFRESH_GRANT = "refresh_token";
 // go/status 的 access.meters.{fiveHour,week,month} → tokenPlan.windows 三格原样回，
 // label 用 Console 档名「5 小时」/「本周」/「本月」（设计 3.2 末条 + 3.5 表格行）。
 const METER_WINDOWS = [
-  { meter: "fiveHour", label: "5 小时" },
-  { meter: "week", label: "本周" },
-  { meter: "month", label: "本月" },
+  { meter: "fiveHour", label: "5 小时", kind: "interval" },
+  { meter: "week", label: "本周", kind: "weekly" },
+  { meter: "month", label: "本月", kind: "monthly" },
 ];
 
 // 设计 3.6：UA 字面量同上；device pollIntervalMs 缺省兜底（服务端回 interval 时以
@@ -132,7 +128,7 @@ function parseJson(text) {
 }
 
 // ISO 或毫秒 → 毫秒（resetsAt 原样带回：设计 3.5 表格 resetsAt 是 ISO 字符串形，
-// 本插件窗口格的 resetsAtMs 是毫秒数，契约测试以毫秒断言为准）。
+// 本插件窗口格的 resetsAt 是毫秒数，契约测试以毫秒断言为准）。
 function parseAtMs(v) {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (!v && v !== 0) return 0;
@@ -455,12 +451,12 @@ function makeProbe(state, message, extra = {}) {
 
 const RELOGIN_HINT = "会话已失效，请在面板上重新登录这个账号。";
 
-// 三窗百分比（设计 3.2：usedPercent = usedMicroCents/limitMicroCents×100，
-// limit 0 或缺档跳过该窗；resetsAt 原样，ISO → 毫秒）。
+// 三窗条目化（设计 3.2：usedPercent = usedMicroCents/limitMicroCents×100，
+// remainingPercent = 100 - usedPercent，limit 0 或缺档跳过该窗；resetsAt ISO → 毫秒）。
 function meterWindows(meters) {
   if (!isPlainObject(meters)) return [];
   const windows = [];
-  for (const { meter, label } of METER_WINDOWS) {
+  for (const { meter, label, kind } of METER_WINDOWS) {
     const m = meters[meter];
     if (!isPlainObject(m)) continue;
     const limit = num(m.limitMicroCents);
@@ -468,8 +464,9 @@ function meterWindows(meters) {
     const used = num(m.usedMicroCents);
     windows.push({
       label,
-      usedPercent: Math.round((used / limit) * 100),
-      resetsAtMs: parseAtMs(m.resetsAt),
+      kind,
+      remainingPercent: Math.max(0, Math.min(100, 100 - Math.round((used / limit) * 100))),
+      resetsAt: parseAtMs(m.resetsAt),
     });
   }
   return windows;

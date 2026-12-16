@@ -120,9 +120,10 @@ func TestListPluginsColdStartAllOff(t *testing.T) {
 	if !hasCap(mm, adminv1.PluginCapability_PLUGIN_CAPABILITY_FORWARD) {
 		t.Fatal("minimax 应含 FORWARD（导出 forward/forwardStream）")
 	}
-	if !hasCap(mm, adminv1.PluginCapability_PLUGIN_CAPABILITY_QUOTA) {
-		t.Fatal("minimax 应含 QUOTA（导出 health 快照格）")
-	}
+	// minimax 导出 health（模拟端快照格）：设计 ﾧ4 起 CapQuota 只认 quotaProbe，
+	// health 退役中（四家模拟端 health→quotaProbe 归插件单），故此处不再断言 QUOTA；
+	// 开放平台五家（tokenrhythm 等）已导出 quotaProbe，其 QUOTA 断言见 opencode-go 段。
+	_ = mm
 	// opencode-go：额度插件（QUOTA+LOGIN，无 FORWARD——推理走 kind 直通）。
 	og := pluginByID(plugins, "opencode-go")
 	if og == nil {

@@ -275,7 +275,6 @@ func (s *service) runOneBenefit(ctx context.Context, row store.ProviderRow) bene
 // state/message when it concluded without numbers.
 type quotaProbeRow struct {
 	Balance     *balanceSummaryJSON `json:"balance"`
-	Credits     *creditSummaryJSON  `json:"credits"`
 	TokenPlan   *tokenPlanJSON      `json:"tokenPlan"`
 	State       string              `json:"state"`
 	RecoverAtMs int64               `json:"recoverAtMs"`
@@ -283,47 +282,31 @@ type quotaProbeRow struct {
 }
 
 type balanceSummaryJSON struct {
-	AvailableCny float64          `json:"availableCny"`
-	Currency     string           `json:"currency"`
+	Available    float64          `json:"available"`
+	Total        float64          `json:"total"`
+	Used         float64          `json:"used"`
+	Unit         string           `json:"unit"`
 	Lots         []balanceLotJSON `json:"lots"`
 	NextExpiryAt int64            `json:"nextExpiryAt"`
-	ExpiringCny  float64          `json:"expiringCny"`
+	Note         string           `json:"note"`
 }
 
 type balanceLotJSON struct {
-	ID           string  `json:"id"`
-	SourceLabel  string  `json:"sourceLabel"`
-	RemainingCny float64 `json:"remainingCny"`
-	ExpiresAt    int64   `json:"expiresAt"`
-	Status       string  `json:"status"`
-}
-
-type creditSummaryJSON struct {
-	Total     float64         `json:"total"`
-	Used      float64         `json:"used"`
-	Remaining float64         `json:"remaining"`
-	Lots      []creditLotJSON `json:"lots"`
-	Note      string          `json:"note"`
-}
-
-type creditLotJSON struct {
 	ID          string  `json:"id"`
 	SourceLabel string  `json:"sourceLabel"`
 	Remaining   float64 `json:"remaining"`
 	ExpiresAt   int64   `json:"expiresAt"`
 	Status      string  `json:"status"`
 }
-
 type tokenPlanJSON struct {
 	Windows []tokenPlanWindowJSON `json:"windows"`
 }
 
 type tokenPlanWindowJSON struct {
-	Label           string `json:"label"`
-	IntervalPercent int32  `json:"intervalPercent"`
-	WeeklyPercent   int32  `json:"weeklyPercent"`
-	IntervalEndsAt  int64  `json:"intervalEndsAt"`
-	WeeklyEndsAt    int64  `json:"weeklyEndsAt"`
+	Label            string `json:"label"`
+	Kind             string `json:"kind"`
+	RemainingPercent int32  `json:"remainingPercent"`
+	ResetsAt         int64  `json:"resetsAt"`
 }
 
 // balanceScopeOf is TS balanceScope: platform id → its accounts;
@@ -369,8 +352,11 @@ func quotaProbeOf(ctx context.Context, st benefitsStore, accountID string) *quot
 	return &p
 }
 
-// quotaMessageOf is TS quotaMessage (quota-view.ts).
-func quotaMessageOf(row store.ProviderRow, probe *quotaProbeRow) *adminv1.UpstreamQuota {
+// quotaMessageOf is TS quotaMessage (quota-view.ts): the stored probe row to
+// the wire shape. RecoverAtMs goes through accountRecoveryAtMs (design §3.3):
+// the plugin's own moment first, then the exhausted-window estimate, then the
+// cooldown table — one number for the panel cell and the routing text.
+func quotaMessageOf(row store.ProviderRow, probe *quotaProbeRow, cooldowns map[string]store.CooldownRow, nowMs int64) *adminv1.UpstreamQuota {
 	out := &adminv1.UpstreamQuota{
 		UpstreamId: row.Platform, AccountId: row.ID, AccountName: row.Alias,
 	}
@@ -378,46 +364,106 @@ func quotaMessageOf(row store.ProviderRow, probe *quotaProbeRow) *adminv1.Upstre
 		return out
 	}
 	out.QuotaState = probe.State
-	out.RecoverAtMs = probe.RecoverAtMs
+	out.RecoverAtMs = accountRecoveryAtMs(row.ID, probe, cooldowns, nowMs)
 	out.Message = probe.Message
 	if probe.Balance != nil {
 		b := &adminv1.BalanceSummary{
-			AvailableCny: probe.Balance.AvailableCny, Currency: probe.Balance.Currency,
-			NextExpiryAt: probe.Balance.NextExpiryAt, ExpiringCny: probe.Balance.ExpiringCny,
+			Available: probe.Balance.Available, Total: probe.Balance.Total, Used: probe.Balance.Used,
+			Unit: probe.Balance.Unit, NextExpiryAt: probe.Balance.NextExpiryAt,
+			Note: probe.Balance.Note,
 		}
 		for _, lot := range probe.Balance.Lots {
 			b.Lots = append(b.Lots, &adminv1.BalanceLot{
 				Id: lot.ID, SourceLabel: lot.SourceLabel,
-				RemainingCny: lot.RemainingCny, ExpiresAt: lot.ExpiresAt, Status: lot.Status,
-			})
-		}
-		out.Balance = b
-	}
-	if probe.Credits != nil {
-		c := &adminv1.CreditSummary{
-			Total: probe.Credits.Total, Used: probe.Credits.Used,
-			Remaining: probe.Credits.Remaining, Note: probe.Credits.Note,
-		}
-		for _, lot := range probe.Credits.Lots {
-			c.Lots = append(c.Lots, &adminv1.CreditLot{
-				Id: lot.ID, SourceLabel: lot.SourceLabel,
 				Remaining: lot.Remaining, ExpiresAt: lot.ExpiresAt, Status: lot.Status,
 			})
 		}
-		out.Credits = c
+		out.Balance = b
 	}
 	if probe.TokenPlan != nil {
 		tp := &adminv1.TokenPlan{}
 		for _, w := range probe.TokenPlan.Windows {
 			tp.Windows = append(tp.Windows, &adminv1.TokenPlanWindow{
-				Label: w.Label, IntervalPercent: w.IntervalPercent,
-				WeeklyPercent: w.WeeklyPercent, IntervalEndsAt: w.IntervalEndsAt,
-				WeeklyEndsAt: w.WeeklyEndsAt,
+				Label: w.Label, Kind: w.Kind,
+				RemainingPercent: w.RemainingPercent, ResetsAt: w.ResetsAt,
 			})
 		}
 		out.TokenPlan = tp
 	}
 	return out
+}
+
+// accountRecoveryAtMs is TS accountRecoveryAtMs (platform-state/state.ts):
+// the three-level recovery moment for one account's quota probe, current time
+// nowMs passed in (TS: now = Date.now()):
+//
+//  1. the plugin's own recoverAt (only >0 and >now — a past or missing
+//     moment is not a recovery time);
+//  2. the exhausted windows' resetsAt (remainingPercent==0 windows, the
+//     latest resetsAt > now — TS exhaustedPlanWindowEndsAt: a window with room
+//     left has an expiry boundary, not a recovery time);
+//  3. the cooldown table's untilMs (cooldown end is when the account really
+//     works again, > now);
+//  4. none of the three: 0 (unknown — never fabricate a duration).
+func accountRecoveryAtMs(accountID string, probe *quotaProbeRow, cooldowns map[string]store.CooldownRow, nowMs int64) int64 {
+	if probe != nil && probe.RecoverAtMs > 0 && probe.RecoverAtMs > nowMs {
+		return probe.RecoverAtMs
+	}
+	var windowEnd int64
+	if probe != nil && probe.TokenPlan != nil {
+		for _, w := range probe.TokenPlan.Windows {
+			if w.RemainingPercent <= 0 && w.ResetsAt > nowMs && w.ResetsAt > windowEnd {
+				windowEnd = w.ResetsAt
+			}
+		}
+	}
+	if windowEnd > 0 {
+		return windowEnd
+	}
+	if cooldowns != nil {
+		if cd, ok := cooldowns[accountID]; ok && cd.UntilMs > nowMs {
+			return cd.UntilMs
+		}
+	}
+	return 0
+}
+
+// quotaExhausted is design §3.3's generic out-of-credits judgement over one
+// account's quota probe (the Go landing of TS's per-kind outOfCredits):
+//
+//   - state ∈ {no_quota, blocked} → exhausted (the plugin concluded it);
+//   - tokenPlan present AND balance not positive (available <= 0 or nil) AND
+//     every window remainingPercent <= 0 → exhausted (minimax plan bottomed
+//     out with no fallback balance);
+//   - balance present AND available <= 0 → exhausted (workbuddy/zcode empty
+//     buckets, tokenrhythm wallet drained);
+//   - everything else (including unknown/missing — "don't know" is not
+//     "exhausted") → not exhausted.
+func quotaExhausted(probe *quotaProbeRow) bool {
+	if probe == nil {
+		return false
+	}
+	switch probe.State {
+	case "no_quota", "blocked":
+		return true
+	}
+	if probe.TokenPlan != nil {
+		balancePositive := probe.Balance != nil && probe.Balance.Available > 0
+		allWindowsEmpty := true
+		for _, w := range probe.TokenPlan.Windows {
+			if w.RemainingPercent > 0 {
+				allWindowsEmpty = false
+				break
+			}
+		}
+		if !balancePositive && allWindowsEmpty {
+			return true
+		}
+	}
+	if probe.Balance != nil && probe.Balance.Available <= 0 {
+		return true
+	}
+	return false
 }
 
 // quotaConclusionOf is TS quotaConclusionOf reduced to stored facts:
@@ -427,13 +473,15 @@ func quotaMessageOf(row store.ProviderRow, probe *quotaProbeRow) *adminv1.Upstre
 // the probe row the snapshot sweeper writes — without it, this row
 // reports no quota cell at all (TS: 没结论才不报).
 func (s *service) quotaConclusionOf(ctx context.Context, st benefitsStore, row store.ProviderRow, probe *quotaProbeRow) *adminv1.UpstreamQuota {
-	if probe != nil && (probe.Balance != nil || probe.Credits != nil || probe.TokenPlan != nil) {
-		return quotaMessageOf(row, probe)
+	cooldowns, _ := st.Cooldowns(ctx)
+	if probe != nil && (probe.Balance != nil || probe.TokenPlan != nil) {
+		return quotaMessageOf(row, probe, cooldowns, time.Now().UnixMilli())
 	}
 	// No numbers: answer a conclusion row when one is computable.
 	if probe != nil {
-		return quotaMessageOf(row, probe)
+		return quotaMessageOf(row, probe, cooldowns, time.Now().UnixMilli())
 	}
+	// No numbers: answer a conclusion row when one is computable.
 	if !s.accountHasInferenceCredential(ctx, row.ID) {
 		// 没填凭据：六种结论里的一种，面板照状态说话。
 		return &adminv1.UpstreamQuota{
@@ -472,8 +520,9 @@ func (s *service) GetBalance(
 	withNumbers := map[string]bool{}
 	for _, row := range rows {
 		probe := quotaProbeOf(ctx, st, row.ID)
-		if probe != nil && (probe.Balance != nil || probe.Credits != nil || probe.TokenPlan != nil) {
-			quotas = append(quotas, quotaMessageOf(row, probe))
+		if probe != nil && (probe.Balance != nil || probe.TokenPlan != nil) {
+			cooldowns, _ := st.Cooldowns(ctx)
+			quotas = append(quotas, quotaMessageOf(row, probe, cooldowns, time.Now().UnixMilli()))
 			withNumbers[row.ID] = true
 		}
 	}

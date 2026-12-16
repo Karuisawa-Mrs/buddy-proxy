@@ -4,8 +4,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
+  BalanceSummarySchema,
   BeginLoginResponseSchema,
-  CreditSummarySchema,
   CredentialSchema,
   DeleteAccountResponseSchema,
   GetLoginStatusResponseSchema,
@@ -56,10 +56,11 @@ function account(
     status: 'usable',
     credentialCount: 1,
     quota: create(UpstreamQuotaSchema, {
-      credits: create(CreditSummarySchema, {
+      balance: create(BalanceSummarySchema, {
+        available: 1200,
+        unit: 'credits',
         total: 2000,
         used: 800,
-        remaining: 1200,
       }),
     }),
   }
@@ -166,8 +167,8 @@ describe('平台下的账号', () => {
     // 凭据数由后端给。
     expect(within(row).getByText('1')).toBeInTheDocument()
     // 额度分三种，点数不写成钱。
-    expect(screen.getByText('积分')).toBeInTheDocument()
-    expect(screen.getByText('剩 1,200 点')).toBeInTheDocument()
+    expect(screen.getByText('余额')).toBeInTheDocument()
+    expect(screen.getByText('1,200 点')).toBeInTheDocument()
   })
 
   it('后端说了账号为什么不可用，就照它的话显示', async () => {
@@ -776,7 +777,7 @@ describe('账号的排序赋值', () => {
     ])
     // 排序期间只给账号名与 id：状态、额度、开关那些列都不摆。
     expect(screen.queryByText('已登录')).not.toBeInTheDocument()
-    expect(screen.queryByText('积分')).not.toBeInTheDocument()
+    expect(screen.queryByText('余额')).not.toBeInTheDocument()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
 
     stubRowGeometry()

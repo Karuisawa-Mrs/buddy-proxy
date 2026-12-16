@@ -250,11 +250,14 @@ function quotasViews(upstreamId, accountId, quota) {
     {
       upstreamId,
       accountId,
-      credits: {
+      balance: {
+        available: remaining,
         total,
         used,
-        remaining,
+        unit,
         lots,
+        nextExpiryAt: 0,
+        expiring: 0,
         note: `资源包：${quota.respacks.length} 项，剩 ${remaining} ${unit}`,
       },
     },

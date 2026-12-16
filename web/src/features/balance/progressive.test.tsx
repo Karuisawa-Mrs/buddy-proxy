@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
-  CreditSummarySchema,
+  BalanceSummarySchema,
   GetBalanceResponseSchema,
   ListUpstreamsResponseSchema,
   UpstreamQuotaSchema,
@@ -25,7 +25,12 @@ function quotaFor(upstreamId: string, accountId: string) {
   return create(UpstreamQuotaSchema, {
     upstreamId,
     accountId,
-    credits: create(CreditSummarySchema, { total: 100, used: 0, remaining: 100 }),
+    balance: create(BalanceSummarySchema, {
+      available: 100,
+      unit: 'credits',
+      total: 100,
+      used: 0,
+    }),
   })
 }
 

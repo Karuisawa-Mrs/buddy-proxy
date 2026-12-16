@@ -710,6 +710,8 @@ export const en: Record<keyof typeof zh, string> = {
   'balance.windowGeneral': 'General',
   'balance.windowInterval': '5 hours',
   'balance.windowWeekly': 'Weekly',
+  'balance.windowMonthly': 'This month',
+  'balance.windowN': 'Window {{n}}',
   'balance.windowFallback': 'Quota window',
   'balance.waitRefresh': 'Due now, waiting for refresh',
   'balance.leftMinutes': '{{count}} min left',

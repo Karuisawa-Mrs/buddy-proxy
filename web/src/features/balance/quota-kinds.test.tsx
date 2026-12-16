@@ -5,8 +5,6 @@ import userEvent from '@testing-library/user-event'
 import {
   BalanceLotSchema,
   BalanceSummarySchema,
-  CreditLotSchema,
-  CreditSummarySchema,
   GetBalanceResponseSchema,
   ListUpstreamsResponseSchema,
   type UpstreamQuota,
@@ -54,13 +52,14 @@ describe('额度按种类渲染', () => {
       create(UpstreamQuotaSchema, {
         upstreamId: 'qoder-cn',
         accountId: 'qoder-cn',
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 1200,
+          unit: 'credits',
           total: 2000,
           used: 800,
-          remaining: 1200,
           note: '每天 100 点，连签 3 天',
           lots: [
-            create(CreditLotSchema, {
+            create(BalanceLotSchema, {
               id: 'credit-1',
               sourceLabel: '套餐额度',
               remaining: 1200,
@@ -74,7 +73,7 @@ describe('额度按种类渲染', () => {
 
     const detail = await openPlatform(client, 'qoder-cn')
 
-    expect(within(detail).getByText('积分')).toBeInTheDocument()
+    expect(within(detail).getByText('余额')).toBeInTheDocument()
     // 剩余、总额、已用都是点数。
     expect(within(detail).getAllByText('1,200 点').length).toBeGreaterThan(0)
     expect(within(detail).getByText('2,000 点')).toBeInTheDocument()
@@ -93,17 +92,18 @@ describe('额度按种类渲染', () => {
       create(UpstreamQuotaSchema, {
         upstreamId: 'workbuddy-cn',
         accountId: 'workbuddy-cn',
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 42,
+          unit: 'credits',
           total: 0,
           used: 0,
-          remaining: 42,
         }),
       }),
     ])
 
     const detail = await openPlatform(client, 'workbuddy-cn')
 
-    expect(within(detail).getByText('积分')).toBeInTheDocument()
+    expect(within(detail).getByText('余额')).toBeInTheDocument()
     // 平台只报剩余、不报总额（total 为 0）的时候，那个余量是唯一有信息量的
     // 数字，藏起来就只剩一句没有信息的话了。所以照旧显示。
     expect(within(detail).getAllByText('42 点').length).toBeGreaterThan(0)
@@ -112,15 +112,16 @@ describe('额度按种类渲染', () => {
     expect(within(detail).queryByText('已用')).not.toBeInTheDocument()
   })
 
-  it('余量是 0：摆出「剩余 0 点」，note 也在', async () => {
+  it('余量是 0：摆出「可用 0 点」，note 也在', async () => {
     const client = clientWith('workbuddy-cn', [
       create(UpstreamQuotaSchema, {
         upstreamId: 'workbuddy-cn',
         accountId: 'workbuddy-cn',
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 0,
+          unit: 'credits',
           total: 0,
           used: 0,
-          remaining: 0,
           note: '已领到「X」，23:00 生效',
         }),
       }),
@@ -130,7 +131,7 @@ describe('额度按种类渲染', () => {
 
     // 服务端给了这一份额度，问过了，余量就是 0：摆在面上是诚实的。
     // 藏掉它等于把「知道是 0」又打回「不知道」。
-    expect(detail).toHaveTextContent('剩余 0 点')
+    expect(detail).toHaveTextContent('可用 0 点')
     // 总额和已用是平台没给的说法，不硬凑。
     expect(within(detail).queryByText('总额')).not.toBeInTheDocument()
     expect(within(detail).queryByText('已用')).not.toBeInTheDocument()
@@ -140,21 +141,20 @@ describe('额度按种类渲染', () => {
     ).toBeInTheDocument()
   })
 
-  it('余额账号显示钱、明细、最早到期和会过期的那部分', async () => {
+  it('余额账号显示钱、明细和最早到期', async () => {
     const client = clientWith('tokenrhythm', [
       create(UpstreamQuotaSchema, {
         upstreamId: 'tokenrhythm',
         accountId: 'tokenrhythm:1',
         balance: create(BalanceSummarySchema, {
-          availableCny: 42.5,
-          currency: 'CNY',
+          available: 42.5,
+          unit: 'CNY',
           nextExpiryAt: EXPIRES_AT,
-          expiringCny: 10,
           lots: [
             create(BalanceLotSchema, {
               id: 'balance-1',
               sourceLabel: '新人活动',
-              remainingCny: 42.5,
+              remaining: 42.5,
               expiresAt: EXPIRES_AT,
               status: 'active',
             }),
@@ -168,8 +168,6 @@ describe('额度按种类渲染', () => {
     expect(within(detail).getByText('最早到期')).toBeInTheDocument()
     expect(within(detail).getByText('余额')).toBeInTheDocument()
     expect(within(detail).getAllByText('¥42.50').length).toBeGreaterThan(0)
-    expect(within(detail).getByText('会过期的那部分')).toBeInTheDocument()
-    expect(within(detail).getByText('¥10.00')).toBeInTheDocument()
     expect(within(detail).getByText('balance-1')).toBeInTheDocument()
   })
 
@@ -178,22 +176,26 @@ describe('额度按种类渲染', () => {
       create(UpstreamQuotaSchema, {
         upstreamId: 'tokenrhythm',
         accountId: 'tokenrhythm:1',
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 1200,
+          unit: 'credits',
           total: 1200,
           used: 0,
-          remaining: 1200,
         }),
+      }),
+      create(UpstreamQuotaSchema, {
+        upstreamId: 'tokenrhythm',
+        accountId: 'tokenrhythm:2',
         balance: create(BalanceSummarySchema, {
-          availableCny: 42.5,
-          currency: 'CNY',
+          available: 42.5,
+          unit: 'CNY',
         }),
       }),
     ])
 
     const detail = await openPlatform(client, 'tokenrhythm')
 
-    expect(within(detail).getByText('积分')).toBeInTheDocument()
-    expect(within(detail).getByText('余额')).toBeInTheDocument()
+    expect(within(detail).getAllByText('余额').length).toBeGreaterThan(0)
     // 两个数都在。
     expect(within(detail).getAllByText('1,200 点').length).toBeGreaterThan(0)
     expect(within(detail).getAllByText('¥42.50').length).toBeGreaterThan(0)
@@ -220,8 +222,13 @@ describe('额度按种类渲染', () => {
  * 光看 id 认不出是哪个账号：同一个平台下几个账号的 id 都是序号。
  */
 describe('明细里的账号写名字', () => {
-  function credits() {
-    return create(CreditSummarySchema, { total: 100, used: 0, remaining: 100 })
+  function balance() {
+    return create(BalanceSummarySchema, {
+      available: 100,
+      unit: 'credits',
+      total: 100,
+      used: 0,
+    })
   }
 
   it('有名字：写名字，副行补账号 id', async () => {
@@ -230,7 +237,7 @@ describe('明细里的账号写名字', () => {
         upstreamId: 'minimax',
         accountId: '8',
         accountName: 'Token Plan',
-        credits: credits(),
+        balance: balance(),
       }),
     ])
 
@@ -249,7 +256,7 @@ describe('明细里的账号写名字', () => {
         upstreamId: 'qoder-cn',
         accountId: 'qoder-cn',
         accountName: 'Sync Bot',
-        credits: credits(),
+        balance: balance(),
       }),
     ])
 
@@ -267,7 +274,7 @@ describe('明细里的账号写名字', () => {
         upstreamId: 'minimax',
         accountId: '8',
         accountName: '',
-        credits: credits(),
+        balance: balance(),
       }),
     ])
 

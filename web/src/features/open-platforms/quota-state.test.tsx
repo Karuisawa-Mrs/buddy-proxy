@@ -2,7 +2,7 @@ import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import {
-  CreditSummarySchema,
+  BalanceSummarySchema,
   UpstreamQuotaSchema,
   UpstreamSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -66,16 +66,17 @@ describe('额度那一栏按结论说', () => {
     render(
       facts({
         quotaState: 'ok',
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 1200,
+          unit: 'credits',
           total: 2000,
           used: 800,
-          remaining: 1200,
         }),
       })
     )
 
     expect(screen.getByText('额度：七牛门户')).toBeInTheDocument()
-    expect(screen.getByText('剩 1,200 点')).toBeInTheDocument()
+    expect(screen.getByText('1,200 点')).toBeInTheDocument()
     expect(screen.queryByText('额度用尽')).not.toBeInTheDocument()
     expect(screen.queryByText('未知')).not.toBeInTheDocument()
   })
@@ -184,10 +185,11 @@ describe('额度那一栏按结论说', () => {
     render(
       facts({
         quotaState: '',
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 1200,
+          unit: 'credits',
           total: 2000,
           used: 800,
-          remaining: 1200,
         }),
       })
     )
@@ -195,7 +197,7 @@ describe('额度那一栏按结论说', () => {
     // 套餐额度/积分/余额这几样在插件之外的老路径上，`quota_state` 是空的 ——
     // 数字是服务端给的，不能因为没有状态名就丢掉。
     expect(screen.getByText('额度：七牛门户')).toBeInTheDocument()
-    expect(screen.getByText('剩 1,200 点')).toBeInTheDocument()
+    expect(screen.getByText('1,200 点')).toBeInTheDocument()
   })
 })
 
@@ -219,10 +221,11 @@ describe('登记表没到手', () => {
       facts(
         {
           quotaState: 'ok',
-          credits: create(CreditSummarySchema, {
+          balance: create(BalanceSummarySchema, {
+            available: 1200,
+            unit: 'credits',
             total: 2000,
             used: 800,
-            remaining: 1200,
           }),
         },
         { id: '', label: '' }
@@ -230,7 +233,7 @@ describe('登记表没到手', () => {
     )
 
     expect(screen.queryByText(/额度：/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/剩 1,200 点/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/1,200 点/)).not.toBeInTheDocument()
   })
 })
 

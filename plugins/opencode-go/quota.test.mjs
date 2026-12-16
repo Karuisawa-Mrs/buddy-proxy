@@ -208,18 +208,21 @@ test("③ quotaProbe 三窗百分比与 resetsAt 毫秒", async () => {
   // fiveHour: round(89062297/1200000000*100) = round(7.418...) = 7
   assert.deepEqual(windows[0], {
     label: "5 小时",
-    usedPercent: 7,
-    resetsAtMs: Date.parse("2026-12-15T14:00:00.000Z"),
+    kind: "interval",
+    remainingPercent: 93,
+    resetsAt: Date.parse("2026-12-15T14:00:00.000Z"),
   });
   assert.deepEqual(windows[1], {
     label: "本周",
-    usedPercent: 25,
-    resetsAtMs: Date.parse("2026-12-21T00:00:00.000Z"),
+    kind: "weekly",
+    remainingPercent: 75,
+    resetsAt: Date.parse("2026-12-21T00:00:00.000Z"),
   });
   assert.deepEqual(windows[2], {
     label: "本月",
-    usedPercent: 30,
-    resetsAtMs: Date.parse("2027-01-01T00:00:00.000Z"),
+    kind: "monthly",
+    remainingPercent: 70,
+    resetsAt: Date.parse("2027-01-01T00:00:00.000Z"),
   });
   // 出站面：go/status、Bearer、x-org-id、UA（设计 3.5/3.6）。
   assert.equal(seen[0].url, "https://opencode.ai/console/api/go/status");
@@ -369,5 +372,6 @@ test("⑥ 403 blocked 透传 required_scope、503 unknown、limit 0 跳过该窗
   const windows = pOk.views[0].tokenPlan.windows;
   assert.equal(windows.length, 1);
   assert.equal(windows[0].label, "本周");
-  assert.equal(windows[0].usedPercent, 10);
+  assert.equal(windows[0].kind, "weekly");
+  assert.equal(windows[0].remainingPercent, 90);
 });

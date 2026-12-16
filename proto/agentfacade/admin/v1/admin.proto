@@ -213,23 +213,22 @@ message CredentialStatus {
 
 // 一个上游账号上的额度。
 //
-// 三样东西，各是各的，**不能相加**：
+// 两格数字面，各是各的，**不能相加**：
 //
-//   balance     余额（钱）。只有中转站这类平台才有。
-//   credits     积分（点数）。Qoder、WorkBuddy、SenseNova 这类。
-//   token_plan  套餐额度（按窗口的百分比）。MiniMax 的 coding plan。
+//   balance     数值面：钱或积分（统一成一份，见 BalanceSummary，unit 说单位）。
+//   token_plan  套餐额度（按窗口的百分比）。
 //
 // 后端把能拿到的都放上来，前端按有哪个显示哪个：有 token_plan 就显示
-// token_plan，没有就显示积分，有余额就另外显示余额。
+// token_plan，没有就显示 balance（钱与积分同格，unit 区分）。
 message UpstreamQuota {
   // 这个额度属于哪个上游。
   string upstream_id = 1;
   // 属于哪个账号。同一个上游可能有多个账号（TokenRhythm 每个租户一条）。
   string account_id = 2;
-  // 余额（钱）。
+  // 数值面：钱的余额或积分（unit 说单位）。
   BalanceSummary balance = 3;
-  // 积分（点数）。
-  CreditSummary credits = 4;
+  reserved 4;
+  reserved "credits";
   // 套餐额度（按窗口的百分比）。
   TokenPlan token_plan = 5;
   // 这一次问额度的结论，原样透出插件给的状态：ok / no_quota / blocked /
@@ -244,61 +243,53 @@ message UpstreamQuota {
   string account_name = 9;
 }
 
-// 余额：钱。同一平台的多个账号可以合并。
+// 数值面：钱与积分统一成一份（unit 说单位）。同一平台的多个账号可以合并。
 message BalanceSummary {
-  double available_cny = 1;
-  string currency = 2;
-  // 每一笔赠金。
+  // 还剩多少（钱的 CNY 数或积分的点数）。
+  double available = 1;
+  // 计量单位：CNY / USD / credits（插件自报，面板原样显示）。
+  string unit = 2;
+  // 每一笔赠金、签到批、活动池、资源包、额度桶、账本组。
   repeated BalanceLot lots = 3;
   // 平台给的到期指针：最早到期的赠金是哪一批。
   // Unix 毫秒。
   int64 next_expiry_at = 4;
-  double expiring_cny = 5;
+  reserved 5;
+  reserved "expiring_cny";
+  // 总额；平台不报总额时按 remaining（0 不作答，与现行 credits 同口径）。
+  double total = 6;
+  // 已用多少。
+  double used = 7;
+  // 给人看的一句话（平台名、窗口关系、RPM/TPM……）。空串 = 没有话要说。
+  string note = 8;
 }
 
-// 余额里的一笔：赠金、充值本金。
+// 数值面里的一笔：赠金、充值本金、签到批、活动池、资源包、额度桶、账本组。
 message BalanceLot {
   string id = 1;
   string source_label = 2;
-  double remaining_cny = 3;
+  double remaining = 3;
   // Unix 毫秒。
   int64 expires_at = 4;
   // 平台用 2099-12-31 标记「永不过期」，这里原样透出。
   string status = 5;
 }
 
-// 积分：点数。跟余额不是一回事。
-message CreditSummary {
-  // 总额、已用、还剩。剩下的是权威的数，前两个由平台报。
-  double total = 1;
-  double used = 2;
-  double remaining = 3;
-  // 明细：套餐额度、加油包、每日签到……
-  repeated CreditLot lots = 4;
-  // 一句话说明，比如「每天 100 点，连签 3 天」。
-  string note = 5;
-}
-
-// 积分里的一笔。
-message CreditLot {
-  string id = 1;
-  string source_label = 2;
-  double remaining = 3;
-  // Unix 毫秒。
-  int64 expires_at = 4;
-  string status = 5;
-}
-
-// 套餐额度的一个窗口。
+// 积分面（CreditSummary / CreditLot）已并入 BalanceSummary（设计稿 3.1a）：
+// 数值结构同形，unit 说单位。字段号区间不再复用——CreditSummary 占 1-5，
+// CreditLot 占 1-5。
+// 套餐额度的一个窗口（条目化：一窗一条目，各带 kind）。
 message TokenPlanWindow {
-  // general / video。
+  // 模型名 / 池名 / 自由文本；认不出的前端原样显示。
   string label = 1;
-  // 这个窗口里还剩多少个百分点。
-  int32 interval_percent = 2;
-  int32 weekly_percent = 3;
-  // Unix 毫秒。
-  int64 interval_ends_at = 4;
-  int64 weekly_ends_at = 5;
+  reserved 2 to 5;
+  reserved "interval_percent", "weekly_percent", "interval_ends_at", "weekly_ends_at";
+  // interval | weekly | monthly | 其它（窗口身份证；未知原样显示）。
+  string kind = 6;
+  // 这个窗还剩多少个百分点（0..100；插件侧已算完）。
+  int32 remaining_percent = 7;
+  // Unix 毫秒；0 = 没给重置时刻。
+  int64 resets_at = 8;
 }
 
 // 套餐额度。

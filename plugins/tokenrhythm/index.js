@@ -496,24 +496,27 @@ function walletViews(upstreamId, accountId, status) {
   const lots = (status.credits?.list ?? []).map((lot) => ({
     id: lot.id,
     sourceLabel: lot.sourceLabel || lot.source,
-    remainingCny: Number(lot.remainingCny ?? 0),
+    remaining: Number(lot.remainingCny ?? 0),
     expiresAt: parseAt(lot.expiresAt),
     status: lot.status || "",
   }));
   const nextExpiryAt = parseAt(status.credits?.summary?.nextExpiryAt);
-  const expiringCny = lots
+  const expiring = lots
     .filter((lot) => lot.expiresAt > 0 && lot.expiresAt < PERMANENT_AT)
-    .reduce((sum, lot) => sum + lot.remainingCny, 0);
+    .reduce((sum, lot) => sum + lot.remaining, 0);
   return [
     {
       upstreamId,
       accountId,
       balance: {
-        availableCny: Number(wallet.availableCny ?? 0),
-        currency: wallet.currency || "CNY",
+        available: Number(wallet.availableCny ?? 0),
+        total: Number(wallet.availableCny ?? 0),
+        used: 0,
+        unit: wallet.currency || "CNY",
         lots,
         nextExpiryAt: Number.isFinite(nextExpiryAt) ? nextExpiryAt : 0,
-        expiringCny,
+        expiring,
+        note: "TokenRhythm 钱包余额",
       },
     },
   ];

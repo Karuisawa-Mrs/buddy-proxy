@@ -720,44 +720,123 @@ async function fetchTokenPlan(host, token, region) {
   }
 }
 
-// health 钩子（TS health.ts minimaxHealth.refresh 的平移，顺序照 TS：
-// 明细与判定值同源一发 → 余额 → 套餐 → 积分开关）。
-export async function health(accountRef) {
+// quotaProbe 钩子（TS kind.ts minimaxQuotas/outOfCredits/recoverAt 的平移，统一形状 §3.1）。
+// health 退役：老 health 导出删除，额度面走 quotaProbe。
+function makeProbe(state, message, extra = {}) {
+  return {
+    state,
+    views: extra.views ?? [],
+    recoverAt: extra.recoverAt ?? null,
+    message,
+  };
+}
+
+const isoMs = (v) => (typeof v === "number" && Number.isFinite(v) ? v : v ? Date.parse(String(v)) : 0);
+
+function minimaxBalanceView(balanceValue, ledger, region) {
+  const lots = (ledger ?? [])
+    .filter((lot) => !isLotExpired(lot.expireAtMs, Date.now()))
+    .map((lot, index) => ({
+      id: `minimax-credit-${index}`,
+      sourceLabel: Number(lot.creditType) === 2 ? "签到积分" : "账户积分",
+      remaining: num(lot.remaining),
+      expiresAt: num(lot.expireAtMs),
+      status: num(lot.remaining) > 0 ? "有效" : "已用完",
+    }));
+  const nextExpiryAt = lots
+    .map((lot) => lot.expiresAt)
+    .filter((at) => at > 0)
+    .sort((a, b) => a - b)[0] ?? 0;
+  const expiring = lots
+    .filter((lot) => lot.expiresAt > 0)
+    .reduce((sum, lot) => sum + lot.remaining, 0);
+  return {
+    available: num(balanceValue?.available),
+    total: num(balanceValue?.available),
+    used: 0,
+    unit: regionKeyOf(region) === "en" ? "USD" : "CNY",
+    lots,
+    nextExpiryAt,
+    expiring,
+    note: "MiniMax 钱包余额 + 签到积分",
+  };
+}
+
+function minimaxTokenPlanView(planValue) {
+  const rows = Array.isArray(planValue?.windows) ? planValue.windows : [];
+  return rows
+    .filter((row) => String(row?.model ?? "").trim().toLowerCase() !== "video")
+    .flatMap((row) => [
+      {
+        label: String(row?.model ?? ""),
+        kind: "interval",
+        remainingPercent: Math.round(num(row?.intervalPercent)),
+        resetsAt: isoMs(row?.intervalEndsAt),
+      },
+      {
+        label: String(row?.model ?? ""),
+        kind: "weekly",
+        remainingPercent: Math.round(num(row?.weeklyPercent)),
+        resetsAt: isoMs(row?.weeklyEndsAt),
+      },
+    ]);
+}
+
+export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "minimax");
   const nowMs = host ? nowOf(host) : Date.now();
-  const missingCell = () => ({
-    balance: null,
-    tokenPlan: null,
-    balanceProbe: vendorMissing(host ?? { now: () => nowMs }),
-    tokenPlanProbe: vendorMissing(host ?? { now: () => nowMs }),
-    credits: null,
-    points: { amount: null, at: nowMs },
-    creditFallbackEnabled: { enabled: null, at: nowMs },
-  });
-  if (!host) return missingCell();
+  if (!host) return makeProbe("unknown", "宿主未绑定 host，无法查询 MiniMax 额度");
   try {
     const session = await loadSession(host, accountId);
-    if (!session) return missingCell();
+    if (!session) return makeProbe("missing", "还没有登录 MiniMax，无法查询额度");
     const cred = credentialOf(host, session);
     const region = await regionOf(host, cred.region);
     const ledger = await fetchLedger(host, cred.accessToken, region, nowOf(host));
     const balance = await fetchBalance(host, cred.accessToken, region);
     const tokenPlan = await fetchTokenPlan(host, cred.accessToken, region);
-    return {
-      balance: balance.state === "ok" ? balance.value : null,
-      tokenPlan: tokenPlan.state === "ok" ? tokenPlan.value : null,
-      balanceProbe: balance,
-      tokenPlanProbe: tokenPlan,
-      credits: ledger,
-      points: { amount: pointsFromLedger(ledger, nowOf(host)), at: nowOf(host) },
-      creditFallbackEnabled: { enabled: await fetchCreditFallback(host, cred.accessToken, region, nowOf(host)), at: nowOf(host) },
-    };
+
+    // 探针结论归状态：任一 unauthorized → unauthorized；任一 failed → unknown。
+    if (balance.state === "unauthorized" || tokenPlan.state === "unauthorized") {
+      const msg = balance.state === "unauthorized" ? balance.message : tokenPlan.message;
+      return makeProbe("unauthorized", msg);
+    }
+    if (balance.state === "failed" || tokenPlan.state === "failed") {
+      const msg = balance.state === "failed" ? balance.message : tokenPlan.message;
+      return makeProbe("unknown", `未能查询 MiniMax 额度：${msg}`);
+    }
+
+    const planWindows = tokenPlan.state === "ok" ? minimaxTokenPlanView(tokenPlan.value) : [];
+    const balanceValue = balance.state === "ok" ? balance.value : null;
+    const points = pointsFromLedger(ledger, nowOf(host));
+    const fallback = await fetchCreditFallback(host, cred.accessToken, region, nowOf(host));
+
+    // plan 见底判定（照 TS outOfCredits）：每个文本模型至少一窗见底，且（积分不足或开关关）→ no_quota。
+    // 逐模型两窗都见底才算 plan 见底（与 TS every(interval<=0 || weekly<=0) 同口径）。
+    const models = [];
+    for (let i = 0; i < planWindows.length; i += 2) {
+      const interval = planWindows[i];
+      const weekly = planWindows[i + 1];
+      if (interval && weekly) models.push(interval.remainingPercent <= 0 || weekly.remainingPercent <= 0);
+    }
+    const allSpent = models.length > 0 && models.every(Boolean);
+    const hasCredit = typeof points === "number" && points > 0 && fallback === true;
+    if (allSpent && !hasCredit) {
+      const views = [];
+      if (balanceValue) views.push({ balance: minimaxBalanceView(balanceValue, ledger, region) });
+      if (planWindows.length) views[0] = { ...(views[0] ?? {}), tokenPlan: { windows: planWindows } };
+      return makeProbe("no_quota", "MiniMax 套餐额度已用尽（积分不足或自动消耗开关关闭）", { views });
+    }
+
+    const views = [];
+    if (balanceValue) views.push({ balance: minimaxBalanceView(balanceValue, ledger, region) });
+    if (planWindows.length) views.push({ tokenPlan: { windows: planWindows } });
+    return makeProbe("ok", "MiniMax 额度已取到", { views });
   } catch (e) {
     try {
-      host.log?.warn?.(`[minimax] health ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
+      host.log?.warn?.(`[minimax] quotaProbe ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
     } catch {}
-    return missingCell();
+    return makeProbe("unknown", `查询 MiniMax 额度时抛出异常：${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -1589,5 +1668,4 @@ export async function benefits(accountRef) {
   return { upstream: providerId, ok: true, credits: points, signedIn: true, report, at: at() };
 }
 
-// §3 表里 quota 面本插件没有（MiniMax 额度走 health 快照格，无独立 quota 插件）——
-// 不导出 quotaProbe（缺省即没有）。kind.refresh 由宿主调度（见偏离条12）。
+// quota 面走 quotaProbe 导出（统一形状 §3.1，health 已退役）。kind.refresh 由宿主调度（见偏离条12）。

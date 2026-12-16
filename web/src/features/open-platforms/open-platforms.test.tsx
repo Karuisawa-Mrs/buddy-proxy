@@ -5,7 +5,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   AddPlatformResponseSchema,
-  CreditSummarySchema,
+  BalanceSummarySchema,
   DeletePlatformResponseSchema,
   ListAccountsResponseSchema,
   ListCredentialsResponseSchema,
@@ -947,10 +947,9 @@ describe('面板上的开放平台', () => {
           quotaPluginId: 'qiniu',
           quotaPluginLabel: '七牛云资源包',
           quota: create(UpstreamQuotaSchema, {
-            credits: create(CreditSummarySchema, {
-              total: 2000,
-              used: 800,
-              remaining: 1200,
+            balance: create(BalanceSummarySchema, {
+              available: 1200,
+              unit: 'credits',
             }),
           }),
         }),
@@ -986,7 +985,7 @@ describe('面板上的开放平台', () => {
     await screen.findByText('我的中转站')
     // 插件名与它算出来的值：名字是平台行带来的（服务端匹配好）。
     expect(screen.getByText('额度：七牛云资源包')).toBeInTheDocument()
-    expect(screen.getByText('剩 1,200 点')).toBeInTheDocument()
+    expect(screen.getByText('1,200 点')).toBeInTheDocument()
     // 「不知道」的那些格没有出现在这一行上。
     expect(screen.queryByText(/未知/)).not.toBeInTheDocument()
   })

@@ -3,9 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
+  BalanceLotSchema,
   BalanceSummarySchema,
-  CreditLotSchema,
-  CreditSummarySchema,
   GetBalanceResponseSchema,
   ListUpstreamsResponseSchema,
   TokenPlanSchema,
@@ -15,7 +14,7 @@ import {
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { BalancePage } from '@/features/balance/index'
 import { mergeQuotas } from '@/features/balance/platform-quotas'
-import { CreditLotsTable } from '@/features/balance/credit-lots'
+import { BalanceLotsTable } from '@/features/balance/balance-lots'
 import { TokenPlanPanel } from '@/features/balance/token-plan'
 import { mockAdminClient } from '@/test/mock-transport'
 import { renderWithClient } from '@/test/render'
@@ -29,7 +28,8 @@ const NEVER = BigInt(Date.UTC(2099, 11, 31))
 /**
  * 归并：同一账号的多条额度记录只渲染一张卡。
  *
- * 单位不同（套餐额度是百分点，积分是点数，余额是钱），所以归并不求和。
+ * 单位不同（套餐额度是百分点，余额是钱或积分），所以归并不求和；
+ * 余额同单位才相加，不同单位只取第一个带数的。
  */
 describe('额度归并', () => {
   it('把同一账号的两条记录并成一条，各取第一个带数的，不求和', () => {
@@ -38,10 +38,11 @@ describe('额度归并', () => {
         upstreamId: 'minimax',
         accountId: 'acc-1',
         tokenPlan: create(TokenPlanSchema, { windows: [] }),
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 60,
           total: 100,
           used: 40,
-          remaining: 60,
+          unit: 'credits',
         }),
       }),
       create(UpstreamQuotaSchema, {
@@ -51,28 +52,24 @@ describe('额度归并', () => {
           windows: [
             create(TokenPlanWindowSchema, {
               label: 'general',
-              intervalPercent: 80,
-              weeklyPercent: 40,
+              kind: 'interval',
+              remainingPercent: 80,
             }),
           ],
         }),
-        credits: create(CreditSummarySchema, {
+        balance: create(BalanceSummarySchema, {
+          available: 100,
           total: 200,
           used: 100,
-          remaining: 100,
-        }),
-        balance: create(BalanceSummarySchema, {
-          availableCny: 12.5,
-          currency: 'CNY',
+          unit: 'credits',
         }),
       }),
       create(UpstreamQuotaSchema, {
         upstreamId: 'qoder-cn',
         accountId: 'acc-2',
-        credits: create(CreditSummarySchema, {
-          total: 7,
-          used: 0,
-          remaining: 7,
+        balance: create(BalanceSummarySchema, {
+          available: 7,
+          unit: 'credits',
         }),
       }),
     ])
@@ -85,14 +82,83 @@ describe('额度归并', () => {
     expect(first.accountId).toBe('acc-1')
     // 套餐额度取第一个有窗口的那条。
     expect(first.tokenPlan?.windows).toHaveLength(1)
-    // 积分取第一个带数的那条，不相加（60 + 100 = 160）。
-    expect(first.credits?.remaining).toBe(60)
-    // 余额只有第二条有，取那一条。
-    expect(first.balance?.availableCny).toBe(12.5)
+    // 余额同单位：相加（60 + 100 = 160），不是只取第一个带数的。
+    expect(first.balance?.available).toBe(160)
+    expect(first.balance?.unit).toBe('credits')
 
     // 首次出现的顺序保留。
     expect(merged[1].upstreamId).toBe('qoder-cn')
     expect(merged[1].accountId).toBe('acc-2')
+  })
+
+  it('两个不同单位的余额不汇总：只取第一个带数的', () => {
+    const merged = mergeQuotas([
+      create(UpstreamQuotaSchema, {
+        upstreamId: 'tokenrhythm',
+        accountId: 'acc-1',
+        balance: create(BalanceSummarySchema, {
+          available: 12.5,
+          unit: 'CNY',
+        }),
+      }),
+      create(UpstreamQuotaSchema, {
+        upstreamId: 'tokenrhythm',
+        accountId: 'acc-1',
+        balance: create(BalanceSummarySchema, {
+          available: 99,
+          unit: 'USD',
+        }),
+      }),
+    ])
+
+    expect(merged).toHaveLength(1)
+    // 不同单位禁止相加：只取第一个带数的（CNY 那条）。
+    expect(merged[0].balance?.available).toBe(12.5)
+    expect(merged[0].balance?.unit).toBe('CNY')
+  })
+
+  it('同单位多条：lots 拼接、nextExpiryAt 取最早、unit/note 取首个非空', () => {
+    const merged = mergeQuotas([
+      create(UpstreamQuotaSchema, {
+        upstreamId: 'tokenrhythm',
+        accountId: 'acc-1',
+        balance: create(BalanceSummarySchema, {
+          available: 10,
+          unit: 'CNY',
+          lots: [
+            create(BalanceLotSchema, {
+              id: 'lot-1',
+              remaining: 10,
+              expiresAt: LATER,
+              status: 'active',
+            }),
+          ],
+          nextExpiryAt: LATER,
+          note: '',
+        }),
+      }),
+      create(UpstreamQuotaSchema, {
+        upstreamId: 'tokenrhythm',
+        accountId: 'acc-1',
+        balance: create(BalanceSummarySchema, {
+          available: 5,
+          unit: '',
+          lots: [],
+          nextExpiryAt: SOON,
+          note: '钱包备注',
+        }),
+      }),
+    ])
+
+    expect(merged).toHaveLength(1)
+    expect(merged[0].balance?.available).toBe(15)
+    // lots 拼接。
+    expect(merged[0].balance?.lots).toHaveLength(1)
+    // nextExpiryAt 取最早。
+    expect(merged[0].balance?.nextExpiryAt).toBe(SOON)
+    // unit 取首个非空，note 取首个非空。
+    expect(merged[0].balance?.unit).toBe('CNY')
+    expect(merged[0].balance?.note).toBe('钱包备注')
   })
 
   it('面板上同一账号只有一张卡', async () => {
@@ -108,19 +174,17 @@ describe('额度归并', () => {
             create(UpstreamQuotaSchema, {
               upstreamId: 'minimax',
               accountId: 'acc-1',
-              credits: create(CreditSummarySchema, {
-                total: 100,
-                used: 0,
-                remaining: 100,
+              balance: create(BalanceSummarySchema, {
+                available: 100,
+                unit: 'credits',
               }),
             }),
             create(UpstreamQuotaSchema, {
               upstreamId: 'minimax',
               accountId: 'acc-1',
-              credits: create(CreditSummarySchema, {
-                total: 200,
-                used: 0,
-                remaining: 200,
+              balance: create(BalanceSummarySchema, {
+                available: 200,
+                unit: 'credits',
               }),
             }),
           ],
@@ -139,27 +203,28 @@ describe('额度归并', () => {
 })
 
 /**
- * 积分批次：只留还有点的批次，按到期时间排。
+ * 余额批次：只留还有数的批次，按到期时间排。
  */
-describe('积分批次', () => {
-  it('不渲染已经没点的批次', () => {
+describe('余额批次', () => {
+  it('不渲染已经没数的批次', () => {
     render(
-      <CreditLotsTable
+      <BalanceLotsTable
         lots={[
-          create(CreditLotSchema, {
+          create(BalanceLotSchema, {
             id: 'lot-empty',
             remaining: 0,
             expiresAt: SOON,
             status: 'active',
           }),
-          create(CreditLotSchema, {
+          create(BalanceLotSchema, {
             id: 'lot-alive',
             remaining: 5,
             expiresAt: SOON,
             status: 'active',
           }),
         ]}
-      />,
+        unit='CNY'
+      />
     )
 
     expect(screen.queryByText('lot-empty')).toBeNull()
@@ -168,28 +233,29 @@ describe('积分批次', () => {
 
   it('按到期时间升序排，永不过期的排最后', () => {
     render(
-      <CreditLotsTable
+      <BalanceLotsTable
         lots={[
-          create(CreditLotSchema, {
+          create(BalanceLotSchema, {
             id: 'lot-never',
             remaining: 9,
             expiresAt: NEVER,
             status: 'active',
           }),
-          create(CreditLotSchema, {
+          create(BalanceLotSchema, {
             id: 'lot-late',
             remaining: 8,
             expiresAt: LATER,
             status: 'active',
           }),
-          create(CreditLotSchema, {
+          create(BalanceLotSchema, {
             id: 'lot-soon',
             remaining: 7,
             expiresAt: SOON,
             status: 'active',
           }),
         ]}
-      />,
+        unit='CNY'
+      />
     )
 
     const ids = screen
@@ -207,23 +273,23 @@ describe('积分批次', () => {
  */
 describe('套餐额度的重置时间', () => {
   it('百分比还有的时候也显示重置时间', () => {
-    const endsAt = BigInt(Date.now() + 3 * 60 * 60 * 1000)
+    const resetsAt = BigInt(Date.now() + 3 * 60 * 60 * 1000)
     render(
       <TokenPlanPanel
         windows={[
           create(TokenPlanWindowSchema, {
             label: 'general',
-            intervalPercent: 80,
-            weeklyPercent: 40,
-            intervalEndsAt: endsAt,
-            weeklyEndsAt: endsAt,
+            kind: 'interval',
+            remainingPercent: 80,
+            resetsAt,
           }),
         ]}
-      />,
+      />
     )
 
-    expect(screen.getAllByText(/重置：/)).toHaveLength(2)
-    expect(screen.getAllByText(/剩 \d+ 小时/)).toHaveLength(2)
+    // 每窗一个 meter。
+    expect(screen.getAllByText(/重置：/)).toHaveLength(1)
+    expect(screen.getAllByText(/剩 \d+%/)).toHaveLength(1)
   })
 
   it('平台没给重置时间的时候明说', () => {
@@ -232,14 +298,14 @@ describe('套餐额度的重置时间', () => {
         windows={[
           create(TokenPlanWindowSchema, {
             label: 'general',
-            intervalPercent: 80,
-            weeklyPercent: 40,
+            kind: 'weekly',
+            remainingPercent: 40,
           }),
         ]}
-      />,
+      />
     )
 
-    expect(screen.getAllByText('平台未给重置时间')).toHaveLength(2)
+    expect(screen.getAllByText('平台未给重置时间')).toHaveLength(1)
     expect(screen.queryByText(/重置：/)).toBeNull()
   })
 })

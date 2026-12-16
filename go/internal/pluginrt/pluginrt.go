@@ -99,7 +99,7 @@ type Capability string
 
 const (
 	CapForward    Capability = "forward"    // exports forward / forwardStream
-	CapQuota      Capability = "quota"      // exports quotaProbe or health
+	CapQuota      Capability = "quota"      // exports quotaProbe
 	CapCredential Capability = "credential" // exports credential
 	CapLogin      Capability = "login"      // exports loginFlow
 	CapModels     Capability = "models"     // exports models
@@ -123,7 +123,7 @@ func capabilitiesOf(exports []string) []Capability {
 		}
 	}
 	add(CapForward, "forward", "forwardStream")
-	add(CapQuota, "quotaProbe", "health")
+	add(CapQuota, "quotaProbe")
 	add(CapCredential, "credential")
 	add(CapLogin, "loginFlow")
 	add(CapModels, "models")

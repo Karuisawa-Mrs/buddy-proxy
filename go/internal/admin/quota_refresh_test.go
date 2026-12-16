@@ -53,13 +53,15 @@ export async function quotaProbe(accountRef) {
   return {
     state: "ok",
     message: "资源包：1 项",
+    message: "资源包：1 项",
     recoverAt: null,
     views: [
       {
         upstreamId: String(accountRef?.platform ?? ""),
         accountId,
-        credits: {
-          total: 100, used: 30, remaining: 70,
+        balance: {
+          available: 70, total: 100, used: 30,
+          unit: "credits",
           lots: [{ id: "l1", sourceLabel: "测试包", remaining: 70, expiresAt: 4102444800000, status: "active" }],
           note: "资源包：1 项",
         },
@@ -163,13 +165,13 @@ func TestQuotaRefreshWritesSnapshot(t *testing.T) {
 	if probe == nil {
 		t.Fatal("acct-ok 的 quota:<accountId> 快照没写")
 	}
-	if probe.Credits == nil || probe.Credits.Remaining != 70 {
-		t.Fatalf("credits 没读出来：%+v", probe.Credits)
+	if probe.Balance == nil || probe.Balance.Available != 70 {
+		t.Fatalf("balance 没读出来：%+v", probe.Balance)
 	}
 	row := store.ProviderRow{ID: "acct-ok", Platform: "testquota", Alias: "acct-ok"}
-	qm := quotaMessageOf(row, probe)
-	if qm.Credits == nil || qm.Credits.Remaining != 70 {
-		t.Fatalf("quotaMessageOf 读不出数字：%+v", qm.Credits)
+	qm := quotaMessageOf(row, probe, nil, time.Now().UnixMilli())
+	if qm.Balance == nil || qm.Balance.Available != 70 {
+		t.Fatalf("quotaMessageOf 读不出数字：%+v", qm.Balance)
 	}
 	if qm.QuotaState != "ok" {
 		t.Fatalf("state 应为 ok，实 %q", qm.QuotaState)

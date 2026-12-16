@@ -695,6 +695,8 @@ export const zh = {
   'balance.windowGeneral': '通用',
   'balance.windowInterval': '5 小时',
   'balance.windowWeekly': '每周',
+  'balance.windowMonthly': '本月窗',
+  'balance.windowN': '窗口 {{n}}',
   'balance.windowFallback': '额度窗口',
   'balance.waitRefresh': '已到时间，等待刷新',
   'balance.leftMinutes': '剩 {{count}} 分',

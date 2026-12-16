@@ -1,35 +1,28 @@
 import { useTranslation } from 'react-i18next'
 import type {
-  TokenPlanWindow,
   UpstreamQuota,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { BalanceLotsTable } from '@/features/balance/balance-lots'
-import { CreditLotsTable } from '@/features/balance/credit-lots'
-import {
-  INTERVAL_WINDOW_LABEL,
-  TokenPlanPanel,
-  WEEKLY_WINDOW_LABEL,
-  windowLabel,
-} from '@/features/balance/token-plan'
-import { formatDate, formatLocalMoment, formatMoney, formatPoints } from '@/lib/format'
+import { formatQuotaAmount } from '@/features/balance/platform-quotas'
+import { TokenPlanPanel } from '@/features/balance/token-plan'
+import { formatDate, formatLocalMoment } from '@/lib/format'
 import i18n from '@/lib/i18n'
 import type { zh } from '@/lib/i18n/catalogs/zh'
 import { cn } from '@/lib/utils'
 
 /**
- * 三样额度，各是各的。
+ * 两样额度，各是各的。
  *
  *   套餐额度  按窗口的百分比（MiniMax 的 coding plan）。
- *   积分      点数（Qoder、WorkBuddy、SenseNova）。
- *   余额      钱（中转站这类平台）。
+ *   余额      数值面：钱（中转站）或积分（Qoder、WorkBuddy、SenseNova），
+ *             unit 说清是哪种。
  *
  * **不能相加**：单位不同，加出来的数没有意义。
  *
- * 显示的规矩：有套餐额度就显示套餐额度，没有才显示积分；余额有就另外显示。
+ * 显示的规矩：有套餐额度就显示套餐额度；余额有就另外显示。
  */
 const QUOTA_LABELS = {
   tokenPlan: 'balance.labelTokenPlan',
-  credits: 'balance.labelCredits',
   balance: 'balance.labelBalance',
 } as const satisfies Record<string, keyof typeof zh>
 
@@ -47,7 +40,7 @@ type QuotaLine = {
 export function hasQuota(quota?: UpstreamQuota): boolean {
   if (!quota) return false
   if ((quota.tokenPlan?.windows?.length ?? 0) > 0) return true
-  return Boolean(quota.credits) || Boolean(quota.balance)
+  return Boolean(quota.balance)
 }
 
 /**
@@ -98,9 +91,8 @@ export function quotaStateText(quota?: UpstreamQuota): string | null {
 /**
  * 这个额度里有哪几样。
  *
- * 套餐额度优先：它和积分都是「还剩多少」，但单位不一样，不并列显示。
- *
  * 套餐额度的每个窗口各占一行 —— 挤成一行太长，表格里会顶出去。
+ * 余额是另外一样，有就单独显示，跟套餐额度不叠加、不换算。
  */
 function quotaLines(quota?: UpstreamQuota): QuotaLine[] {
   if (!quota) return []
@@ -111,48 +103,22 @@ function quotaLines(quota?: UpstreamQuota): QuotaLine[] {
     windows.forEach((window, index) => {
       lines.push({
         label: index === 0 ? i18n.t(QUOTA_LABELS.tokenPlan) : '',
-        value: tokenPlanLine(window),
+        value: i18n.t('balance.remainingShort', {
+          value: `${window.remainingPercent}%`,
+        }),
       })
-    })
-  } else if (quota.credits) {
-    // 服务端给了这一份额度，余量是多少就摆多少。问过了就是问过了：
-    // 「问不到」是压根不返回这一份额度，不是一份余量为 0 的额度。
-    lines.push({
-      label: i18n.t(QUOTA_LABELS.credits),
-      value: i18n.t('balance.creditRemaining', {
-        value: formatPoints(quota.credits.remaining),
-      }),
     })
   }
 
-  // 余额是另外一样，有就单独显示，不跟上面那行加起来。
+  // 余额是另外一样，有就单独显示，不跟套餐额度加起来。
   if (quota.balance) {
     lines.push({
       label: i18n.t(QUOTA_LABELS.balance),
-      value: formatMoney(
-        quota.balance.availableCny,
-        quota.balance.currency
-      ),
+      value: formatQuotaAmount(quota.balance.available, quota.balance.unit),
     })
   }
 
   return lines
-}
-
-/** 套餐额度的一个窗口：5 小时窗口和每周窗口各剩多少。 */
-function tokenPlanLine(window: TokenPlanWindow): string {
-  const name = windowLabel(window.label)
-  const parts = [
-    i18n.t('balance.windowRemaining', {
-      label: INTERVAL_WINDOW_LABEL(),
-      percent: window.intervalPercent,
-    }),
-    i18n.t('balance.windowRemaining', {
-      label: WEEKLY_WINDOW_LABEL(),
-      percent: window.weeklyPercent,
-    }),
-  ]
-  return name ? `${name}：${parts.join(' · ')}` : parts.join(' · ')
 }
 
 /**
@@ -160,8 +126,8 @@ function tokenPlanLine(window: TokenPlanWindow): string {
  *
  * 表格里、上游列表里用这个：每样一行，标上名字，看得出单位不一样。
  *
- * 这里只给一个主额度：有套餐额度就显示套餐额度，没有才显示积分；余额有就
- * 另外一行。三样不叠加、不换算、不求和。
+ * 这里只给主额度：有套餐额度就显示套餐额度；余额有就另外一行。两样不叠加、
+ * 不换算、不求和。
  */
 export function QuotaSummary({
   quota,
@@ -188,7 +154,7 @@ export function QuotaSummary({
           key={line.label}
           className={cn(
             'flex flex-wrap items-baseline gap-x-1 text-xs',
-            align === 'start' ? 'justify-start' : 'justify-end'
+            align === 'start' ? 'justify-start' : 'justify-end',
           )}
         >
           <span className='text-muted-foreground'>{line.label}</span>
@@ -224,15 +190,14 @@ export function NoQuotaNotice() {
 /**
  * 账号的额度，按种类分开渲染。
  *
- * 套餐额度给窗口，积分给点数，余额给钱。三段各自独立：不换算，不求和。
- *
- * 有哪样就渲染哪样，各自带自己的名字 —— 点数不会被写成钱，钱也不会被写成
- * 点数。真要有两样同时在（契约上它们是分开的字段），也是两段，不合并。
+ * 套餐额度给窗口，余额给数值面（钱或积分，unit 说清是哪种）。两段各自独立：
+ * 不换算，不求和。有哪样就渲染哪样，各自带自己的名字 —— 点数不会被写成钱，
+ * 钱也不会被写成点数。真要有两样同时在（契约上它们是分开的字段），也是两段，
+ * 不合并。
  */
 export function QuotaDetail({ quota }: { quota: UpstreamQuota }) {
   const { t } = useTranslation()
   const windows = quota.tokenPlan?.windows ?? []
-  const credits = quota.credits
   const balance = quota.balance
   // 没有数字的那一份（用尽 / 不能用 / 问不到）在这里也说得清，不留一个空面板。
   const state = quotaStateText(quota)
@@ -253,41 +218,6 @@ export function QuotaDetail({ quota }: { quota: UpstreamQuota }) {
         </section>
       ) : null}
 
-      {credits ? (
-        <section className='grid gap-3'>
-          <p className='text-sm font-medium'>{t(QUOTA_LABELS.credits)}</p>
-          <div className='flex flex-wrap gap-x-6 gap-y-1 text-sm'>
-            <span>
-              {t('balance.remaining')}{' '}
-              <span className='font-mono'>
-                {t('balance.points', { n: formatPoints(credits.remaining) })}
-              </span>
-            </span>
-            {/* 平台没报总额的时候不硬凑：总额和已用都是平台给的说法。 */}
-            {credits.total > 0 ? (
-              <>
-                <span>
-                  {t('balance.total')}{' '}
-                  <span className='font-mono'>
-                    {t('balance.points', { n: formatPoints(credits.total) })}
-                  </span>
-                </span>
-                <span>
-                  {t('balance.used')}{' '}
-                  <span className='font-mono'>
-                    {t('balance.points', { n: formatPoints(credits.used) })}
-                  </span>
-                </span>
-              </>
-            ) : null}
-          </div>
-          {credits.note ? (
-            <p className='text-xs text-muted-foreground'>{credits.note}</p>
-          ) : null}
-          <CreditLotsTable lots={credits.lots} />
-        </section>
-      ) : null}
-
       {balance ? (
         <section className='grid gap-3'>
           <p className='text-sm font-medium'>{t(QUOTA_LABELS.balance)}</p>
@@ -295,21 +225,35 @@ export function QuotaDetail({ quota }: { quota: UpstreamQuota }) {
             <span>
               {t('balance.available')}{' '}
               <span className='font-mono'>
-                {formatMoney(balance.availableCny, balance.currency)}
+                {formatQuotaAmount(balance.available, balance.unit)}
               </span>
             </span>
+            {/* 平台没报总额的时候不硬凑：总额和已用都是平台给的说法。 */}
+            {balance.total > 0 ? (
+              <>
+                <span>
+                  {t('balance.total')}{' '}
+                  <span className='font-mono'>
+                    {formatQuotaAmount(balance.total, balance.unit)}
+                  </span>
+                </span>
+                <span>
+                  {t('balance.used')}{' '}
+                  <span className='font-mono'>
+                    {formatQuotaAmount(balance.used, balance.unit)}
+                  </span>
+                </span>
+              </>
+            ) : null}
             <span>
               {t('balance.earliestExpiry')}{' '}
               <span className='font-mono'>{formatDate(balance.nextExpiryAt)}</span>
             </span>
-            <span>
-              {t('balance.expiringPart')}{' '}
-              <span className='font-mono'>
-                {formatMoney(balance.expiringCny, balance.currency)}
-              </span>
-            </span>
           </div>
-          <BalanceLotsTable lots={balance.lots} />
+          {balance.note ? (
+            <p className='text-xs text-muted-foreground'>{balance.note}</p>
+          ) : null}
+          <BalanceLotsTable lots={balance.lots} unit={balance.unit} />
         </section>
       ) : null}
     </div>

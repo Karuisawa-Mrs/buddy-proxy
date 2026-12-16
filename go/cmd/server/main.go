@@ -514,8 +514,9 @@ func expiryKeyOf(st *store.Store, c routing.Candidate, log *slog.Logger) (float6
 	var probe struct {
 		State   string `json:"state"`
 		Balance *struct {
-			NextExpiryAt int64   `json:"nextExpiryAt"`
-			ExpiringCny  float64 `json:"expiringCny"`
+			Lots []struct {
+				ExpiresAt int64 `json:"expiresAt"`
+			} `json:"lots"`
 		} `json:"balance"`
 	}
 	if err := json.Unmarshal([]byte(row.Data), &probe); err != nil {
@@ -524,11 +525,21 @@ func expiryKeyOf(st *store.Store, c routing.Candidate, log *slog.Logger) (float6
 	if probe.Balance == nil {
 		return 0, false
 	}
-	if probe.Balance.ExpiringCny > 0 && probe.Balance.NextExpiryAt > 0 {
-		return float64(probe.Balance.NextExpiryAt), true
+	// The key is the earliest expiring lot (small = expires sooner =
+	// picked sooner, TS orderByBalance); a balance with nothing
+	// expiring reads the far-future sentinel so it ranks behind every
+	// expiring one but ahead of unknowns.
+	earliest := int64(0)
+	for _, lot := range probe.Balance.Lots {
+		if lot.ExpiresAt > 0 && (earliest == 0 || lot.ExpiresAt < earliest) {
+			earliest = lot.ExpiresAt
+		}
 	}
-	// Nothing expiring (principal/credits): readable, ranks last
-	// among readables — ahead of unknown, behind every expiring.
+	if earliest > 0 {
+		return float64(earliest), true
+	}
+	// Nothing expiring: readable, ranks last among readables — ahead
+	// of unknown, behind every expiring.
 	return float64(permanentExpirySentinel), true
 }
 

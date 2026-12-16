@@ -48,20 +48,20 @@ import (
 // ── machine codes ──
 
 const (
-	codeModelNotGiven           = "MODEL_NOT_GIVEN"           // InvalidArgument
-	codeModelIDMissing          = "MODEL_ID_MISSING"          // InvalidArgument
-	codeModelIDDuplicate        = "MODEL_ID_DUPLICATE"        // InvalidArgument
-	codeModelHasNoTarget        = "MODEL_HAS_NO_TARGET"       // InvalidArgument
-	codeModelMissingUpstream    = "MODEL_MISSING_UPSTREAM"    // InvalidArgument
-	codeModelDuplicateTarget    = "MODEL_DUPLICATE_TARGET"    // InvalidArgument
-	codeModelNumberInvalid      = "MODEL_NUMBER_INVALID"      // InvalidArgument
-	codeModelNumberOutOfRange   = "MODEL_NUMBER_OUT_OF_RANGE" // InvalidArgument
-	codeModelCreditsInvalid     = "MODEL_CREDITS_INVALID"     // InvalidArgument
-	codeModelBillingInvalid     = "MODEL_BILLING_INVALID"     // InvalidArgument
-	codeOverrideListInvalid     = "MODEL_OVERRIDE_LIST_INVALID" // InvalidArgument
-	codeOverrideEntryInvalid    = "MODEL_OVERRIDE_ENTRY_INVALID" // InvalidArgument
-	codeOverrideWriteFailed     = "MODEL_OVERRIDE_WRITE_FAILED" // Internal
-	codeOverrideNotFound        = "MODEL_OVERRIDE_NOT_FOUND"  // NotFound
+	codeModelNotGiven         = "MODEL_NOT_GIVEN"              // InvalidArgument
+	codeModelIDMissing        = "MODEL_ID_MISSING"             // InvalidArgument
+	codeModelIDDuplicate      = "MODEL_ID_DUPLICATE"           // InvalidArgument
+	codeModelHasNoTarget      = "MODEL_HAS_NO_TARGET"          // InvalidArgument
+	codeModelMissingUpstream  = "MODEL_MISSING_UPSTREAM"       // InvalidArgument
+	codeModelDuplicateTarget  = "MODEL_DUPLICATE_TARGET"       // InvalidArgument
+	codeModelNumberInvalid    = "MODEL_NUMBER_INVALID"         // InvalidArgument
+	codeModelNumberOutOfRange = "MODEL_NUMBER_OUT_OF_RANGE"    // InvalidArgument
+	codeModelCreditsInvalid   = "MODEL_CREDITS_INVALID"        // InvalidArgument
+	codeModelBillingInvalid   = "MODEL_BILLING_INVALID"        // InvalidArgument
+	codeOverrideListInvalid   = "MODEL_OVERRIDE_LIST_INVALID"  // InvalidArgument
+	codeOverrideEntryInvalid  = "MODEL_OVERRIDE_ENTRY_INVALID" // InvalidArgument
+	codeOverrideWriteFailed   = "MODEL_OVERRIDE_WRITE_FAILED"  // Internal
+	codeOverrideNotFound      = "MODEL_OVERRIDE_NOT_FOUND"     // NotFound
 )
 
 const int32Max = 2147483647
@@ -110,15 +110,15 @@ type catalogModel struct {
 // billingShape is the loose billing carrier (TS ModelBilling): mode +
 // optional prices. Multipliers stay raw factors.
 type billingShape struct {
-	Mode               string
-	Currency           string
-	InputPerMillion    *float64
-	OutputPerMillion   *float64
+	Mode                string
+	Currency            string
+	InputPerMillion     *float64
+	OutputPerMillion    *float64
 	CacheReadPerMillion *float64
-	Credits            *float64
-	Multipliers        []float64
-	Unknown            bool
-	Overridden         bool
+	Credits             *float64
+	Multipliers         []float64
+	Unknown             bool
+	Overridden          bool
 }
 
 // catalogGroupsOf builds the per-platform catalog (TS catalogGroups):
@@ -204,13 +204,15 @@ func (s *service) pluginCatalogModels(ctx context.Context, kind string, row stor
 		return nil
 	}
 	var arr []struct {
-		ID              string   `json:"id"`
-		DisplayName     string   `json:"displayName"`
-		ContextWindow   *int64   `json:"contextWindow"`
-		MaxOutputTokens *int64   `json:"maxOutputTokens"`
-		Reasoning       *bool    `json:"reasoning"`
-		ToolCall        *bool    `json:"toolCall"`
-		EffortOptions   []string `json:"effortOptions"`
+		ID              string        `json:"id"`
+		DisplayName     string        `json:"displayName"`
+		ContextWindow   *int64        `json:"contextWindow"`
+		MaxOutputTokens *int64        `json:"maxOutputTokens"`
+		Reasoning       *bool         `json:"reasoning"`
+		ToolCall        *bool         `json:"toolCall"`
+		EffortOptions   []string      `json:"effortOptions"`
+		Billing         *billingShape `json:"billing"`
+		Credits         *float64      `json:"credits"`
 	}
 	if err := json.Unmarshal(raw, &arr); err != nil {
 		return nil
@@ -224,11 +226,13 @@ func (s *service) pluginCatalogModels(ctx context.Context, kind string, row stor
 		if display == "" {
 			display = m.ID
 		}
-		out = append(out, catalogModel{
+		cm := catalogModel{
 			ID: m.ID, DisplayName: display, ContextWindow: m.ContextWindow,
 			MaxOutputTokens: m.MaxOutputTokens, Reasoning: m.Reasoning,
 			ToolCall: m.ToolCall, EffortOptions: append([]string(nil), m.EffortOptions...),
-		})
+			Billing: m.Billing, Credits: m.Credits,
+		}
+		out = append(out, cm)
 	}
 	return out
 }
@@ -835,18 +839,19 @@ func billingToProto(b *billingShape) *adminv1.ModelBilling {
 // (credential rejected/expired/queued/logging-in) need the snapshot
 // order and stay UNKNOWN here — recorded deviation.
 type groupAvailability struct {
-	Exists     bool
-	HasEnabled bool
-	HasCred    bool
-	Cooling    map[string]store.CooldownRow
-	Rows       []store.ProviderRow
+	Exists       bool
+	HasEnabled   bool
+	HasCred      bool
+	OutOfCredits bool
+	Cooling      map[string]store.CooldownRow
+	Rows         []store.ProviderRow
 }
 
 func (g groupAvailability) usable() bool {
-	return g.Exists && g.HasEnabled && g.HasCred
+	return g.Exists && g.HasEnabled && g.HasCred && !g.OutOfCredits
 }
 
-func availabilityOf(platform string, providers []store.ProviderRow, platforms map[string]store.PlatformRow, cooldowns map[string]store.CooldownRow, credOf func(string) bool) groupAvailability {
+func availabilityOf(platform string, providers []store.ProviderRow, platforms map[string]store.PlatformRow, cooldowns map[string]store.CooldownRow, credOf func(string) bool, exhaustedOf func(string) bool) groupAvailability {
 	_, exists := platforms[platform]
 	// Preset platforms exist as code even without a row (TS allPlatforms
 	// includes template platforms). A group is a platform when its row
@@ -869,6 +874,22 @@ func availabilityOf(platform string, providers []store.ProviderRow, platforms ma
 		if credOf != nil && credOf(r.ID) {
 			g.HasCred = true
 		}
+	}
+	// OutOfCredits: at least one enabled account AND every enabled account
+	// reports quota exhausted (design §3.3) — HasCred stays true (the
+	// credential is fine, the balance is not), usable() flips.
+	if g.HasEnabled && g.HasCred && exhaustedOf != nil {
+		allExhausted := true
+		for _, r := range g.Rows {
+			if !r.Enabled {
+				continue
+			}
+			if !exhaustedOf(r.ID) {
+				allExhausted = false
+				break
+			}
+		}
+		g.OutOfCredits = allExhausted
 	}
 	return g
 }
@@ -1059,11 +1080,11 @@ func (s *service) publishedToProto(ctx context.Context, st modelsStore, m store.
 	current := currentTargetKeyOf(m, availOf)
 	out := &adminv1.PublishedModel{
 		Id: m.ID, DisplayName: m.DisplayName, Enabled: m.Enabled,
-		Published: published,
-		Strategy:  m.Strategy,
+		Published:     published,
+		Strategy:      m.Strategy,
 		EffortOptions: append([]string(nil), m.EffortOptions...),
-		UpdatedAt: m.UpdatedAt.UnixMilli(),
-		Effective: effectiveMetadata(m, groups),
+		UpdatedAt:     m.UpdatedAt.UnixMilli(),
+		Effective:     effectiveMetadata(m, groups),
 	}
 	if !published {
 		r := reason
@@ -1108,7 +1129,13 @@ func (s *service) publishedToProto(ctx context.Context, st modelsStore, m store.
 			case adminv1.UnpublishedReason_UNPUBLISHED_REASON_NO_CREDENTIAL:
 				pt.Blocker = adminv1.TargetBlocker_TARGET_BLOCKER_NO_CREDENTIAL
 			default:
-				pt.Blocker = adminv1.TargetBlocker_TARGET_BLOCKER_UNKNOWN
+				// 额度用尽不摘模型（TS targetBlocker：那是「现在接不了」，
+				// 不是「没有这个模型」）——走 TargetBlocker 的额度用尽档。
+				if av.OutOfCredits {
+					pt.Blocker = adminv1.TargetBlocker_TARGET_BLOCKER_OUT_OF_CREDITS
+				} else {
+					pt.Blocker = adminv1.TargetBlocker_TARGET_BLOCKER_UNKNOWN
+				}
 			}
 			// Cooling facts when every account of the group is cooling:
 			// recoversAt is the earliest cooldown end (TS platformCooling
@@ -1145,7 +1172,8 @@ func (s *service) publishedToProto(ctx context.Context, st modelsStore, m store.
 
 // availabilityResolver answers groupAvailability with a credential
 // probe: any enabled account carrying an inference credential counts
-// (TS usable rows need a credential that can infer).
+// (TS usable rows need a credential that can infer). Quota snapshots
+// (quota:<accountId> rows) feed the out-of-credits judgement (design ﾧ3.3).
 func (s *service) availabilityResolver(ctx context.Context, st modelsStore) (func(string) groupAvailability, error) {
 	providers, err := st.ListProviders(ctx)
 	if err != nil {
@@ -1172,12 +1200,21 @@ func (s *service) availabilityResolver(ctx context.Context, st modelsStore) (fun
 		credCache[accountID] = v
 		return v
 	}
+	// quotaExhaustedOf reads one account's quota snapshot (design ﾧ3.3):
+	// no snapshot = "don't know" = not exhausted.
+	quotaReader, _ := st.(benefitsStore)
+	exhaustedOf := func(accountID string) bool {
+		if quotaReader == nil {
+			return false
+		}
+		return quotaExhausted(quotaProbeOf(ctx, quotaReader, accountID))
+	}
 	cache := map[string]groupAvailability{}
 	return func(platform string) groupAvailability {
 		if g, ok := cache[platform]; ok {
 			return g
 		}
-		g := availabilityOf(platform, providers, byID, cooldowns, credOf)
+		g := availabilityOf(platform, providers, byID, cooldowns, credOf, exhaustedOf)
 		cache[platform] = g
 		return g
 	}, nil
@@ -1306,7 +1343,7 @@ func (s *service) SavePublishedModel(
 		}
 	}
 	// Unlisted-in-catalog targets are saved as given (TS decision:
-// the catalog is not a complete service list); the reply notes them.
+	// the catalog is not a complete service list); the reply notes them.
 	groups, _ := s.catalogGroupsOf(ctx, st)
 	var unlisted []string
 	for _, t := range targets {

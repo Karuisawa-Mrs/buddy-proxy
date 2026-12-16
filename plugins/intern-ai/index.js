@@ -553,26 +553,40 @@ function creditsViews(upstreamId, accountId, credits) {
   }));
   const total = alive.reduce((sum, pack) => sum + pack.totalCredits, 0);
   const rateLimit = balance.rpmLimit > 0 ? `，RPM ${balance.rpmLimit} / TPM ${balance.tpmLimit}` : "";
+  const nextExpiryAt = lots
+    .map((lot) => lot.expiresAt)
+    .filter((at) => at > 0)
+    .sort((a, b) => a - b)[0] ?? 0;
+  const expiring = lots
+    .filter((lot) => lot.expiresAt > 0)
+    .reduce((sum, lot) => sum + lot.remaining, 0);
   return [
     {
       upstreamId,
       accountId,
-      credits: {
+      balance: {
+        available: balance.availableCredits,
         total,
         used: balance.used,
-        remaining: balance.availableCredits,
+        unit: "credits",
         lots,
+        nextExpiryAt,
+        expiring,
         note: `墨点：余额 ${balance.availableCredits}${alive.length ? `，${alive.length} 个批次` : ""}${rateLimit}`,
       },
       tokenPlan: {
         windows: [
           {
             label: "墨点",
-            // 5 小时窗口当「本轮」，7 天窗口当「本周」。
-            intervalPercent: windowPercent(balance.window5h),
-            weeklyPercent: windowPercent(balance.window7d),
-            intervalEndsAt: platformTimeMs(balance.window5h?.nextRecoverAt),
-            weeklyEndsAt: platformTimeMs(balance.window7d?.nextRecoverAt),
+            kind: "interval",
+            remainingPercent: windowPercent(balance.window5h),
+            resetsAt: platformTimeMs(balance.window5h?.nextRecoverAt),
+          },
+          {
+            label: "墨点",
+            kind: "weekly",
+            remainingPercent: windowPercent(balance.window7d),
+            resetsAt: platformTimeMs(balance.window7d?.nextRecoverAt),
           },
         ],
       },

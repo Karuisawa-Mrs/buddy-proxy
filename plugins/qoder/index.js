@@ -985,24 +985,42 @@ async function checkAccountHealth(host, accountId) {
 }
 
 // health 钩子（TS health.ts：account + credits probe 同轮；形状 {account, credits, quota}）。
-export async function health(accountRef) {
+function makeProbe(state, message, extra = {}) {
+  return { state, views: extra.views ?? [], recoverAt: extra.recoverAt ?? null, message };
+}
+
+// quotaProbe 钩子（TS kind.ts qoderQuotas/outOfCredits 的平移，统一形状 §3.1）。
+// health 退役：老 health 导出删除，额度面走 quotaProbe；account/whitelist 格不进额度面。
+export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "qoder");
-  const missingCell = () => ({ account: undefined, credits: null, quota: vendorMissing(host ?? { now: () => Date.now() }) });
-  if (!host?.http?.fetch) return missingCell();
-  let account;
-  try {
-    account = await checkAccountHealth(host, accountId);
-  } catch (e) {
-    const session = await loadSession(host, accountId);
-    account = { region: session ? regionKeyOf(session.region) : "global", usable: false, reason: e instanceof Error ? e.message : String(e) };
-  }
+  if (!host?.http?.fetch) return makeProbe("unknown", "宿主未绑定 host，无法查询 Qoder 额度");
   const probe = await fetchQoderCredits(host, accountId);
-  return {
-    account,
-    credits: probe.state === "ok" ? probe.value : null,
-    quota: probe,
+  if (probe.state === "missing") return makeProbe("missing", "还没有登录 Qoder，无法查询额度");
+  if (probe.state === "unauthorized") return makeProbe("unauthorized", probe.message);
+  if (probe.state === "failed") return makeProbe("unknown", `未能查询 Qoder 额度：${probe.message}`);
+  const value = probe.value;
+  // 平台旗 quotaExceeded → no_quota，无数字。
+  if (value.quotaExceeded) {
+    return makeProbe("no_quota", "Qoder 额度已用尽（平台 quotaExceeded）");
+  }
+  const plan = value.plan ?? { total: 0, used: 0, remaining: 0 };
+  const addOn = value.addOn ?? { total: 0, used: 0, remaining: 0 };
+  const lots = [
+    { id: "qoder-plan", sourceLabel: "套餐额度", remaining: plan.remaining, expiresAt: 0, status: plan.remaining > 0 ? "可用" : "已用尽" },
+    { id: "qoder-addon", sourceLabel: "加油包", remaining: addOn.remaining, expiresAt: 0, status: addOn.remaining > 0 ? "可用" : "已用尽" },
+  ];
+  const balance = {
+    available: plan.remaining + addOn.remaining,
+    total: plan.total + addOn.total,
+    used: plan.used + addOn.used,
+    unit: "credits",
+    lots,
+    nextExpiryAt: 0,
+    expiring: 0,
+    note: "Qoder 套餐额度 + 加油包",
   };
+  return makeProbe("ok", "Qoder 额度已取到", { views: [{ balance }] });
 }
 
 // credential 钩子（TS credential.ts：test 问账号状态；refresh 只读会话不换令牌）。
@@ -1086,7 +1104,7 @@ export function models(accountRef) {
   const region = regionKeyOf(accountRef?.region);
   return modelsForRegion(region).map((m) => ({
     id: m.id,
-    displayName: m.multiplier ? `${m.name} ${m.multiplier}` : m.name,
+    displayName: m.name,
     reasoning: m.reasoning,
     toolCall: true,
     ...(m.context !== undefined ? { contextWindow: m.context } : {}),
@@ -2123,5 +2141,4 @@ export async function benefits(accountRef) {
   };
 }
 
-// §3 表里 quota 面本插件没有（Qoder 额度走 health 快照格，无独立 quota 插件）——
-// 不导出 quotaProbe（缺省即没有）。kind.refresh 由宿主调度（见偏离条9）。
+// quota 面走 quotaProbe 导出（统一形状 §3.1，health 已退役）。kind.refresh 由宿主调度（见偏离条9）。
