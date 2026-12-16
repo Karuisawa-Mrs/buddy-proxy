@@ -1038,6 +1038,100 @@ func (s *Store) DeleteSessionMapByUpstream(ctx context.Context, upstream string)
 	return int(n), nil
 }
 
+// ListCooldowns returns every cooldown row (TS cooldowns()). Expired rows may
+// be present; callers decide whether to surface them.
+func (s *Store) ListCooldowns(ctx context.Context) ([]CooldownRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT provider_id, until_ms, reason, updated_at FROM cooldown`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list cooldowns: %w", err)
+	}
+	defer rows.Close()
+	out := []CooldownRow{}
+	for rows.Next() {
+		var r CooldownRow
+		var until, updated int64
+		if err := rows.Scan(&r.ProviderID, &until, &r.Reason, &updated); err != nil {
+			return nil, fmt.Errorf("store: scan cooldown: %w", err)
+		}
+		r.UntilMs = until
+		r.UpdatedAt = time.UnixMilli(updated)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list cooldowns: %w", err)
+	}
+	return out, nil
+}
+
+// ListEnabledUpstreamModelIDs returns enabled upstream_model ids for one
+// platform, deduped and sorted. This is the honest Go-side source for the
+// /health "models" count (TS uses availability.ids.length); when the
+// platform has no upstream_model rows the answer is empty.
+func (s *Store) ListEnabledUpstreamModelIDs(ctx context.Context, platform string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT id FROM upstream_model WHERE platform = ? AND enabled = 1 ORDER BY id`, platform)
+	if err != nil {
+		return nil, fmt.Errorf("store: list upstream models %q: %w", platform, err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan upstream model %q: %w", platform, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list upstream models %q: %w", platform, err)
+	}
+	return out, nil
+}
+
+// ProviderCredential is a credential row as stored for one provider.
+// It includes Value because some admin flows need it, but /health callers MUST
+// NOT expose Value (metadata only).
+type ProviderCredential struct {
+	ProviderID string
+	Key        string
+	Value      string
+	ExpiresAt  *time.Time
+	UpdatedAt  time.Time
+}
+
+// ListProviderCredentials returns credential metadata rows for one provider
+// ordered by key. Value is the stored secret; callers that surface this to
+// /health MUST NOT serialize Value (only metadata fields).
+func (s *Store) ListProviderCredentials(ctx context.Context, providerID string) ([]ProviderCredential, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT provider_id, key, value, expires_at, updated_at FROM provider_credential WHERE provider_id = ? ORDER BY key`, providerID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list provider credentials %q: %w", providerID, err)
+	}
+	defer rows.Close()
+	out := []ProviderCredential{}
+	for rows.Next() {
+		var c ProviderCredential
+		var expires, updated sql.NullInt64
+		if err := rows.Scan(&c.ProviderID, &c.Key, &c.Value, &expires, &updated); err != nil {
+			return nil, fmt.Errorf("store: scan provider credential %q: %w", providerID, err)
+		}
+		if expires.Valid && expires.Int64 > 0 {
+			t := time.UnixMilli(expires.Int64).UTC()
+			c.ExpiresAt = &t
+		}
+		if updated.Valid && updated.Int64 > 0 {
+			c.UpdatedAt = time.UnixMilli(updated.Int64).UTC()
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list provider credentials %q: %w", providerID, err)
+	}
+	return out, nil
+}
+
+
 // ListSessionMap returns every session_map row (provider-session views /
 // blockers); ordered by upstream, client_session_id.
 type SessionMapRow struct {

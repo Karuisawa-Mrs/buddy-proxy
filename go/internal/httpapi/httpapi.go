@@ -87,7 +87,98 @@ import (
 	"agentfacade/internal/ir"
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/routing"
+	"agentfacade/internal/store"
 )
+
+// HealthStore is the read face /health needs. *store.Store satisfies it.
+// Kept narrow so httpapi does not grow a full admin dependency for this
+// read-only endpoint (TS health reads store + cached snapshots directly).
+// The old ListProviderCredentials member is gone: the provider_credential
+// table does not exist in the schema (a phantom read that could never
+// succeed) — the account's credential slots live in the secrets table and
+// are read through HealthAdmin.HealthCredential.
+type HealthStore interface {
+	ListPlatforms(ctx context.Context) ([]store.PlatformRow, error)
+	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
+	ListPlatformPolicies(ctx context.Context) (map[string]string, error)
+	ListCooldowns(ctx context.Context) ([]store.CooldownRow, error)
+	ListEnabledUpstreamModelIDs(ctx context.Context, platform string) ([]string, error)
+	GetCache(ctx context.Context, key string) (store.CacheRow, bool, error)
+}
+
+// HealthAdmin is the admin-side read face /health consumes for the parts
+// whose Go truth lives in admin (TS: runtime/health + benefits + kinds +
+// quota-state). cmd/server adapts admin.Service onto it; nil means honest
+// "don't know" answers (never a fabricated state).
+type HealthAdmin interface {
+	HealthBenefits(ctx context.Context) (HealthBenefits, bool)
+	// HealthCredential is TS kind.credential(row): the account's inference
+	// slot as sanitized metadata — never a raw token value. ok=false is a
+	// failed read (TS credentialVerdictOf's "unknown").
+	HealthCredential(ctx context.Context, row store.ProviderRow) (HealthCredential, bool)
+	// HealthOutOfCredits is TS outOfCredits(accountId): the design §3.3
+	// judgement over the stored quota probe (one source in admin).
+	HealthOutOfCredits(ctx context.Context, accountID string) bool
+	// HealthSnapshotMeta is TS peekHealthSnapshot()/healthRefreshing():
+	// the snapshot round's completion time in ms (0 = none yet) and whether
+	// a round is in flight.
+	HealthSnapshotMeta(ctx context.Context) (atMs int64, refreshing bool)
+}
+
+// CredentialState enum values (proto agentfacade/admin/v1; TS /health
+// serializes the CredentialState number from admin_pb.ts).
+const (
+	credentialStateAuthenticated = 1
+	credentialStateMissing       = 2
+	credentialStateExpired       = 3
+	credentialStateError         = 4
+	credentialStateUsable        = 5
+	credentialStateAnonymous     = 6
+)
+
+// HealthCredential is the TS CredentialView shape (lib/upstream/
+// provider-kinds.ts): sanitized credential metadata only — fingerprint is
+// the first-few-chars mask (tokenFingerprint), never the value.
+type HealthCredential struct {
+	Kind         string `json:"kind"`
+	Status       int32  `json:"status"`
+	Fingerprint  string `json:"fingerprint"`
+	ExpiresAt    int64  `json:"expiresAt"`
+	RemainingSec int64  `json:"remainingSec"`
+	Warning      bool   `json:"warning"`
+	Detail       string `json:"detail"`
+	Generation   int32  `json:"generation"`
+}
+
+// missingCredential is TS missingCredential() (kinds/compatible-platform.ts):
+// an account that declares no inference slot shows the missing view.
+func missingCredential() HealthCredential {
+	return HealthCredential{Kind: "api_key", Status: credentialStateMissing}
+}
+
+// HealthBenefitOutcome is TS BenefitOutcome (provider-kinds.ts). The optional
+// flags ride omitempty like TS's undefined; report/at are the plugin reply
+// fields Go's admin face records (TS passes hook objects through the same way).
+type HealthBenefitOutcome struct {
+	Upstream          string   `json:"upstream"`
+	Ok                bool     `json:"ok"`
+	Credits           int32    `json:"credits"`
+	SignedIn          bool     `json:"signedIn,omitempty"`
+	NoDailyCheckin    bool     `json:"noDailyCheckin,omitempty"`
+	StatusUnavailable bool     `json:"statusUnavailable,omitempty"`
+	Report            []string `json:"report,omitempty"`
+	At                string   `json:"at,omitempty"`
+}
+
+// HealthBenefits mirrors the TS benefits block /health answers
+// (lib/runtime/benefits.ts): enabled/intervalMs/lastRunAt/running/lastOutcome.
+type HealthBenefits struct {
+	Enabled     bool
+	IntervalMs  int64
+	LastRunAt   int64                  // 0 renders null, as TS null does
+	Running     bool
+	LastOutcome []HealthBenefitOutcome // nil renders null
+}
 
 // Server wires the slice's HTTP routes to one pipeline + one upstream.
 type Server struct {
@@ -121,6 +212,23 @@ type Server struct {
 	// TS's hasWebDist() gate.
 	PanelDist string
 	Logger     *slog.Logger
+
+	// Store/Admin feed GET /health. Nil is tolerated (honest
+	// zero/empty values) so existing tests and minimal wiring keep working.
+	Store HealthStore
+	Admin HealthAdmin
+
+	// RequireAPIKey mirrors the TS requireApiKey() gate: true means the
+	// router is configured to require an API key (auth = "api-key"),
+	// false means public/no key required (auth = "public"). The field is
+	// a plain bool so httpapi does not read env/config directly; main.go
+	// sets it from the same source the router uses.
+	RequireAPIKey bool
+
+	// HealthCacheMaxAgeMs is the freshness window for snapshot.stale, in
+	// milliseconds. Zero falls back to 300000ms (TS HEALTH_CACHE_MS
+	// default), matching the router/periodic default.
+	HealthCacheMaxAgeMs int64
 }
 
 // ModelInfo is one /v1/models entry's facts (TS catalog-entry
@@ -203,7 +311,7 @@ func (s *Server) pipe() *pipeline.Pipe {
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(requestLogger(s.logger()))
-	r.Get("/health", s.health)
+	r.Get("/health", s.handleHealth)
 	r.Get("/v1/models", s.modelsRoot)
 	r.Post("/v1/chat/completions", s.forward(dialect.DialectChat))
 	r.Post("/v1/responses", s.forward(dialect.DialectResponses))
@@ -325,8 +433,478 @@ func writeUnknownModel(w http.ResponseWriter, model string) {
 	})
 }
 
-func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+// handleHealth is TS router.get("/health") (lib/router/app.ts:90-166) over
+// the Go truth: store platform/provider rows + admin's runtime-equivalent
+// read face (benefits lastRun, quota probes, credential slots, snapshot
+// round state). The shape follows the TS account model — every platform
+// listed with policy/policies and its accounts; state/reason follow
+// lib/platform/platform-state.ts (judgment order and Chinese reason text).
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	nowMs := now.UnixMilli()
+	ctx := r.Context()
+
+	platforms, err := s.listPlatforms(ctx)
+	if err != nil {
+		s.logger().Warn("health: list platforms failed", "err", err)
+		platforms = nil
+	}
+	providers, err := s.listProviders(ctx)
+	if err != nil {
+		s.logger().Warn("health: list providers failed", "err", err)
+		providers = nil
+	}
+	policies, err := s.listPlatformPolicies(ctx)
+	if err != nil {
+		s.logger().Warn("health: list platform policies failed", "err", err)
+		policies = map[string]string{}
+	}
+	cooldowns, err := s.listCooldowns(ctx, now)
+	if err != nil {
+		s.logger().Warn("health: list cooldowns failed", "err", err)
+		cooldowns = map[string]cooldownView{}
+	}
+
+	// Group providers by platform (store.ListProviders already keeps the TS
+	// listProviders order: platform, weight DESC, created_at, id).
+	providersByPlatform := map[string][]store.ProviderRow{}
+	for _, p := range providers {
+		providersByPlatform[p.Platform] = append(providersByPlatform[p.Platform], p)
+	}
+	// Dialects mirror TS CATALOG_DIALECTS (lib/upstream/forward/context.ts).
+	dialects := []string{"anthropic", "openai", "responses"}
+
+	upstreams := map[string]any{}
+	providerViews := make([]any, 0, len(platforms))
+	for _, plat := range platforms {
+		rows := providersByPlatform[plat.ID]
+		if rows == nil {
+			rows = []store.ProviderRow{}
+		}
+
+		// One credential read per account per request: the credential field
+		// (every row, TS kind.credential) and the verdict (enabled rows,
+		// TS credentialVerdictOf) share it.
+		credOf := map[string]HealthCredential{}
+		credOK := map[string]bool{}
+		for _, row := range rows {
+			if s.Admin == nil {
+				// Unwired face: the credential field shows the missing view,
+				// the verdict stays unknown (TS credentialVerdictOf catch).
+				credOf[row.ID] = missingCredential()
+				credOK[row.ID] = false
+				continue
+			}
+			c, ok := s.Admin.HealthCredential(ctx, row)
+			credOK[row.ID] = ok
+			if ok {
+				credOf[row.ID] = c
+			}
+		}
+		// verdictOf is TS credentialVerdictOf reduced to the inference slot's
+		// CredentialState. hasUsableCredential accepts AUTHENTICATED / USABLE
+		// / ANONYMOUS; EXPIRED is its own verdict; everything else is missing
+		// (TS: !credentials.length → missing, non-usable non-expired → missing).
+		verdictOf := func(row store.ProviderRow) string {
+			if !credOK[row.ID] {
+				return "unknown"
+			}
+			switch credOf[row.ID].Status {
+			case credentialStateAuthenticated, credentialStateUsable, credentialStateAnonymous:
+				return "ok"
+			case credentialStateExpired:
+				return "expired"
+			default:
+				return "missing"
+			}
+		}
+		spentOf := func(row store.ProviderRow) bool {
+			if s.Admin == nil {
+				return false // unknown is not exhausted (TS ?? false)
+			}
+			return s.Admin.HealthOutOfCredits(ctx, row.ID)
+		}
+		coolingOf := func(row store.ProviderRow) bool {
+			_, ok := cooldowns[row.ID]
+			return ok
+		}
+
+		// judge (TS platform-state/judgment.ts), in its declared order:
+		// no_account → accounts_off → (no_credential | credential_expired)
+		// → credential_unknown → out_of_credits → cooling → queued → ready.
+		// queued has no Go source (TS recentUpstreamFailures) and is never
+		// fabricated; the delivery report lists it as a TS-only state.
+		on := 0
+		ready, serving, expired, unknown := 0, 0, 0, 0
+		for _, row := range rows {
+			if !row.Enabled {
+				continue
+			}
+			on++
+			switch verdictOf(row) {
+			case "ok":
+				ready++
+				serving++
+			case "unknown":
+				unknown++
+				serving++ // 网关读不出 ≠ 平台没配好：进 serving，不进 ready
+			case "expired":
+				expired++
+			}
+		}
+		spent := map[string]bool{}
+		for _, row := range rows {
+			if row.Enabled && verdictOf(row) == "ok" {
+				spent[row.ID] = spentOf(row)
+			}
+		}
+		allSpent := ready > 0
+		usable := 0
+		for _, row := range rows {
+			if !row.Enabled || verdictOf(row) != "ok" {
+				continue
+			}
+			if spent[row.ID] {
+				continue
+			}
+			allSpent = false
+			if !coolingOf(row) {
+				usable++
+			}
+		}
+		readyCooling := false
+		for _, row := range rows {
+			if row.Enabled && verdictOf(row) == "ok" && coolingOf(row) {
+				readyCooling = true
+				break
+			}
+		}
+		blockedByCooling := usable == 0 && readyCooling
+
+		state := ""
+		switch {
+		case len(rows) == 0:
+			state = "no_account"
+		case on == 0:
+			state = "accounts_off"
+		case serving == 0:
+			if expired > 0 {
+				state = "credential_expired"
+			} else {
+				state = "no_credential"
+			}
+		case ready == 0:
+			state = "credential_unknown"
+		case allSpent:
+			state = "out_of_credits"
+		case blockedByCooling:
+			state = "cooling"
+		default:
+			state = "ready"
+		}
+		reason := healthReason(state, plat.ID, len(rows), on, usable, unknown, ready)
+
+		accounts := make([]any, 0, len(rows))
+		for _, row := range rows {
+			var cred any
+			if credOK[row.ID] {
+				cred = credOf[row.ID]
+			} // else nil: TS safe(() => kind.credential(row)) on a failed read
+			var cd any
+			if v, ok := cooldowns[row.ID]; ok {
+				cd = map[string]any{"untilMs": v.UntilMs, "reason": v.Reason}
+			}
+			accounts = append(accounts, map[string]any{
+				"id":           row.ID,
+				"alias":        row.Alias,
+				"enabled":      row.Enabled,
+				"credential":   cred,
+				"outOfCredits": spentOf(row),
+				"cooldown":     cd,
+				"snapshot":     s.accountSnapshot(ctx, plat, row.ID),
+			})
+		}
+
+		modelIDs := s.platformModelIDs(ctx, plat.ID)
+		policy := policies[plat.ID]
+		if !validProviderPolicy(policy) {
+			policy = "single" // TS platformPolicy default
+		}
+		var base any
+		if len(rows) > 0 {
+			base = rows[0].BaseURL // TS kind.baseUrl(accounts[0]); null without accounts
+		}
+		upstreams[plat.ID] = map[string]any{
+			"id":       plat.ID,
+			"label":    plat.Label,
+			"kind":     plat.Kind,
+			"region":   plat.Region,
+			"enabled":  serving > 0,
+			"state":    state,
+			"reason":   reason,
+			"policy":   policy,
+			"policies": providerPolicies,
+			"base":     base,
+			"models":   len(modelIDs),
+			"accounts": accounts,
+		}
+		providerViews = append(providerViews, map[string]any{
+			"id":       plat.ID,
+			"name":     plat.Label,
+			"kind":     plat.Kind,
+			"enabled":  serving > 0,
+			"state":    state,
+			"accounts": len(rows),
+		})
+	}
+
+	// snapshot (TS healthSnapshot()/peekHealthSnapshot()): the quota round's
+	// completion time and in-flight state live in admin (quota_refresh.go).
+	var snapAtMs int64
+	var refreshing bool
+	if s.Admin != nil {
+		snapAtMs, refreshing = s.Admin.HealthSnapshotMeta(ctx)
+	}
+	maxAge := s.HealthCacheMaxAgeMs
+	if maxAge <= 0 {
+		maxAge = 300000 // TS HEALTH_CACHE_MS default
+	}
+	var snapAt any
+	stale := true
+	if snapAtMs > 0 {
+		snapAt = time.UnixMilli(snapAtMs).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+		stale = nowMs-snapAtMs > maxAge
+	}
+	snapshotMeta := map[string]any{
+		"at":         snapAt,
+		"stale":      stale,
+		"refreshing": refreshing,
+		"maxAgeMs":   maxAge,
+	}
+
+	// benefits (TS benefits.lastRun + benefitUpstreams().length > 0).
+	benefits := map[string]any{
+		"enabled":     false,
+		"intervalMs":  int64(3600000), // TS BENEFITS_INTERVAL_MS default
+		"lastRunAt":   nil,
+		"running":     false,
+		"lastOutcome": nil,
+	}
+	if s.Admin != nil {
+		if b, ok := s.Admin.HealthBenefits(ctx); ok {
+			benefits["enabled"] = b.Enabled
+			benefits["intervalMs"] = b.IntervalMs
+			benefits["running"] = b.Running
+			if b.LastRunAt > 0 {
+				benefits["lastRunAt"] = b.LastRunAt
+			}
+			if b.LastOutcome != nil {
+				outcomes := make([]map[string]any, 0, len(b.LastOutcome))
+				for _, o := range b.LastOutcome {
+					m := map[string]any{"upstream": o.Upstream, "ok": o.Ok, "credits": o.Credits}
+					if o.SignedIn {
+						m["signedIn"] = true
+					}
+					if o.NoDailyCheckin {
+						m["noDailyCheckin"] = true
+					}
+					if o.StatusUnavailable {
+						m["statusUnavailable"] = true
+					}
+					if o.Report != nil {
+						m["report"] = o.Report
+					}
+					if o.At != "" {
+						m["at"] = o.At
+					}
+					outcomes = append(outcomes, m)
+				}
+				benefits["lastOutcome"] = outcomes
+			}
+		}
+	}
+
+	auth := "public"
+	if s.RequireAPIKey {
+		auth = "api-key"
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":    "ok",
+		"dialects":  dialects,
+		"providers": providerViews,
+		"upstreams": upstreams,
+		"snapshot":  snapshotMeta,
+		"auth":      auth,
+		"benefits":  benefits,
+	})
+}
+
+// healthReason is TS reasonOf (lib/platform/platform-state/judgment.ts),
+// same words: the panel shows these strings as-is.
+func healthReason(state, platformID string, accounts, on, usable, unreadable, normal int) string {
+	base := ""
+	switch state {
+	case "no_account":
+		base = fmt.Sprintf("平台 %s 还没有账号", platformID)
+	case "accounts_off":
+		base = fmt.Sprintf("平台 %s 的 %d 个账号都关着", platformID, accounts)
+	case "no_credential":
+		base = fmt.Sprintf("平台 %s 的 %d 个开着的账号都没有可用凭据", platformID, on)
+	case "credential_expired":
+		base = fmt.Sprintf("平台 %s 的凭据过期了", platformID)
+	case "credential_unknown":
+		base = fmt.Sprintf("平台 %s 的凭据读不出来", platformID)
+	case "out_of_credits":
+		base = fmt.Sprintf("平台 %s 的额度用尽", platformID)
+	case "cooling":
+		base = fmt.Sprintf("平台 %s 当前没有可用的账号（有账号处于冷却）", platformID)
+	case "ready":
+		base = fmt.Sprintf("平台 %s 有 %d 个账号能接请求", platformID, usable)
+	}
+	if unreadable > 0 && normal > 0 {
+		base += fmt.Sprintf("（另有 %d 个账号的凭据读不出来）", unreadable)
+	}
+	return base
+}
+
+// providerPolicies is TS PROVIDER_POLICIES (lib/platform/providers.ts:
+// ["single","fallback","expiry_first"]). TS platformPolicies(platform)
+// answers this list for any known platform; /health only lists platform
+// rows, so every entry is one (no kind-hardcoding — the list is
+// platform-independent in TS).
+var providerPolicies = []string{"single", "fallback", "expiry_first"}
+
+func validProviderPolicy(v string) bool {
+	for _, p := range providerPolicies {
+		if p == v {
+			return true
+		}
+	}
+	return false
+}
+
+type cooldownView struct {
+	UntilMs int64
+	Reason  string
+}
+
+func (s *Server) listPlatforms(ctx context.Context) ([]store.PlatformRow, error) {
+	if s.Store == nil {
+		return []store.PlatformRow{}, nil
+	}
+	rows, err := s.Store.ListPlatforms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []store.PlatformRow{}, nil
+	}
+	return rows, nil
+}
+
+func (s *Server) listProviders(ctx context.Context) ([]store.ProviderRow, error) {
+	if s.Store == nil {
+		return []store.ProviderRow{}, nil
+	}
+	rows, err := s.Store.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []store.ProviderRow{}, nil
+	}
+	return rows, nil
+}
+
+func (s *Server) listPlatformPolicies(ctx context.Context) (map[string]string, error) {
+	if s.Store == nil {
+		return map[string]string{}, nil
+	}
+	m, err := s.Store.ListPlatformPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return map[string]string{}, nil
+	}
+	return m, nil
+}
+
+// listCooldowns returns only unexpired cooldown rows (task spec: "cooldown
+// 只含未过期项"). Mirrors TS cooldownOf's expiry check.
+func (s *Server) listCooldowns(ctx context.Context, now time.Time) (map[string]cooldownView, error) {
+	out := map[string]cooldownView{}
+	if s.Store == nil {
+		return out, nil
+	}
+	rows, err := s.Store.ListCooldowns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nowMs := now.UnixMilli()
+	for _, row := range rows {
+		untilMs := row.UntilMs
+		if untilMs <= nowMs {
+			continue
+		}
+		out[row.ProviderID] = cooldownView{UntilMs: untilMs, Reason: row.Reason}
+	}
+	return out, nil
+}
+
+func (s *Server) platformModelIDs(ctx context.Context, platform string) []string {
+	if s.Store == nil {
+		return []string{}
+	}
+	ids, err := s.Store.ListEnabledUpstreamModelIDs(ctx, platform)
+	if err != nil {
+		s.logger().Warn("health: list upstream models failed", "platform", platform, "err", err)
+		return []string{}
+	}
+	if ids == nil {
+		return []string{}
+	}
+	return ids
+}
+
+// accountSnapshot returns the cached quota probe row for one account as a
+// generic JSON value (or null) — TS snapshotOf(snapshot.data, kind, id) over
+// the Go snapshot row the quota sweeper writes: "quota:<accountId>".
+func (s *Server) accountSnapshot(ctx context.Context, plat store.PlatformRow, accountID string) any {
+	if s.Store == nil {
+		return nil
+	}
+	row, ok, err := s.Store.GetCache(ctx, "quota:"+accountID)
+	if err != nil || !ok || strings.TrimSpace(row.Data) == "" {
+		return nil
+	}
+	raw := row.Data
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return nil
+	}
+	// Sanitize: never leak raw credential-like fields if some probe cached
+	// them by mistake. Snapshot is expected to be quota/plan/balance shaped.
+	sanitizeSnapshot(v)
+	return v
+}
+
+func sanitizeSnapshot(v any) {
+	switch t := v.(type) {
+	case map[string]any:
+		// Defensive: drop obvious secret-bearing keys at any nesting level.
+		for _, k := range []string{"token", "access_token", "refresh_token", "apiKey", "api_key", "cookie", "password", "secret", "authorization"} {
+			delete(t, k)
+		}
+		for _, child := range t {
+			sanitizeSnapshot(child)
+		}
+	case []any:
+		for _, it := range t {
+			sanitizeSnapshot(it)
+		}
+	}
 }
 
 // models serves GET /v1/models from the seeded catalogue (TS

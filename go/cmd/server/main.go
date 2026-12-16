@@ -197,6 +197,15 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		PanelDist:       panelDistDir(),
 		RoutingSelector: routingSelectorOf(st, log),
 		Logger:          log,
+		// /health wiring: store rows feed the platform/account tables;
+		// admin's runtime-equivalent read face (benefits lastRun, quota
+		// probes, credential slots, snapshot round state) comes through
+		// the adapter; auth mirrors TS requireApiKey(). Nil Store/Admin
+		// answer honest empties.
+		Store:               st,
+		Admin:               healthAdminOf(svc),
+		RequireAPIKey:       requireAPIKeyOf(st),
+		HealthCacheMaxAgeMs: healthCacheIntervalOf(st).Milliseconds(),
 		// Routing injection point: catalog candidates + Selector
 		// resolve per request in httpapi; the static Upstream above
 		// stays as the no-catalog/no-candidate fallback.
