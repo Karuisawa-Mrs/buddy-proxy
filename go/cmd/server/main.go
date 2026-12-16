@@ -422,6 +422,7 @@ func (a aggregateListerAdapter) ListAggregateCatalog(ctx context.Context) []http
 			Reasoning: e.Reasoning, ToolCall: e.ToolCall,
 			ContextWindow: e.ContextWindow, MaxOutputTokens: e.MaxOutputTokens,
 			Efforts: e.Efforts, ModalitiesIn: e.ModalitiesIn, ModalitiesOut: e.ModalitiesOut,
+			Cost: e.Cost,
 		})
 	}
 	return out

@@ -1,22 +1,25 @@
 // aggregate_catalog.go — the root-route /v1/models read face over the
 // published-model tables (TS aggregateCatalog, lib/router/catalog.ts).
 //
-// Entries are the enabled aggregate models with at least one reachable
-// target: target enabled AND the target's platform has an enabled
-// provider account (dispatch 口径 of handle/entry.ts availability.serving
-// — the same filter Candidates applies via TargetsForProviders, platform
-// filtered). Metadata follows aggregateCatalog: the model row's overrides
-// win; otherwise the targets' platform catalog traits merge — context and
-// output take the smallest promised number, reasoning is any-of, toolCall
-// is all-of (an unreported trait counts as no), efforts intersect and
-// always lead with "off", modalities come from the first target that
-// reported them. A cell nobody reported stays 0/nil (absent on the wire).
+// Reachability follows TS availability.serving: the target is enabled, its
+// platform row exists with a registered kind, and the platform has an enabled
+// account whose credential is usable (or unreadable — unknown counts as
+// serving). Metadata follows aggregateCatalog: the model row's overrides win;
+// otherwise the targets' platform catalog traits merge — context and output
+// take the smallest promised number, reasoning is any-of, toolCall is all-of,
+// efforts intersect (an empty list participates in the intersection and
+// collapses it), modalities come whole from the first reporting target,
+// billing becomes the OpenAI cost shape and only an explicit token price is
+// emitted. Platform model overrides wrap the platform catalogue before the
+// merge (TS applyModelOverrides).
 package admin
 
 import (
 	"context"
 	"log/slog"
 	"sort"
+	"strings"
+	"time"
 
 	"agentfacade/internal/store"
 )
@@ -35,6 +38,77 @@ type AggregateCatalogEntry struct {
 	Efforts         []string // nil = no known tiers (not "off only")
 	ModalitiesIn    []string
 	ModalitiesOut   []string
+	Cost            map[string]any // TS costOf(billing); nil = unknown/absent
+}
+
+// overrideLister is the optional store read face for platform_model_override.
+type overrideLister interface {
+	ListOverrides(ctx context.Context, platformID string) ([]store.OverrideRow, error)
+}
+
+// catalogKindRegistered mirrors TS kindOf(kind) registration: dialect kinds,
+// simulated-client presets and the open-platform kinds.
+func catalogKindRegistered(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		k = "openai"
+	}
+	switch k {
+	case "openai", "anthropic", "responses", "gemini",
+		"minimax", "qoder", "workbuddy", "zcode",
+		"sensenova", "intern-ai", "tokenrhythm", "qiniu", "xinghuo":
+		return true
+	}
+	return isSimulatedKind(k)
+}
+
+// platformServing is TS availability.serving.length > 0: an enabled account
+// whose inference credential is usable, or unreadable (unknown ≠ unavailable).
+func (s *service) platformServing(ctx context.Context, p store.PlatformRow, provs []store.ProviderRow) bool {
+	if !catalogKindRegistered(p.Kind) {
+		return false
+	}
+	var accSt accountStore
+	hasReader := false
+	if st, ok := s.deps.Providers.(accountStore); ok {
+		accSt, hasReader = st, true
+	}
+	enabledSeen := false
+	for _, row := range provs {
+		if !row.Enabled {
+			continue
+		}
+		enabledSeen = true
+		if !hasReader {
+			return true // cannot judge the credential: unknown counts as serving
+		}
+		creds, err := s.accountCredentials(ctx, accSt, row)
+		if err != nil {
+			return true
+		}
+		var pick *credentialView
+		for i := range creds {
+			if creds[i].Inference && creds[i].Status == statusUsable {
+				pick = &creds[i]
+				break
+			}
+		}
+		if pick == nil {
+			for i := range creds {
+				if creds[i].Inference {
+					pick = &creds[i]
+					break
+				}
+			}
+		}
+		if pick == nil {
+			continue
+		}
+		if pick.Status == statusUsable || pick.Status == statusError {
+			return true
+		}
+	}
+	return !enabledSeen && false
 }
 
 // ListAggregateCatalog builds the root-route listing from the store. A
@@ -60,22 +134,44 @@ func (s *service) ListAggregateCatalog(ctx context.Context) []AggregateCatalogEn
 		slog.Warn("[CATALOG] 账号行读不到（聚合目录）", "error", err.Error())
 		return nil
 	}
-	hasAccount := map[string]bool{}
+	byPlatformProvs := map[string][]store.ProviderRow{}
 	for _, p := range provs {
-		if p.Enabled {
-			hasAccount[p.Platform] = true
-		}
+		byPlatformProvs[p.Platform] = append(byPlatformProvs[p.Platform], p)
 	}
 	platByID := map[string]store.PlatformRow{}
 	for _, p := range plats {
 		platByID[p.ID] = p
+	}
+	serving := map[string]bool{}
+	for id, p := range platByID {
+		serving[id] = s.platformServing(ctx, p, byPlatformProvs[id])
+	}
+	overridesByPlat := map[string]map[string]overrideFields{}
+	if ol, ok := st.(overrideLister); ok {
+		for id := range platByID {
+			rows, oerr := ol.ListOverrides(ctx, id)
+			if oerr != nil {
+				continue
+			}
+			parsed := readOverrideRows(rows)
+			if len(parsed) == 0 {
+				continue
+			}
+			m := map[string]overrideFields{}
+			for _, o := range parsed {
+				if oid, _ := o["id"].(string); oid != "" {
+					m[strings.ToLower(oid)] = o
+				}
+			}
+			overridesByPlat[id] = m
+		}
 	}
 	out := []AggregateCatalogEntry{}
 	for _, m := range models {
 		if !m.Enabled {
 			continue
 		}
-		if e, ok := aggregateEntryOf(m, hasAccount, platByID); ok {
+		if e, ok := aggregateEntryOf(m, serving, platByID, overridesByPlat); ok {
 			out = append(out, e)
 		}
 	}
@@ -83,10 +179,80 @@ func (s *service) ListAggregateCatalog(ctx context.Context) []AggregateCatalogEn
 	return out
 }
 
+func traitsFor(traits map[string]modelTraits, model string) (modelTraits, bool) {
+	if tr, ok := traits[model]; ok {
+		return tr, true
+	}
+	want := strings.ToLower(strings.TrimSpace(model))
+	for k, tr := range traits {
+		if strings.ToLower(strings.TrimSpace(k)) == want {
+			return tr, true
+		}
+	}
+	return nil, false
+}
+
+func overrideBillingOf(o overrideFields) *billingShape {
+	if o == nil {
+		return nil
+	}
+	mode, _ := o["billingMode"].(string)
+	if mode != "token" {
+		return nil
+	}
+	num := func(k string) *float64 {
+		switch v := o[k].(type) {
+		case float64:
+			return &v
+		case int64:
+			f := float64(v)
+			return &f
+		}
+		return nil
+	}
+	b := &billingShape{
+		Mode:                "token",
+		InputPerMillion:     num("billingInputPerMillion"),
+		OutputPerMillion:    num("billingOutputPerMillion"),
+		CacheReadPerMillion: num("billingCacheReadPerMillion"),
+	}
+	if v, ok := o["billingCurrency"].(string); ok {
+		b.Currency = v
+	}
+	return b
+}
+
+// costMapOf is TS costOf(billing): only token-priced billing with an explicit
+// input or output price emits cost; unknown sides stay absent.
+func costMapOf(b *billingShape) map[string]any {
+	if b == nil || b.Mode != "token" || b.Unknown {
+		return nil
+	}
+	input, output, cacheRead := b.InputPerMillion, b.OutputPerMillion, b.CacheReadPerMillion
+	if input == nil && output == nil {
+		return nil
+	}
+	text := map[string]any{}
+	inputSide := map[string]any{}
+	if input != nil {
+		inputSide["price"] = *input
+	}
+	if cacheRead != nil {
+		inputSide["cache"] = map[string]any{"read": *cacheRead}
+	}
+	if len(inputSide) > 0 {
+		text["input"] = inputSide
+	}
+	if output != nil {
+		text["output"] = map[string]any{"price": *output}
+	}
+	return map[string]any{"text": text}
+}
+
 // aggregateEntryOf merges one model row over its reachable targets'
-// platform catalog traits. ok=false when no target is reachable (TS:
-// targets.length === 0 → the entry is not published).
-func aggregateEntryOf(m store.AggregateModelRow, platformHasAccount map[string]bool, platByID map[string]store.PlatformRow) (AggregateCatalogEntry, bool) {
+// platform catalog traits (with platform_model_override merged in).
+// ok=false when no target is reachable (TS targets.length === 0).
+func aggregateEntryOf(m store.AggregateModelRow, serving map[string]bool, platByID map[string]store.PlatformRow, overridesByPlat map[string]map[string]overrideFields) (AggregateCatalogEntry, bool) {
 	e := AggregateCatalogEntry{ID: m.ID, Display: m.DisplayName}
 	if e.Display == "" {
 		e.Display = m.ID
@@ -95,18 +261,62 @@ func aggregateEntryOf(m store.AggregateModelRow, platformHasAccount map[string]b
 	var effortLists [][]string
 	reasoningAny := false
 	toolCallAll := true
+	modalitiesTaken := false
+	var billingChosen *billingShape
+	parsedCache := map[string]platformModelsJSON{}
+
 	for _, t := range m.Targets {
-		if !t.Enabled || !platformHasAccount[t.Group] {
+		if !t.Enabled || !serving[t.Group] {
+			continue
+		}
+		plat, exists := platByID[t.Group]
+		if !exists {
 			continue
 		}
 		if e.OwnedBy == "" {
 			e.OwnedBy = t.Group
 		}
-		parsed := parsePlatformModels(platByID[t.Group].Models)
+		parsed, ok := parsedCache[t.Group]
+		if !ok {
+			parsed = parsePlatformModels(plat.Models)
+			parsedCache[t.Group] = parsed
+		}
 		if e.Created == 0 {
 			e.Created = parsed.FetchedAt / 1000
 		}
-		traits := parsed.Traits[t.UpstreamModel]
+		traits, _ := traitsFor(parsed.Traits, t.UpstreamModel)
+		if traits != nil {
+			cp := modelTraits{}
+			for k, v := range traits {
+				cp[k] = v
+			}
+			traits = cp
+		} else {
+			traits = modelTraits{}
+		}
+		var ov overrideFields
+		if om := overridesByPlat[t.Group]; om != nil {
+			ov = om[strings.ToLower(strings.TrimSpace(t.UpstreamModel))]
+		}
+		if ov != nil {
+			for _, k := range []string{"contextWindow", "maxOutputTokens", "reasoning", "toolCall", "effortOptions"} {
+				if v, ok := ov[k]; ok {
+					if k == "effortOptions" {
+						traits["efforts"] = v
+					} else {
+						traits[k] = v
+					}
+				}
+			}
+			if ob := overrideBillingOf(ov); ob != nil && billingChosen == nil {
+				billingChosen = ob
+			}
+		}
+		if billingChosen == nil && traits["billing"] != nil {
+			if b := billingFromTraits(traits); b != nil {
+				billingChosen = b
+			}
+		}
 		if v, ok := traitNumOf(traits, "contextWindow"); ok && v > 0 {
 			contexts = append(contexts, v)
 		}
@@ -121,23 +331,31 @@ func aggregateEntryOf(m store.AggregateModelRow, platformHasAccount map[string]b
 		if v, ok := traitBoolOf(traits, "toolCall"); !ok || !v {
 			toolCallAll = false
 		}
-		if v, ok := traitListOf(traits, "efforts"); ok && len(v) > 0 {
+		// TS efforts filter: any reporting target's list (including an empty
+		// list) takes part in the intersection.
+		if v, ok := traitListOf(traits, "efforts"); ok {
 			effortLists = append(effortLists, v)
 		}
-		if e.ModalitiesIn == nil {
-			if v, ok := traitListOf(traits, "modalitiesInput"); ok && len(v) > 0 {
-				e.ModalitiesIn = v
-			}
-		}
-		if e.ModalitiesOut == nil {
-			if v, ok := traitListOf(traits, "modalitiesOutput"); ok && len(v) > 0 {
-				e.ModalitiesOut = v
+		// TS modalities: the first target that reported a modalities object
+		// supplies the whole object.
+		if !modalitiesTaken {
+			in, hasIn := traitListOf(traits, "modalitiesInput")
+			out, hasOut := traitListOf(traits, "modalitiesOutput")
+			if hasIn || hasOut {
+				modalitiesTaken = true
+				if hasIn && len(in) > 0 {
+					e.ModalitiesIn = in
+				}
+				if hasOut && len(out) > 0 {
+					e.ModalitiesOut = out
+				}
 			}
 		}
 	}
 	if e.OwnedBy == "" {
-		return e, false // 没有可达目标：不发布（TS targets.length === 0）
+		return e, false
 	}
+	e.Cost = costMapOf(billingChosen)
 	// 模型行覆盖优先，targets 合并语义兜底（aggregateCatalog）。
 	if m.ContextWindow != nil && *m.ContextWindow > 0 {
 		e.ContextWindow = *m.ContextWindow
@@ -250,3 +468,5 @@ func publishedEfforts(rowReasoning *bool, rowEfforts, common []string) []string 
 	}
 	return out
 }
+
+var _ = time.Now

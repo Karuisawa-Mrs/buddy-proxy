@@ -186,6 +186,18 @@ type Target struct {
 	// appended after the built-in chain at extraction time. Nil on
 	// static/env targets (env read fallback in the pipeline).
 	SessionCustom []string
+	// Label is the published alias the client asked for (TS route.label):
+	// response events are rewritten back to it while the upstream received
+	// UpstreamModel (TS route.model).
+	Label string
+	// Group is the owning platform id on an aggregate root target candidate.
+	Group string
+	// Accounts are the platform's account candidates for a two-level
+	// aggregate target (root target -> platform account policy -> account).
+	Accounts []Target
+	// Unavailable, when non-nil, is the classified reason this target cannot
+	// serve right now (TS routeInGroup platformUnavailable).
+	Unavailable *ModelError
 }
 
 // UsePlugin reports whether this target should take the plugin
@@ -332,7 +344,7 @@ type Catalog struct {
 	// on every catalogue write-back and swapped atomically — readers
 	// (Candidates, /v1/models) take no lock and never see a
 	// half-rebuilt map.
-	seeded atomic.Value // map[string][]Target
+	seeded    atomic.Value // map[string][]Target
 	Providers ProviderLister
 	// Hooks, when set, answers whether a plugin exports a hook (forward
 	// existence decides whether a platform row takes the plugin forward
@@ -341,12 +353,12 @@ type Catalog struct {
 	// Keys, when set, reads one account's stored inference key so a
 	// no-plugin platform row forwards with the account's real key
 	// instead of an empty Authorization header. Nil → APIKey stays empty.
-	Keys     AccountKeyReader
+	Keys AccountKeyReader
 	// Config, when set, reads config overrides (ListConfigRows) so the
 	// Candidates construction can resolve SESSION_HEADER (env > DB > "")
 	// and stamp it onto every Target — the forward path must not re-read
 	// env per request. Nil → env-only resolution.
-	Config   ConfigReader
+	Config ConfigReader
 	// Aggregates, when set, reads the published-model tables
 	// (aggregate_model/aggregate_target — TS aggregateModels()).
 	// *store.Store satisfies it; main.go passes the store. Nil → no
@@ -356,7 +368,14 @@ type Catalog struct {
 	// directory has rows (env-only fallback + root /v1/models empty-list
 	// detection). *store.Store satisfies it.
 	Platforms PlatformLister
-	Fallback *Target
+	Fallback  *Target
+	// Policies/Cache/Cooldowns are optional read faces for aggregate
+	// routing (platform account policy, expiry_first balance ranking,
+	// cooling detection). When nil they fall back to Providers when that
+	// implements the interface (the store does).
+	Policies  PlatformPolicyReader
+	Cache     CacheReader
+	Cooldowns CooldownLister
 }
 
 // SetSeededPublished replaces the seeded Published map whole (built by
@@ -412,15 +431,19 @@ func (c *Catalog) PublishedNames() []string {
 func targetsToCandidates(targets []Target) []routing.Candidate {
 	out := make([]routing.Candidate, 0, len(targets))
 	for _, t := range targets {
-		id := t.PluginID + "/" + t.AccountRef
-		if strings.TrimSpace(id) == "/" {
-			id = t.BaseURL
+		var id string
+		if t.Group != "" && t.UpstreamModel != "" {
+			// Root aggregate candidate: ID is `${group}/${upstreamModel}`
+			// (TS handle/aggregate.ts), weight is the target weight (<=0 keeps
+			// its meaning: balance excludes it, weight order puts it last).
+			id = t.Group + "/" + t.UpstreamModel
+		} else {
+			id = t.PluginID + "/" + t.AccountRef
+			if strings.TrimSpace(id) == "/" {
+				id = t.BaseURL
+			}
 		}
-		w := t.Weight
-		if w == 0 {
-			w = 1
-		}
-		out = append(out, routing.Candidate{ID: id, Weight: w, Payload: t})
+		out = append(out, routing.Candidate{ID: id, Weight: t.Weight, Payload: t})
 	}
 	return out
 }
@@ -458,19 +481,11 @@ type PlatformLister interface {
 // Resolve builds the candidate list for one published name, with the
 // aggregate strategy when the name is a published aggregate model.
 //
-// Precedence: static Published (exact assembly wiring) -> aggregate
-// model (enabled, with reachable targets — TS root-route published
-// source) -> seeded map (platform directory: platform ids + model
-// names) -> platform-prefix form -> the single env fallback target in
-// the pure-env shape (below). Unknown names return ErrUnknownModel.
-//
-// The env fallback fires in exactly one case (2026-12-15 口径): nothing
-// is published anywhere AND there is no store-backed directory — no
-// Providers at all, or a store whose platform table is empty. A catalog
-// with a real directory never falls back: an unknown model is a client
-// error (404), never a silent route to the env upstream. This
-// intentionally does NOT fall back to "all providers" — that would
-// silently route an unknown model to an arbitrary upstream.
+// A store-backed aggregate catalogue is the root route's source of truth:
+// unpublished names are unknown (404, zero upstream). Platform-prefix form
+// ("platform/model") keeps the seeded/directory lookup, the pure-env shape
+// keeps the single env fallback, and an unwired aggregate face (no store)
+// keeps the legacy explicit Published/seeded assembly.
 func (c *Catalog) Resolve(ctx context.Context, published string) (Resolved, error) {
 	if c == nil {
 		return Resolved{}, fmt.Errorf("%w: %q", ErrUnknownModel, published)
@@ -479,24 +494,45 @@ func (c *Catalog) Resolve(ctx context.Context, published string) (Resolved, erro
 	if name == "" {
 		return Resolved{}, fmt.Errorf("%w: %q", ErrUnknownModel, published)
 	}
+	if c.Aggregates != nil {
+		targets, strategy, err := c.aggregateTargets(ctx, name)
+		if err != nil {
+			return Resolved{}, err
+		}
+		if len(targets) > 0 {
+			return Resolved{Candidates: targetsToCandidates(targets), Strategy: strategy}, nil
+		}
+	}
+	prefixForm := strings.Contains(name, "/")
+	if prefixForm {
+		if targets, ok := c.Published[name]; ok && len(targets) > 0 {
+			return Resolved{Candidates: targetsToCandidates(targets)}, nil
+		}
+		if targets, ok := c.SeededPublished()[name]; ok && len(targets) > 0 {
+			return Resolved{Candidates: targetsToCandidates(targets)}, nil
+		}
+		if i := strings.Index(name, "/"); i > 0 {
+			if targets, ok := c.publishedOf(name[:i]); ok && len(targets) > 0 {
+				return Resolved{Candidates: targetsToCandidates(targets)}, nil
+			}
+		}
+		return Resolved{}, fmt.Errorf("%w: %q", ErrUnknownModel, published)
+	}
+	// Legacy explicit assembly / seeded platform directory (platform-prefix
+	// routing and the binary's seeded platform catalogue keep working).
 	if targets, ok := c.Published[name]; ok && len(targets) > 0 {
 		return Resolved{Candidates: targetsToCandidates(targets)}, nil
-	}
-	if targets, strategy, err := c.aggregateTargets(ctx, name); err != nil {
-		return Resolved{}, err
-	} else if len(targets) > 0 {
-		return Resolved{Candidates: targetsToCandidates(targets), Strategy: strategy}, nil
 	}
 	if targets, ok := c.SeededPublished()[name]; ok && len(targets) > 0 {
 		return Resolved{Candidates: targetsToCandidates(targets)}, nil
 	}
-	if i := strings.Index(name, "/"); i > 0 {
-		if targets, ok := c.publishedOf(name[:i]); ok && len(targets) > 0 {
-			return Resolved{Candidates: targetsToCandidates(targets)}, nil
-		}
-	}
 	if c.Fallback != nil && c.envOnlyRouting(ctx) {
 		return Resolved{Candidates: targetsToCandidates([]Target{*c.Fallback})}, nil
+	}
+	if c.Aggregates != nil {
+		// Root route: the aggregate catalogue is the published list. A name
+		// missing there is genuinely unknown (zero upstream, 404 TS shape).
+		return Resolved{}, unknownModelError(name)
 	}
 	return Resolved{}, fmt.Errorf("%w: %q", ErrUnknownModel, published)
 }
@@ -508,15 +544,16 @@ func (c *Catalog) Candidates(ctx context.Context, published string) ([]routing.C
 	return r.Candidates, err
 }
 
-// aggregateTargets resolves one published aggregate model to concrete
-// targets: enabled targets whose platform has enabled provider accounts
-// (TargetsForProviders 口径 with a platform filter — TS handle/entry.ts
-// findAggregate with availability.serving). Each target carries the
-// aggregate's upstream_model for the forward-time model rewrite, and
-// the aggregate target's weight (dispatch 口径: target 权重参与排序).
-// A store read failure is a resolution failure — never a fallback.
+// aggregateTargets resolves one published aggregate model to root target
+// candidates (TS handle/aggregate.ts candidates): each candidate is a
+// target (group + upstreamModel, ID `${group}/${upstreamModel}`, weight =
+// target weight) carrying the platform's account targets for the second
+// level selection. Platform availability is classified like TS
+// entry.ts/findAggregate: published-but-unusable answers 400
+// publishedModelUnavailable, empty catalogue 503 catalogueNotReady,
+// cooling targets answer 402/503 platformUnavailable when attempted.
 func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, string, error) {
-	if c.Aggregates == nil {
+	if c == nil || c.Aggregates == nil {
 		return nil, "", nil
 	}
 	m, found, err := c.Aggregates.GetAggregateModel(ctx, name)
@@ -525,6 +562,16 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 	}
 	if !found || !m.Enabled {
 		return nil, "", nil
+	}
+	strategy := m.Strategy
+	switch strategy {
+	case "single", "fallback", "balance":
+	default:
+		return nil, "", &ModelError{
+			Status:  500,
+			Type:    "api_error",
+			Message: fmt.Sprintf("unknown selection strategy: %q", strategy),
+		}
 	}
 	var rows []store.ProviderRow
 	if c.Providers != nil {
@@ -537,24 +584,106 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 	for _, r := range rows {
 		byPlatform[r.Platform] = append(byPlatform[r.Platform], r)
 	}
+	platByID := map[string]store.PlatformRow{}
+	hasPlatforms := c.Platforms != nil
+	if hasPlatforms {
+		plats, perr := c.Platforms.ListPlatforms(ctx)
+		if perr != nil {
+			return nil, "", fmt.Errorf("pipeline: aggregate model %q platforms: %w", name, perr)
+		}
+		for _, p := range plats {
+			platByID[p.ID] = p
+		}
+	}
+	cooldowns := map[string]int64{}
+	if cl := c.cooldownLister(); cl != nil {
+		if cds, cerr := cl.ListCooldowns(ctx); cerr == nil {
+			for _, cd := range cds {
+				cooldowns[cd.ProviderID] = cd.UntilMs
+			}
+		}
+	}
+	now := nowMs()
 	var targets []Target
+	var unreachable []unreachablePlatform
+	var emptyCatalog []string
 	for _, t := range m.Targets {
 		if !t.Enabled {
 			continue
 		}
-		tgts := c.TargetsForProviders(ctx, byPlatform[t.Group])
-		if len(tgts) == 0 {
-			continue // 平台没有可用账号：这个目标不可达
-		}
-		for i := range tgts {
-			tgts[i].UpstreamModel = t.UpstreamModel
-			if t.Weight > 0 {
-				tgts[i].Weight = int(t.Weight)
+		group := t.Group
+		var plat store.PlatformRow
+		platPtr := &plat
+		if hasPlatforms {
+			row, ok := platByID[group]
+			if !ok {
+				continue // 平台行没了：没有这个模型 / 不可达
 			}
+			plat = row
+		} else {
+			kind := ""
+			for _, p := range byPlatform[group] {
+				if p.Kind != "" {
+					kind = p.Kind
+					break
+				}
+			}
+			plat = store.PlatformRow{ID: group, Kind: kind}
 		}
-		targets = append(targets, tgts...)
+		provs := byPlatform[group]
+		state, until := c.platformStateOf(ctx, platPtr, provs, cooldowns, now)
+		switch state {
+		case stateReady, stateCooling:
+			if catalogIsEmpty(plat.Models) {
+				emptyCatalog = appendUniqueString(emptyCatalog, group)
+				continue
+			}
+			accounts := c.TargetsForProviders(ctx, provs)
+			if len(accounts) == 0 {
+				continue
+			}
+			for i := range accounts {
+				accounts[i].UpstreamModel = t.UpstreamModel
+				accounts[i].Label = name
+			}
+			root := Target{
+				Group:         group,
+				UpstreamModel: t.UpstreamModel,
+				Weight:        int(t.Weight),
+				Label:         name,
+				Accounts:      accounts,
+				PlatformLabel: group,
+			}
+			if state == stateCooling {
+				root.Unavailable = platformUnavailableError(group, state, until)
+			}
+			targets = append(targets, root)
+		case stateMissingPlatform:
+			// platform row gone or kind unregistered: not a published model
+			// that can serve; contributes no unreachable diagnosis.
+		default:
+			unreachable = append(unreachable, unreachablePlatform{platform: group, state: state, untilMs: until})
+		}
 	}
-	return targets, m.Strategy, nil
+	if len(targets) > 0 {
+		return targets, strategy, nil
+	}
+	if len(emptyCatalog) > 0 {
+		return nil, strategy, catalogueNotReadyError(emptyCatalog)
+	}
+	if len(unreachable) > 0 {
+		return nil, strategy, publishedModelUnavailableError(name, unreachable)
+	}
+	return nil, strategy, nil
+}
+
+func appendUniqueString(list []string, v string) []string {
+	for _, e := range list {
+		if e == v {
+			return list
+		}
+	}
+	return append(list, v)
 }
 
 // envOnlyRouting reports the pure-env shape (2026-12-15 口径, the ONLY
@@ -608,6 +737,7 @@ func (c *Catalog) SessionKeyOf(ctx context.Context, headers map[string][]string,
 	}
 	return k.ID, true
 }
+
 // TargetsForProviders builds one Target per enabled provider row —
 // the exact construction Candidates applies to store rows (UsePlugin
 // three legs via the Hooks forward gate, real inference key via
@@ -661,7 +791,7 @@ func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.Provider
 			// template?.headers）：转发路径在组请求时渲染 {session-id}，
 			// 取不到会话整请求 400（TS resolveForwardedHeaders）。坏数据
 			// 按空（parseStoredHeaders 口径）。
-			Headers: ParseStoredHeaders(r.Headers),
+			Headers:       ParseStoredHeaders(r.Headers),
 			SessionCustom: custom,
 		}
 		if t.PlatformLabel == "" {
@@ -848,11 +978,11 @@ func pluginRequestJSON(req *ir.Request, clientDialect, upstreamDialect dialect.D
 func (p *Pipe) pluginUpstream(ctx context.Context, pluginID string) Upstream {
 	tgt, _ := targetFromContext(ctx)
 	up := Upstream{
-		Base:    tgt.BaseURL,
-		Dialect: tgt.Dialect,
-		Path:    tgt.Path,
-		APIKey:  tgt.APIKey,
-		Client:  p.Upstream.Client,
+		Base:          tgt.BaseURL,
+		Dialect:       tgt.Dialect,
+		Path:          tgt.Path,
+		APIKey:        tgt.APIKey,
+		Client:        p.Upstream.Client,
 		UpstreamModel: tgt.UpstreamModel,
 	}
 	if m := p.pluginManifest(pluginID); m != nil {

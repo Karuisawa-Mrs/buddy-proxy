@@ -39,6 +39,7 @@ type AggregateCatalogEntry struct {
 	Efforts         []string // nil = no known tiers (not "off only")
 	ModalitiesIn    []string
 	ModalitiesOut   []string
+	Cost            map[string]any // TS costOf(billing); nil = absent
 }
 
 // AggregateCatalogLister is the root-route /v1/models read face (the
@@ -126,7 +127,7 @@ func createdOr(created int64) int64 {
 
 // aggregateOpenAIEntries renders the TS openAIEntry shape
 // (catalog-entry.ts): id/object/created/owned_by/name always; limit,
-// capabilities and modalities only when known — unknown cells stay
+// capabilities, modalities and cost only when known — unknown cells stay
 // absent.
 func aggregateOpenAIEntries(entries []AggregateCatalogEntry) []map[string]any {
 	out := make([]map[string]any, 0, len(entries))
@@ -166,14 +167,18 @@ func aggregateOpenAIEntries(entries []AggregateCatalogEntry) []map[string]any {
 		if len(mod) > 0 {
 			entry["modalities"] = mod
 		}
+		if len(e.Cost) > 0 {
+			entry["cost"] = e.Cost
+		}
 		out = append(out, entry)
 	}
 	return out
 }
 
 // aggregateAnthropicListing renders the TS aggregateAnthropicCatalog
-// shape: created_at is an RFC 3339 string there, capabilities is null
-// (a half-filled capabilities object fails typed clients; what is known
+// shape: created_at is an RFC 3339 string with milliseconds there
+// (new Date(created * 1000).toISOString()), capabilities is null (a
+// half-filled capabilities object fails typed clients; what is known
 // rides the flat fields).
 func aggregateAnthropicListing(entries []AggregateCatalogEntry) map[string]any {
 	data := make([]map[string]any, 0, len(entries))
@@ -182,7 +187,7 @@ func aggregateAnthropicListing(entries []AggregateCatalogEntry) map[string]any {
 			"id":           e.ID,
 			"type":         "model",
 			"display_name": e.Display,
-			"created_at":   time.Unix(createdOr(e.Created), 0).UTC().Format(time.RFC3339),
+			"created_at":   time.Unix(createdOr(e.Created), 0).UTC().Format("2006-01-02T15:04:05.000Z"),
 			"reasoning":    e.Reasoning,
 			"tool_call":    e.ToolCall,
 			"capabilities": nil,

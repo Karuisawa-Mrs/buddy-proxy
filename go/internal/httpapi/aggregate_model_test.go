@@ -67,6 +67,9 @@ func seedAggPlatform(t *testing.T, st *store.Store, id, baseURL string, weight i
 	}); err != nil {
 		t.Fatalf("seed provider: %v", err)
 	}
+	if err := st.UpsertSecret(ctx, "key:provider:"+id+"-acct:key", "api_key", `{"apiKey":"test-key"}`); err != nil {
+		t.Fatalf("seed secret: %v", err)
+	}
 }
 
 func saveAggModel(t *testing.T, st *store.Store, m store.AggregateModelRow) {
@@ -160,7 +163,7 @@ func TestAggregateUnknownModel404ZeroUpstream(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Fatalf("POST unknown model = %d (%s), want 404", status, body)
 	}
-	if !strings.Contains(string(body), "model not found: ghost") {
+	if !strings.Contains(string(body), "unknown model") || !strings.Contains(string(body), "ghost") {
 		t.Fatalf("404 body = %s, want model-not-found error", body)
 	}
 	if n := len(upA.Requests()); n != 0 {

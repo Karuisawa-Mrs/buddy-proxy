@@ -194,24 +194,24 @@ type Server struct {
 	// (degrading per Selector). Resolution failure falls back to the
 	// static Upstream/UpstreamFunc path. Nil Catalog or nil Routing
 	// leaves the static path exactly as before.
-	Routing        *pipeline.Catalog
+	Routing *pipeline.Catalog
 	// Models, when set, serves GET /v1/models from the seeded
 	// catalogue (admin's ListModels over store-seeded rows). Nil →
 	// the honest empty list.
-	Models         ModelsLister
+	Models ModelsLister
 	// AggregateModels, when set, serves the root GET /v1/models from the
 	// published aggregate models (TS serveModels aggregateEntries →
 	// aggregateOpenAI/anthropic shapes — models_aggregate.go). Nil → the
 	// root listing falls to the empty-list/404 rule on DirectoryEmpty.
 	AggregateModels AggregateCatalogLister
 	RoutingSelector routing.Selector
-	AdminToken string
+	AdminToken      string
 	// PanelDist, when non-empty, is the built panel directory (web/dist)
 	// served under /admin/ — the TS staticMiddleware face. Empty → no
 	// panel routes at all: /admin/* falls to the 404 catch-all, exactly
 	// TS's hasWebDist() gate.
 	PanelDist string
-	Logger     *slog.Logger
+	Logger    *slog.Logger
 
 	// Store/Admin feed GET /health. Nil is tolerated (honest
 	// zero/empty values) so existing tests and minimal wiring keep working.
@@ -298,7 +298,6 @@ func publishedModel(body []byte) string {
 	}
 	return probe.Model
 }
-
 
 func (s *Server) targetOf(c routing.Candidate) pipeline.Target {
 	if t, ok := c.Payload.(pipeline.Target); ok {
@@ -1195,6 +1194,7 @@ func validBearer(r *http.Request, token string) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 }
+
 // stub is the C 档 dedicated-endpoint placeholder (plan §5.1 直通分界):
 // a known-but-unimplemented endpoint answers 501 in the local error
 // shape with an explicit "this step only leaves the opening" message —
@@ -1309,6 +1309,7 @@ func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, "not_found_error",
 		fmt.Sprintf("%s %s not found", r.Method, r.URL.Path))
 }
+
 // isStreamBody reports whether the client body asks for Streaming. The
 // dialect decoders also set ir.Request.Stream, but the HTTP layer must
 // choose Forward vs ForwardStream before the call, so it peeks the wire
@@ -1415,6 +1416,11 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			}
 			resolved, rerr := s.Routing.Resolve(ctx, modelName)
 			if rerr != nil {
+				var me *pipeline.ModelError
+				if errors.As(rerr, &me) {
+					writeModelError(w, me)
+					return
+				}
 				if errors.Is(rerr, pipeline.ErrUnknownModel) {
 					writeUnknownModel(w, modelName)
 					return
@@ -1424,12 +1430,9 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 				return
 			}
 			cands = resolved.Candidates
-			// Strategy selection (TS handle/aggregate.ts): single = the
-			// heaviest target only; fallback = weight order, every failure
-			// degrades; balance = per-session rendezvous — with no session
-			// id there is no stickiness, so the request is refused before
-			// any upstream round trip (400). Catalog/seeded targets carry
-			// no strategy and keep the assembled selector.
+			// Strategy selection (TS handle/aggregate.ts): the root strategy
+			// only orders target candidates; the account choice inside each
+			// target is always the platform policy (see runPlatformAccounts).
 			switch resolved.Strategy {
 			case "single":
 				sel = routing.Selector{Order: routing.OrderSingle, Affinity: routing.AffinityOff}
@@ -1449,6 +1452,10 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 				}
 				sel = routing.Selector{Order: routing.OrderBalance, Affinity: routing.AffinitySessionKey(key), Degrade: routing.RootDegradeAll}
 			default:
+				if resolved.Strategy != "" {
+					writeModelError(w, &pipeline.ModelError{Status: 500, Type: "api_error", Message: "unknown selection strategy: " + resolved.Strategy})
+					return
+				}
 				sel = s.routingSelector()
 			}
 		}
@@ -1458,21 +1465,36 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			var diags []ir.ConversionDiagnostic
 			var ferr error
 			if hasRouting {
+				attempt := func(t pipeline.Target) error {
+					runCtx := pipeline.WithTarget(ctx, t)
+					var evs []ir.Event
+					var dg []ir.ConversionDiagnostic
+					var err error
+					if t.UsePlugin(pipe.Host) {
+						_, evs, dg, err = pipe.ForwardViaPlugin(runCtx, clientDialect, body, t.PluginID, t.AccountRef)
+					} else {
+						_, evs, dg, err = pipe.Forward(runCtx, clientDialect, body, t.Upstream(up))
+					}
+					diags = dg
+					if err != nil {
+						return pipeline.TagFailure(err)
+					}
+					events = pipeline.ApplyLabel(evs, t.Label)
+					return nil
+				}
 				_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 					t := s.targetOf(c)
-					runCtx := pipeline.WithTarget(ctx, t)
-					if t.UsePlugin(pipe.Host) {
-						_, evs, dg, err := pipe.ForwardViaPlugin(runCtx, clientDialect, body, t.PluginID, t.AccountRef)
-						events, diags = evs, dg
-						if err != nil {
-							return struct{}{}, pipeline.TagFailure(err)
+					if t.Unavailable != nil {
+						return struct{}{}, t.Unavailable
+					}
+					if len(t.Accounts) == 0 {
+						if err := attempt(t); err != nil {
+							return struct{}{}, err
 						}
 						return struct{}{}, nil
 					}
-					_, evs, dg, err := pipe.Forward(runCtx, clientDialect, body, t.Upstream(up))
-					events, diags = evs, dg
-					if err != nil {
-						return struct{}{}, pipeline.TagFailure(err)
+					if err := s.runPlatformAccounts(ctx, t, attempt); err != nil {
+						return struct{}{}, err
 					}
 					return struct{}{}, nil
 				})
@@ -1481,6 +1503,10 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			}
 			logDiags(log, clientDialect, up.Dialect, diags)
 			if ferr != nil {
+				if me, ok := modelErrorOf(ferr); ok {
+					writeModelError(w, me)
+					return
+				}
 				s.writeForwardErr(w, ferr)
 				return
 			}
@@ -1514,27 +1540,43 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 		if hasRouting {
 			_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 				t := s.targetOf(c)
-				runCtx := pipeline.WithTarget(ctx, t)
-				sink := func(ev ir.Event) error {
-					select {
-					case events <- ev:
-						return nil
-					case <-ctx.Done():
-						return ctx.Err()
-					}
+				if t.Unavailable != nil {
+					return struct{}{}, t.Unavailable
 				}
-				if t.UsePlugin(pipe.Host) {
-					_, dg, err := pipe.ForwardStreamViaPlugin(runCtx, clientDialect, body, t.PluginID, t.AccountRef, sink)
+				attempt := func(at pipeline.Target) error {
+					runCtx := pipeline.WithTarget(ctx, at)
+					sink := func(ev ir.Event) error {
+						ev = pipeline.LabelEvent(ev, at.Label)
+						select {
+						case events <- ev:
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					if at.UsePlugin(pipe.Host) {
+						_, dg, err := pipe.ForwardStreamViaPlugin(runCtx, clientDialect, body, at.PluginID, at.AccountRef, sink)
+						logDiags(log, clientDialect, up.Dialect, dg)
+						if err != nil {
+							return pipeline.TagFailure(err)
+						}
+						return nil
+					}
+					_, dg, err := pipe.ForwardStream(runCtx, clientDialect, body, at.Upstream(up), sink)
 					logDiags(log, clientDialect, up.Dialect, dg)
 					if err != nil {
-						return struct{}{}, pipeline.TagFailure(err)
+						return pipeline.TagFailure(err)
+					}
+					return nil
+				}
+				if len(t.Accounts) == 0 {
+					if err := attempt(t); err != nil {
+						return struct{}{}, err
 					}
 					return struct{}{}, nil
 				}
-				_, dg, err := pipe.ForwardStream(runCtx, clientDialect, body, t.Upstream(up), sink)
-				logDiags(log, clientDialect, up.Dialect, dg)
-				if err != nil {
-					return struct{}{}, pipeline.TagFailure(err)
+				if err := s.runPlatformAccounts(ctx, t, attempt); err != nil {
+					return struct{}{}, err
 				}
 				return struct{}{}, nil
 			})
@@ -1562,6 +1604,10 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 		// Zero events: upstream error, or an empty Stream. errCh was
 		// sent before close(events), so this read does not block.
 		if err := <-errCh; err != nil {
+			if me, ok := modelErrorOf(err); ok {
+				writeModelError(w, me)
+				return
+			}
 			s.writeForwardErr(w, err)
 			return
 		}
@@ -1590,8 +1636,8 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 	// forever.
 	if !errRead {
 		if err := <-errCh; err != nil {
-		log.Error("forward Stream failed after headers sent", "error", err.Error())
-	}
+			log.Error("forward Stream failed after headers sent", "error", err.Error())
+		}
 	}
 }
 
