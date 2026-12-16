@@ -373,15 +373,20 @@ func (s *service) SetAccountEnabled(
 
 // forgetAccountRecords deletes everything an account carried except its
 // provider row (TS forgetAccountRecords, manage.ts:50-72): every secret
-// under the session:/key:/account: prefixes, then the cooldown row. The
-// health snapshot in TS is an in-memory cache with no Go counterpart yet
-// (no snapshot order has landed), so there is no snapshot segment to
-// forget here. Returns the number of secret rows removed.
+// under the session:/key:/account: prefixes, the cooldown row, and the
+// account's rows in the in-memory health snapshot (both the platform kind
+// bucket and every plugin bucket — logout/delete is a thorough delete, so
+// derived snapshot state must not linger or bleed into a later login).
+// Returns the number of secret rows removed.
 func (s *service) forgetAccountRecords(ctx context.Context, st accountStore, id string) (int, error) {
 	removed, err := st.DeleteProviderCredentials(ctx, id)
 	if err != nil {
 		return removed, err
 	}
+	// Credentials are gone, so the in-memory snapshot rows are already stale;
+	// drop them now even if the cooldown delete below fails so a half-deleted
+	// account never keeps stale quota numbers.
+	s.forgetAccountSnapshotByID(id)
 	// Cooldown goes with the credentials: account ids are never reissued,
 	// but a stale cooldown row would still misreport a same-platform
 	// successor. TS logs-and-continues on a cooldown delete failure; the
@@ -1091,10 +1096,10 @@ func (s *service) refreshCredential(ctx context.Context, id string) (bool, strin
 // credentialTarget resolves a credential id to its account row (TS
 // targetOf): unparseable id or missing account answers the TS sentences.
 type credentialTarget struct {
-	row     store.ProviderRow
-	ref     credentialRef
-	form    string
-	secretDeadSession string // the session secret id a dead-session mark would name
+	row               store.ProviderRow
+	ref               credentialRef
+	form              string
+	secretDeadSession string   // the session secret id a dead-session mark would name
 	storedValues      []string // every stored credential value, for scrubbing
 }
 
@@ -1452,7 +1457,7 @@ func cookieMarkerAt(lower string, from int) (int, int, bool) {
 			}
 			if j < len(lower) && (lower[j] == '=' || lower[j] == ':') {
 				if best < 0 || pos < best {
-					best, bestLen = pos, j + 1 - pos
+					best, bestLen = pos, j+1-pos
 				}
 				break
 			}

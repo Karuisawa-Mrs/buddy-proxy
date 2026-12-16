@@ -1,23 +1,40 @@
 package admin
 
 // health_snapshot.go — the in-memory /health account snapshot (TS
-// HealthSnapshot in lib/platform/health-snapshot.ts + lib/core/health-cache.ts).
+// HealthSnapshot in lib/platform/health-snapshot.ts + lib/core/health-cache.ts
+// + lib/runtime/health.ts applyPartial/applyPluginPartial).
 //
-// Who writes: the quota refresh round (quota_refresh.go's writeQuotaSnapshot).
-// Every probed account's quotaProbeRow lands under platforms[kind][accountID];
-// accounts not asked this round lose their row (this round did not get one,
-// the panel shows null — never the previous round's numbers).
+// Shape (TS HealthSnapshot):
+//   - platforms: kind → account id → that account's row. Vendor-owned kinds
+//     (minimax/qoder/workbuddy/zcode) write their own vendor-shaped row here.
+//   - plugins: plugin id → account id → the quota plugin's conclusion.
+//     Open-platform rows (kind "openai" — TS OPEN_PLATFORM_KIND_NAME) have no
+//     named bucket: their quota conclusion lives in the plugin bucket.
 //
-// Who reads: /health through HealthAccountSnapshot (the same table, keyed by
-// kind → account id). The top-level snapshot.at is the same state's clock
-// (markHealthSnapshot / healthSnapshotAt), so writer and reader agree.
+// Go's data source today is only the quotaProbe plugin (no vendor health
+// fetchers in Go yet), so vendor-kind rows in platforms use the quotaProbe
+// row shape instead of the TS vendor-specific row; that is a recorded gap,
+// not invented data. Open-platform rows follow the TS plugin bucket shape
+// keyed by the real matched plugin id.
+//
+// Atomic refresh: every round builds its partial snapshot off to the side
+// (healthRoundBuilder, one goroutine per account) and commits it once under
+// hs.mu. Readers (HealthAccountSnapshot / HealthPluginSnapshot /
+// healthSnapshotAt) therefore see either the previous complete snapshot or
+// the new complete snapshot — never a half-updated table or an old at with
+// new data. A full round replaces data + at together (accounts not probed
+// are naturally absent → null); a partial platform/account round merges only
+// its scope rows into a copy, keeping every other row until the next full
+// round. A failed or panicking round commits nothing.
 //
 // In memory only, like the TS health cache: quota is upstream's live number,
-// not state of ours; a restart starts empty.
+// not state of ours; a restart starts empty. Logout/delete removes the
+// account's rows from both buckets (thorough delete of derived state).
 
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +45,7 @@ import (
 type healthSnapshot struct {
 	mu        sync.Mutex
 	platforms map[string]map[string]any
+	plugins   map[string]map[string]any
 	at        time.Time
 }
 
@@ -35,7 +53,10 @@ func (s *service) healthSnapshotOf() *healthSnapshot {
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
 	if s.healthState == nil {
-		s.healthState = &healthSnapshot{platforms: map[string]map[string]any{}}
+		s.healthState = &healthSnapshot{
+			platforms: map[string]map[string]any{},
+			plugins:   map[string]map[string]any{},
+		}
 	}
 	return s.healthState
 }
@@ -50,20 +71,195 @@ func snapshotKindOf(platform store.PlatformRow, row store.ProviderRow) string {
 	return kind
 }
 
-// putAccountSnapshot records one account's probe conclusion in the health
-// snapshot. The row is copied through JSON so the stored map is independent
-// of the caller and carries the same wire shape the cache row does (no
-// credentials — a quota probe row never holds any).
-func (s *service) putAccountSnapshot(kind, accountID string, row *quotaProbeRow) {
-	if kind == "" || accountID == "" || row == nil {
-		return
+// snapshotValueOf converts one probe row into the wire-shaped map stored in
+// the snapshot (through JSON so the stored value is independent of the row
+// pointer; no credentials — a quota probe row never holds any).
+func snapshotValueOf(row *quotaProbeRow) (any, bool) {
+	if row == nil {
+		return nil, false
 	}
 	raw, err := json.Marshal(row)
 	if err != nil {
-		return
+		return nil, false
 	}
 	var value map[string]any
 	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, false
+	}
+	return value, true
+}
+
+// healthScopeRow is one account the current partial round touched: the
+// commit merge uses it to set/delete exactly that account's row (TS
+// applyPartial/applyPluginPartial iterate the platform's rows).
+type healthScopeRow struct {
+	kind         string
+	accountID    string
+	pluginBucket bool
+}
+
+// healthRoundBuilder builds one round's partial snapshot. Goroutines probe
+// concurrently and write through the builder's mutex; nothing here is
+// visible to readers until commitFullSnapshot / commitPartialSnapshot runs.
+type healthRoundBuilder struct {
+	mu        sync.Mutex
+	platforms map[string]map[string]any
+	plugins   map[string]map[string]any
+	failed    bool
+}
+
+func newHealthRoundBuilder() *healthRoundBuilder {
+	return &healthRoundBuilder{
+		platforms: map[string]map[string]any{},
+		plugins:   map[string]map[string]any{},
+	}
+}
+
+func (b *healthRoundBuilder) putPlatform(kind, accountID string, row *quotaProbeRow) {
+	value, ok := snapshotValueOf(row)
+	if !ok || kind == "" || accountID == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	table := b.platforms[kind]
+	if table == nil {
+		table = map[string]any{}
+		b.platforms[kind] = table
+	}
+	table[accountID] = value
+}
+
+func (b *healthRoundBuilder) putPlugin(pluginID, accountID string, row *quotaProbeRow) {
+	value, ok := snapshotValueOf(row)
+	if !ok || pluginID == "" || accountID == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	table := b.plugins[pluginID]
+	if table == nil {
+		table = map[string]any{}
+		b.plugins[pluginID] = table
+	}
+	table[accountID] = value
+}
+
+func (b *healthRoundBuilder) markFailed() {
+	b.mu.Lock()
+	b.failed = true
+	b.mu.Unlock()
+}
+
+func (b *healthRoundBuilder) failedRound() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.failed
+}
+
+func cloneSnapshotTables(src map[string]map[string]any) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(src))
+	for key, table := range src {
+		if len(table) == 0 {
+			continue
+		}
+		copied := make(map[string]any, len(table))
+		for id, value := range table {
+			copied[id] = value
+		}
+		out[key] = copied
+	}
+	return out
+}
+
+// commitFullSnapshot replaces the whole visible snapshot (data + at) in one
+// locked step. Accounts the round did not get a row for are absent → /health
+// renders null (TS refreshHealthSnapshot's emptySnapshot + applyPartial).
+func (s *service) commitFullSnapshot(partial *healthRoundBuilder, at time.Time) {
+	hs := s.healthSnapshotOf()
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	hs.platforms = cloneSnapshotTables(partial.platforms)
+	hs.plugins = cloneSnapshotTables(partial.plugins)
+	hs.at = at
+}
+
+// commitPartialSnapshot merges a platform/account round into a copy of the
+// previous snapshot: only the accounts in scope get replaced/deleted (TS
+// applyPartial / applyPluginPartial); every other account keeps last round's
+// row until the next full round (never a spurious null for unprobed
+// accounts). Open-platform scope rows use the plugin bucket: the new partial
+// row lands under its plugin id and the account is removed from every other
+// plugin table (TS applyPluginPartial's two-sided cleanup).
+func (s *service) commitPartialSnapshot(partial *healthRoundBuilder, scope []healthScopeRow, at time.Time) {
+	hs := s.healthSnapshotOf()
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	platforms := cloneSnapshotTables(hs.platforms)
+	plugins := cloneSnapshotTables(hs.plugins)
+	for _, sc := range scope {
+		if sc.accountID == "" {
+			continue
+		}
+		if sc.pluginBucket {
+			foundPlugin := ""
+			var value any
+			for pid, table := range partial.plugins {
+				if v, ok := table[sc.accountID]; ok {
+					foundPlugin = pid
+					value = v
+					break
+				}
+			}
+			for pid, table := range plugins {
+				delete(table, sc.accountID)
+				if len(table) == 0 {
+					delete(plugins, pid)
+				}
+			}
+			if foundPlugin != "" {
+				table := plugins[foundPlugin]
+				if table == nil {
+					table = map[string]any{}
+					plugins[foundPlugin] = table
+				}
+				table[sc.accountID] = value
+			}
+			continue
+		}
+		var value any
+		found := false
+		if table := partial.platforms[sc.kind]; table != nil {
+			value, found = table[sc.accountID]
+		}
+		if !found {
+			if table := platforms[sc.kind]; table != nil {
+				delete(table, sc.accountID)
+				if len(table) == 0 {
+					delete(platforms, sc.kind)
+				}
+			}
+			continue
+		}
+		table := platforms[sc.kind]
+		if table == nil {
+			table = map[string]any{}
+			platforms[sc.kind] = table
+		}
+		table[sc.accountID] = value
+	}
+	hs.platforms = platforms
+	hs.plugins = plugins
+	hs.at = at
+}
+
+// putAccountSnapshot records one account's probe conclusion directly in the
+// platforms table (legacy/direct writer + tests seeding non-plugin rows).
+// The reflective round writer goes through healthRoundBuilder and commits
+// atomically; open-platform rounds write the plugins table via putPlugin.
+func (s *service) putAccountSnapshot(kind, accountID string, row *quotaProbeRow) {
+	value, ok := snapshotValueOf(row)
+	if !ok || kind == "" || accountID == "" {
 		return
 	}
 	hs := s.healthSnapshotOf()
@@ -77,8 +273,27 @@ func (s *service) putAccountSnapshot(kind, accountID string, row *quotaProbeRow)
 	table[accountID] = value
 }
 
-// forgetAccountSnapshot drops one account's row (this round is asking it
-// again; if nobody answers, the panel must see null rather than last round).
+// putPluginAccountSnapshot records one account's row directly in the plugin
+// bucket (plugins[pluginID][accountID]).
+func (s *service) putPluginAccountSnapshot(pluginID, accountID string, row *quotaProbeRow) {
+	value, ok := snapshotValueOf(row)
+	if !ok || pluginID == "" || accountID == "" {
+		return
+	}
+	hs := s.healthSnapshotOf()
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	table := hs.plugins[pluginID]
+	if table == nil {
+		table = map[string]any{}
+		hs.plugins[pluginID] = table
+	}
+	table[accountID] = value
+}
+
+// forgetAccountSnapshot drops one account's row from the named platform
+// table and (when the kind is the open-platform kind / a plugin id) from the
+// plugin bucket as well.
 func (s *service) forgetAccountSnapshot(kind, accountID string) {
 	if kind == "" || accountID == "" {
 		return
@@ -86,18 +301,46 @@ func (s *service) forgetAccountSnapshot(kind, accountID string) {
 	hs := s.healthSnapshotOf()
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
-	table := hs.platforms[kind]
-	if table == nil {
-		return
+	if table := hs.platforms[kind]; table != nil {
+		delete(table, accountID)
+		if len(table) == 0 {
+			delete(hs.platforms, kind)
+		}
 	}
-	delete(table, accountID)
-	if len(table) == 0 {
-		delete(hs.platforms, kind)
+	deletePluginAccountLocked(hs, accountID)
+}
+
+func deletePluginAccountLocked(hs *healthSnapshot, accountID string) {
+	for pid, table := range hs.plugins {
+		delete(table, accountID)
+		if len(table) == 0 {
+			delete(hs.plugins, pid)
+		}
 	}
 }
 
-// markHealthSnapshot advances the snapshot clock to the round that just wrote
-// its rows (TS putHealthSnapshot's at = Date.now()).
+// forgetAccountSnapshotByID drops every in-memory snapshot row an account
+// owns, across all platform kinds and every plugin table (logout/delete =
+// thorough delete: derived state must not outlive the account or leak onto a
+// later login). Every other account's rows stay.
+func (s *service) forgetAccountSnapshotByID(accountID string) {
+	if accountID == "" {
+		return
+	}
+	hs := s.healthSnapshotOf()
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	for kind, table := range hs.platforms {
+		delete(table, accountID)
+		if len(table) == 0 {
+			delete(hs.platforms, kind)
+		}
+	}
+	deletePluginAccountLocked(hs, accountID)
+}
+
+// markHealthSnapshot advances the snapshot clock without changing data
+// (kept as a small seam for callers/tests).
 func (s *service) markHealthSnapshot(at time.Time) {
 	hs := s.healthSnapshotOf()
 	hs.mu.Lock()
@@ -112,9 +355,52 @@ func (s *service) healthSnapshotAt() time.Time {
 	return hs.at
 }
 
+func copySnapshotValue(value any) any {
+	if raw, err := json.Marshal(value); err == nil {
+		var copyValue any
+		if json.Unmarshal(raw, &copyValue) == nil {
+			return copyValue
+		}
+	}
+	return value
+}
+
+// lookupAccountSnapshotLocked finds one account's row: platforms[kind]
+// first, then plugins[kind] (a call with a plugin id), then — for the open
+// platform kind, whose rows live under plugin ids — every plugin table by
+// account id (TS snapshotEntry reads platforms[kind]; Go's quota round puts
+// open-platform rows in plugins[pluginId], so /health's kind-keyed read face
+// resolves them here).
+func lookupAccountSnapshotLocked(hs *healthSnapshot, kind, accountID string) (any, bool) {
+	if table := hs.platforms[kind]; table != nil {
+		if value, ok := table[accountID]; ok {
+			return value, true
+		}
+	}
+	if table := hs.plugins[kind]; table != nil {
+		if value, ok := table[accountID]; ok {
+			return value, true
+		}
+	}
+	if kind == openPlatformKindName {
+		ids := make([]string, 0, len(hs.plugins))
+		for pid := range hs.plugins {
+			ids = append(ids, pid)
+		}
+		sort.Strings(ids)
+		for _, pid := range ids {
+			if value, ok := hs.plugins[pid][accountID]; ok {
+				return value, true
+			}
+		}
+	}
+	return nil, false
+}
+
 // HealthAccountSnapshot is one account's snapshot row from the in-memory
-// health snapshot (TS snapshotEntry: platforms[kind][accountID]). ok=false
-// means this round did not get one — /health renders null, never fabricates.
+// health snapshot (TS snapshotEntry). ok=false means this round did not get
+// one — /health renders null, never fabricates. Reads one committed
+// snapshot state: at and data always come from the same round.
 func (s *service) HealthAccountSnapshot(ctx context.Context, kind, accountID string) (any, bool) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" || accountID == "" {
@@ -122,21 +408,38 @@ func (s *service) HealthAccountSnapshot(ctx context.Context, kind, accountID str
 	}
 	hs := s.healthSnapshotOf()
 	hs.mu.Lock()
-	table := hs.platforms[kind]
+	value, found := lookupAccountSnapshotLocked(hs, kind, accountID)
+	if found {
+		value = copySnapshotValue(value)
+	}
+	hs.mu.Unlock()
+	if !found {
+		return nil, false
+	}
+	return value, true
+}
+
+// HealthPluginSnapshot reads one account's row from the plugin bucket
+// (TS snapshot.plugins[pluginId][accountID]). Exported for the /health
+// wiring: the existing HealthAccountSnapshot(kind, accountID) interface
+// cannot name a plugin id for open-platform rows, so main.go's adapter can
+// call this when it knows the matched quota plugin id; until wired,
+// HealthAccountSnapshot(kind="openai", accountID) already resolves the same
+// row through the plugin tables.
+func (s *service) HealthPluginSnapshot(ctx context.Context, pluginID, accountID string) (any, bool) {
+	pluginID = strings.TrimSpace(pluginID)
+	if pluginID == "" || accountID == "" {
+		return nil, false
+	}
+	hs := s.healthSnapshotOf()
+	hs.mu.Lock()
 	var value any
 	found := false
-	if table != nil {
+	if table := hs.plugins[pluginID]; table != nil {
 		value, found = table[accountID]
 	}
 	if found {
-		// Copy out through JSON so a caller (sanitizer, encoder) cannot
-		// mutate the shared snapshot table.
-		if raw, err := json.Marshal(value); err == nil {
-			var copyValue any
-			if json.Unmarshal(raw, &copyValue) == nil {
-				value = copyValue
-			}
-		}
+		value = copySnapshotValue(value)
 	}
 	hs.mu.Unlock()
 	if !found {

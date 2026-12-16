@@ -117,11 +117,28 @@ func (q *quotaRefresh) set(scope string, at time.Time) {
 	q.platforms[scope] = at
 }
 
+// fullRefreshing reports whether a whole-snapshot refresh (scope "") is in
+// flight. Platform/account refreshes are partial and tracked under their own
+// scope keys — they must not flip /health's refreshing flag (TS
+// healthRefreshing() only reflects healthRefresh).
+func (q *quotaRefresh) fullRefreshing() bool {
+	_, ok := q.inflight[""]
+	return ok
+}
+
 // refreshQuotas is the shared trigger (TS freshHealthSnapshot /
 // freshPlatformSnapshot): force, or the last round is older than
-// freshMinMs. scope "" refreshes everything; a platform id refreshes that
-// platform's accounts. Single-flight per scope: a caller arriving while a
-// round is in flight waits for that round instead of asking again.
+// freshMinMs. scope "" refreshes everything (a full round); a platform id
+// refreshes that platform's accounts (a partial round). Single-flight per
+// scope: a caller arriving while a round is in flight waits instead of
+// asking again.
+//
+// Snapshot atomicity: the round builds a partial snapshot off to the side
+// (refreshQuotaRows → healthRoundBuilder) and commits it once under the
+// snapshot lock. A full round replaces data+at together; a partial round
+// merges only its scope rows and keeps every other row until the next full
+// round. A failed/panicking round commits nothing, so the previous visible
+// snapshot and its clock stay intact.
 func (q *quotaRefresh) refreshQuotas(
 	ctx context.Context,
 	s *service,
@@ -155,28 +172,46 @@ func (q *quotaRefresh) refreshQuotas(
 	q.inflight[scope] = ch
 	q.mu.Unlock()
 
-	platformRows := map[string]store.PlatformRow{}
-	if plats, err := st.ListPlatforms(ctx); err == nil {
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Warn("quota refresh round panicked; previous snapshot kept", "scope", scope, "panic", fmt.Sprint(r))
+			}
+			q.mu.Lock()
+			delete(q.inflight, scope)
+			q.mu.Unlock()
+			close(ch)
+		}()
+		platformRows := map[string]store.PlatformRow{}
+		plats, err := st.ListPlatforms(ctx)
+		if err != nil {
+			slog.Warn("quota refresh: platform list failed; previous snapshot kept", "error", err.Error())
+			return
+		}
 		for _, p := range plats {
 			platformRows[p.ID] = p
 		}
-	}
-	s.refreshQuotaRows(ctx, st, caller, s.deps.Plugins, rows, platformRows)
-	s.markHealthSnapshot(time.Now())
-
-	q.mu.Lock()
-	delete(q.inflight, scope)
-	q.mu.Unlock()
-	close(ch)
-	q.mu.Lock()
-	q.set(scope, time.Now())
-	q.mu.Unlock()
+		partial, scopeRows, ok := s.refreshQuotaRows(ctx, st, caller, s.deps.Plugins, rows, platformRows)
+		if !ok {
+			return
+		}
+		at := time.Now()
+		if scope == "" {
+			s.commitFullSnapshot(partial, at)
+		} else {
+			s.commitPartialSnapshot(partial, scopeRows, at)
+		}
+		q.mu.Lock()
+		q.set(scope, at)
+		q.mu.Unlock()
+	}()
 }
 
-// refreshQuotaRows probes every account's quota plugin and writes the
-// quota:<accountId> cache rows (TS refreshHealthSnapshot's quota half).
-// platformRows maps platform id → its platform row; a missing row means no
-// plugin can match (TS openPlatformOf null → nobody asks).
+// refreshQuotaRows probes every account's quota plugin into a fresh partial
+// snapshot builder (TS refreshHealthSnapshot's quota half). platformRows
+// maps platform id → its platform row; a missing row means no plugin can
+// match (TS openPlatformOf null → nobody asks). ok=false means a probe
+// panicked and the round must not be committed.
 func (s *service) refreshQuotaRows(
 	ctx context.Context,
 	st benefitsStore,
@@ -184,10 +219,12 @@ func (s *service) refreshQuotaRows(
 	lister PluginLister,
 	rows []store.ProviderRow,
 	platformRows map[string]store.PlatformRow,
-) {
+) (*healthRoundBuilder, []healthScopeRow, bool) {
+	partial := newHealthRoundBuilder()
 	if len(rows) == 0 {
-		return
+		return partial, nil, true
 	}
+	scopeRows := make([]healthScopeRow, 0, len(rows))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, quotaProbeConcurrency)
 	for _, row := range rows {
@@ -196,25 +233,40 @@ func (s *service) refreshQuotaRows(
 		if !ok {
 			continue
 		}
-		// This round is asking this account again: drop its old row first so
-		// an account nobody answers for this round shows null, not last
-		// round's numbers (TS applyPartial).
-		s.forgetAccountSnapshot(snapshotKindOf(platform, row), row.ID)
+		kind := snapshotKindOf(platform, row)
+		scopeRows = append(scopeRows, healthScopeRow{
+			kind:         kind,
+			accountID:    row.ID,
+			pluginBucket: kind == openPlatformKindName,
+		})
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.probeAccountQuota(ctx, st, caller, lister, row, platform)
+			defer func() {
+				if r := recover(); r != nil {
+					partial.markFailed()
+					slog.Warn("quota probe panicked", "account", row.ID, "panic", fmt.Sprint(r))
+				}
+			}()
+			s.probeAccountQuota(ctx, st, caller, lister, row, platform, partial)
 		}()
 	}
 	wg.Wait()
+	if partial.failedRound() {
+		return nil, nil, false
+	}
+	return partial, scopeRows, true
 }
 
 // probeAccountQuota asks the account's platform's quotaProbe plugin once
-// (TS refreshPluginQuota) and writes the conclusion into the cache row.
-// A probe error or a rejecting plugin lands as the unknown fallback — it
-// never propagates (TS: 插件不许 reject，真 reject 了当「问不到」).
+// (TS refreshPluginQuota) and records the conclusion in the round builder
+// (and the quota:<accountId> cache row). A probe error or a rejecting plugin
+// lands as the unknown fallback — it never propagates (TS: 插件不许 reject，
+// 真 reject 了当「问不到」). Open-platform rows (kind openai) go into the
+// plugin bucket keyed by the matched plugin id; vendor-kind rows go into
+// platforms[kind] (see health_snapshot.go for the recorded shape gap).
 func (s *service) probeAccountQuota(
 	ctx context.Context,
 	st benefitsStore,
@@ -222,6 +274,7 @@ func (s *service) probeAccountQuota(
 	lister PluginLister,
 	row store.ProviderRow,
 	platform store.PlatformRow,
+	partial *healthRoundBuilder,
 ) {
 	kind := snapshotKindOf(platform, row)
 	for _, pluginID := range matchPlatformPlugins(lister, platform) {
@@ -234,14 +287,26 @@ func (s *service) probeAccountQuota(
 			"id":        row.ID,
 			"platform":  platform.ID,
 		})
+		var out *quotaProbeRow
 		if err != nil {
-			s.writeQuotaSnapshot(ctx, st, kind, row.ID, &quotaProbeRow{
+			out = &quotaProbeRow{
 				State:   "unknown",
 				Message: fmt.Sprintf("额度插件执行时抛出异常：%s", err),
-			})
+			}
+		} else {
+			out = parseQuotaReply(raw)
+		}
+		if out == nil {
 			return
 		}
-		s.writeQuotaSnapshot(ctx, st, kind, row.ID, parseQuotaReply(raw))
+		if !s.writeQuotaCacheRow(ctx, st, row.ID, out) {
+			return
+		}
+		if kind == openPlatformKindName {
+			partial.putPlugin(pluginID, row.ID, out)
+		} else {
+			partial.putPlatform(kind, row.ID, out)
+		}
 		return
 	}
 	// No matching quotaProbe plugin: nobody asked, so nothing is written
@@ -285,21 +350,33 @@ func parseQuotaReply(raw json.RawMessage) *quotaProbeRow {
 }
 
 // writeQuotaSnapshot stores one account's probe conclusion (cache row
-// quota:<accountId> — TS putHealthSnapshot's quota half) and mirrors it into
-// the in-memory /health snapshot under platforms[kind][accountID] (the same
-// real writer feeds both readers).
+// quota:<accountId>) and mirrors it directly into the in-memory /health
+// snapshot under platforms[kind][accountID]. The quota round itself goes
+// through healthRoundBuilder so the visible snapshot is replaced/merged
+// atomically (health_snapshot.go); this direct seam stays for callers that
+// only hold a kind/account id.
 func (s *service) writeQuotaSnapshot(ctx context.Context, st benefitsStore, kind, accountID string, row *quotaProbeRow) {
-	if st == nil || accountID == "" || row == nil {
+	if !s.writeQuotaCacheRow(ctx, st, accountID, row) {
 		return
+	}
+	s.putAccountSnapshot(kind, accountID, row)
+}
+
+// writeQuotaCacheRow persists one quota:<accountId> cache row. It returns
+// false only when there is nothing valid to store; a store write failure is
+// logged and still returns true so the in-memory round keeps its row.
+func (s *service) writeQuotaCacheRow(ctx context.Context, st benefitsStore, accountID string, row *quotaProbeRow) bool {
+	if st == nil || accountID == "" || row == nil {
+		return false
 	}
 	data, err := json.Marshal(row)
 	if err != nil {
-		return
+		return false
 	}
 	if err := st.SetCache(ctx, "quota:"+accountID, string(data)); err != nil {
 		slog.Warn("quota snapshot write failed", "account", accountID, "error", err.Error())
 	}
-	s.putAccountSnapshot(kind, accountID, row)
+	return true
 }
 
 // platformKeyOfRows is TS platformKeyOf over the already-read rows: a

@@ -323,16 +323,20 @@ func (s *service) HealthOutOfCredits(ctx context.Context, accountID string) bool
 }
 
 // HealthSnapshotMeta is TS peekHealthSnapshot()/healthRefreshing() for
-// /health's snapshot meta: the health snapshot round's completion time (0 =
-// no round has written yet) and whether a quota round is in flight. The time
-// comes from the same in-memory snapshot the account rows live in
-// (health_snapshot.go); before the first round (e.g. no quota plugin wired)
-// the quota refresh clock answers, as before.
+// /health's snapshot meta: the committed health snapshot's clock (0 = no
+// round has written yet) and whether a whole-table refresh is in flight.
+//
+// at comes from the same in-memory snapshot state the account rows live in
+// (health_snapshot.go commits data + at under one lock); lastFull (the full
+// round's schedule clock) is only a defensive fallback for an uncommitted
+// state, and before any round both are zero. refreshing follows TS
+// healthRefreshing() = healthRefresh !== null: only a full round (scope "")
+// flips it; a single-platform/account partial refresh does not.
 func (s *service) HealthSnapshotMeta(ctx context.Context) (int64, bool) {
 	q := s.quotaRefreshOf()
 	q.mu.Lock()
 	lastFull := q.lastFull
-	refreshing := len(q.inflight) > 0
+	refreshing := q.fullRefreshing()
 	q.mu.Unlock()
 	at := s.healthSnapshotAt()
 	if at.IsZero() {
