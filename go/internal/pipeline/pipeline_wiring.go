@@ -376,6 +376,9 @@ type Catalog struct {
 	Policies  PlatformPolicyReader
 	Cache     CacheReader
 	Cooldowns CooldownLister
+	// Pins reads platform_pin rows (TS pins.ts pinned map persisted):
+	// expiry_first leads with the pinned account. *store.Store satisfies it.
+	Pins PinLister
 }
 
 // SetSeededPublished replaces the seeded Published map whole (built by

@@ -50,7 +50,7 @@ func (s *Server) runPlatformAccounts(ctx context.Context, t pipeline.Target, att
 	case "fallback":
 		sel = routing.Selector{Order: routing.OrderFallback, Degrade: routing.PlatformAccountOnly, Affinity: routing.AffinityOff}
 	case "expiry_first":
-		sel = routing.Selector{Order: routing.OrderExpiry, Degrade: routing.PlatformNoBalanceOnly, Affinity: routing.AffinityOff, KeyProvider: s.Routing.ExpiryKeyOf}
+		sel = routing.Selector{Order: routing.OrderExpiry, Degrade: routing.PlatformNoBalanceOnly, Affinity: routing.AffinityOff, KeyProvider: s.Routing.ExpiryKeyOf, Pinned: s.Routing.ExpiryPinnedOf}
 	default:
 		return &pipeline.ModelError{Status: 500, Type: "api_error", Message: "unknown platform policy: " + policy}
 	}

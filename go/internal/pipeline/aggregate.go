@@ -186,6 +186,63 @@ func (c *Catalog) ExpiryKeyOf(cand routing.Candidate) (float64, bool) {
 	return float64(permanentExpirySentinel), true
 }
 
+// PinLister reads platform_pin rows (TS pins.ts pinned map persisted to
+// the platform_pin table). *store.Store satisfies it.
+type PinLister interface {
+	ListPins(ctx context.Context) (map[string]string, error)
+}
+
+func (c *Catalog) pinLister() PinLister {
+	if c.Pins != nil {
+		return c.Pins
+	}
+	if p, ok := c.Providers.(PinLister); ok {
+		return p
+	}
+	return nil
+}
+
+// PinnedAccountOf returns the platform's pinned account id ("" when none
+// or unreadable).
+func (c *Catalog) PinnedAccountOf(platform string) string {
+	if c == nil || platform == "" {
+		return ""
+	}
+	pl := c.pinLister()
+	if pl == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pins, err := pl.ListPins(ctx)
+	if err != nil {
+		return ""
+	}
+	return pins[platform]
+}
+
+// ExpiryPinnedOf reports whether cand is the pinned account of its
+// platform: TS orderByBalance's first tier (pinned first, if still in the
+// candidate list).
+func (c *Catalog) ExpiryPinnedOf(cand routing.Candidate) bool {
+	t, ok := cand.Payload.(Target)
+	if !ok {
+		return false
+	}
+	account := t.AccountRef
+	if account == "" {
+		account = t.AccountID
+	}
+	platform := t.Group
+	if platform == "" {
+		platform = t.PlatformID
+	}
+	if account == "" || platform == "" {
+		return false
+	}
+	return c.PinnedAccountOf(platform) == account
+}
+
 // ── platform availability (TS availability.ts / platform-state.ts) ──
 
 const (

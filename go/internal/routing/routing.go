@@ -172,6 +172,11 @@ type Selector struct {
 	Degrade     DegradeSet
 	Affinity    Affinity
 	KeyProvider func(Candidate) (float64, bool)
+	// Pinned, expiry order only: reports the candidate that leads right
+	// now (TS orderByBalance pinned-first tier). A pinned candidate is
+	// picked before every other untried one regardless of its expiry key;
+	// ties keep input order. Nil = no pin tier.
+	Pinned func(Candidate) bool
 	SessionKey  string
 	OnAttempt   func(Candidate, error)
 }
@@ -310,7 +315,19 @@ func Select[T any](candidates []Candidate, sel Selector, run func(Candidate) (T,
 		untried := append([]Candidate(nil), candidates...)
 		var lastErr error
 		for len(untried) > 0 {
-			next, picked := expiryNext(key, untried)
+			var next Candidate
+			var picked bool
+			if sel.Pinned != nil {
+				for _, c := range untried {
+					if sel.Pinned(c) {
+						next, picked = c, true
+						break
+					}
+				}
+			}
+			if !picked {
+				next, picked = expiryNext(key, untried)
+			}
 			if !picked {
 				break
 			}

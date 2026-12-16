@@ -124,6 +124,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		catalog.Providers = st
 		catalog.Platforms = st
 		catalog.Aggregates = st
+		catalog.Pins = st
 	}
 
 	// Plugin host startup assembly （设计 §2.3，顺序固定）:
@@ -195,6 +196,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		AdminToken:      token,
 		PanelDist:       panelDistDir(),
 		RoutingSelector: routingSelectorOf(st, log),
+		Usage:           usageRecorderOf(st),
 		Logger:          log,
 		// /health wiring: store rows feed the platform/account tables;
 		// admin's runtime-equivalent read face (benefits lastRun, quota
@@ -624,6 +626,9 @@ func routingSelectorOf(st *store.Store, log *slog.Logger) routing.Selector {
 		Order:    routing.OrderExpiry,
 		Degrade:  routing.RootDegradeAll,
 		Affinity: routing.AffinityOff,
+		Pinned: func(c routing.Candidate) bool {
+			return expiryPinnedOf(st, c)
+		},
 		KeyProvider: func(c routing.Candidate) (float64, bool) {
 			return expiryKeyOf(st, c, log)
 		},
@@ -664,7 +669,7 @@ func expiryKeyOf(st *store.Store, c routing.Candidate, log *slog.Logger) (float6
 	if err := json.Unmarshal([]byte(row.Data), &probe); err != nil {
 		return 0, false
 	}
-	if probe.Balance == nil {
+	if probe.Balance == nil || probe.State != "ok" {
 		return 0, false
 	}
 	// The key is the earliest expiring lot (small = expires sooner =
@@ -685,10 +690,57 @@ func expiryKeyOf(st *store.Store, c routing.Candidate, log *slog.Logger) (float6
 	return float64(permanentExpirySentinel), true
 }
 
+// expiryPinnedOf reports whether a candidate is the pinned account of its
+// platform (TS orderByBalance pinned-first tier; platform_pin table).
+func expiryPinnedOf(st *store.Store, c routing.Candidate) bool {
+	tgt, ok := c.Payload.(pipeline.Target)
+	if !ok {
+		return false
+	}
+	account := tgt.AccountRef
+	if account == "" {
+		account = tgt.AccountID
+	}
+	platform := tgt.Group
+	if platform == "" {
+		platform = tgt.PlatformID
+	}
+	if st == nil || account == "" || platform == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pinned, found, err := st.GetPin(ctx, platform)
+	if err != nil || !found {
+		return false
+	}
+	return pinned == account
+}
+
 // permanentExpirySentinel ranks "nothing expires" balances
 // behind every expiring one (TS orderByBalance: principal goes
 // last). Far future, past any real lot expiry.
 const permanentExpirySentinel = int64(4102444800000) // 2100-01-01T00:00:00Z ms
+
+// usageStore adapts *store.Store to httpapi.UsageRecorder (the real
+// accounting write face wired into Server.Usage; nil store → nil recorder
+// so a minimal env-only gateway skips accounting rather than panic).
+type usageStore struct{ st *store.Store }
+
+func usageRecorderOf(st *store.Store) httpapi.UsageRecorder {
+	if st == nil {
+		return nil
+	}
+	return usageStore{st: st}
+}
+
+func (u usageStore) RecordUsage(ctx context.Context, row store.UsageRow) error {
+	return u.st.RecordUsage(ctx, row)
+}
+
+func (u usageStore) RecordAggregateUsage(ctx context.Context, e store.AggregateUsageEntry) error {
+	return u.st.RecordAggregateUsage(ctx, e)
+}
 
 // pluginTableStates reads the plugin table state column into the map
 // HostOptions.PluginStates carries (startup assembly step \u2462 input).

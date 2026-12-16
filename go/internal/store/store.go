@@ -371,6 +371,22 @@ type UsageRow struct {
 	CacheRead  int
 	CacheWrite int
 	At         time.Time
+
+	// Full usage_event face (TS UsageEvent / UsageEventInput, lib/store/usage.ts).
+	AgentModel      string
+	Agent           string
+	SessionID       string
+	ParentSessionID string
+	SessionName     string
+	AgentName       string
+	Client          string
+	Ok              bool
+	Status          int
+	ReasoningTokens int
+	LatencyMs       int64
+	Error           string
+	UpstreamStatus  int
+	UpstreamMessage string
 }
 
 // RecordUsage appends one usage_event row.
@@ -382,11 +398,27 @@ func (s *Store) RecordUsage(ctx context.Context, u UsageRow) error {
 	ts := at.UnixMilli()
 	day := at.Format("2006-01-02")
 	hour := at.Hour()
+	// Legacy callers construct UsageRow with only ProviderID/Model/Input/
+	// Output/At (no Ok/Status/Error): those rows record a completed success
+	// (TS ok = 1). Failure rows always carry a non-zero status or an error.
+	ok := u.Ok
+	if !ok && u.Status == 0 && u.Error == "" {
+		ok = true
+	}
+	okInt := 0
+	if ok {
+		okInt = 1
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO usage_event (ts, day, hour, upstream_id, upstream_model, agent_model,
-			agent, client, ok, status, prompt_tokens, completion_tokens, reasoning_tokens)
-		VALUES (?, ?, ?, ?, ?, '', '', '', 1, 0, ?, ?, 0)`,
-		ts, day, hour, u.ProviderID, u.Model, u.Input, u.Output)
+			agent, session_id, parent_session_id, session_name, agent_name, client, ok, status,
+			prompt_tokens, completion_tokens, reasoning_tokens, latency_ms, error,
+			upstream_status, upstream_message)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ts, day, hour, u.ProviderID, u.Model, u.AgentModel,
+		u.Agent, u.SessionID, u.ParentSessionID, u.SessionName, u.AgentName, u.Client, okInt, u.Status,
+		u.Input, u.Output, u.ReasoningTokens, u.LatencyMs, u.Error,
+		u.UpstreamStatus, u.UpstreamMessage)
 	if err != nil {
 		return fmt.Errorf("store: record usage: %w", err)
 	}
@@ -1366,6 +1398,44 @@ func (s *Store) ListAggregateUsage(ctx context.Context) ([]AggregateUsageRow, er
 		return nil, fmt.Errorf("store: list aggregate usage: %w", err)
 	}
 	return out, nil
+}
+
+// AggregateUsageEntry is one aggregate target traffic note (TS
+// recordAggregateUsage entry): one upsert adds request count, ok/failed and
+// tokens against (modelId, group, upstreamModel).
+type AggregateUsageEntry struct {
+	ModelID          string
+	Group            string
+	UpstreamModel    string
+	Ok               bool
+	PromptTokens     int64
+	CompletionTokens int64
+}
+
+// RecordAggregateUsage upserts one aggregate_usage counter row with the TS
+// aggregate.ts INSERT ... ON CONFLICT semantics.
+func (s *Store) RecordAggregateUsage(ctx context.Context, e AggregateUsageEntry) error {
+	succeeded, failed := 0, 1
+	if e.Ok {
+		succeeded, failed = 1, 0
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO aggregate_usage (model_id, group_name, upstream_model, requests,
+			succeeded, failed, prompt_tokens, completion_tokens, last_used_at)
+		VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+		ON CONFLICT(model_id, group_name, upstream_model) DO UPDATE SET
+			requests = requests + 1,
+			succeeded = succeeded + excluded.succeeded,
+			failed = failed + excluded.failed,
+			prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+			completion_tokens = completion_tokens + excluded.completion_tokens,
+			last_used_at = excluded.last_used_at`,
+		e.ModelID, e.Group, e.UpstreamModel, succeeded, failed,
+		e.PromptTokens, e.CompletionTokens, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: record aggregate usage: %w", err)
+	}
+	return nil
 }
 
 // ── 人工模型元数据（platform_model_override，TS catalog/model-overrides.ts） ──
