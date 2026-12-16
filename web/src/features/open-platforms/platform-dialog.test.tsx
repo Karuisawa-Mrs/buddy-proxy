@@ -908,7 +908,7 @@ describe('正常操作点不出的错：提交前就拦住', () => {
   })
 })
 
-describe('用共性表补模型参数', () => {
+describe('自动填充模型参数', () => {
   /** 改一个平台的弹窗。 */
   function renderEdit(platformMessage: Upstream, submitted: unknown[] = []) {
     render(
@@ -928,7 +928,7 @@ describe('用共性表补模型参数', () => {
 
   /** 开关：判据是它的名字，不看位置。 */
   const toggle = () =>
-    screen.getByRole('switch', { name: '用共性表补模型参数' })
+    screen.getByRole('switch', { name: '自动填充模型参数' })
 
   it('编辑开放平台：开关摆着、默认关，没动过就不带这一格', async () => {
     const user = userEvent.setup({ delay: null })
@@ -993,7 +993,7 @@ describe('用共性表补模型参数', () => {
 
     // 那一族的参数归代码，摆一个改了也不算数的开关只会让人以为要选。
     expect(
-      screen.queryByRole('switch', { name: '用共性表补模型参数' })
+      screen.queryByRole('switch', { name: '自动填充模型参数' })
     ).not.toBeInTheDocument()
     expect(
       screen.queryByText('平台没报的能力参数按模型 id 从共性表取')

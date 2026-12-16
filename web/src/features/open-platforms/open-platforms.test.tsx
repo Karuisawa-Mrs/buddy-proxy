@@ -631,7 +631,7 @@ describe('面板上的开放平台', () => {
     // 第二次：拨开开关。
     const again = await openEdit(user, '我的中转站')
     await user.click(
-      within(again).getByRole('switch', { name: '用共性表补模型参数' })
+      within(again).getByRole('switch', { name: '自动填充模型参数' })
     )
     await user.click(within(again).getByRole('button', { name: '保存' }))
     await waitFor(() => expect(sent).toHaveLength(2))

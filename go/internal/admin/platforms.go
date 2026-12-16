@@ -75,26 +75,26 @@ func (s *service) platformStoreOf() platformStore {
 // ── machine codes (lib/admin/error-codes.ts ADMIN_ERRORS) ──
 
 const (
-	codePlatformIDMissing        = "PLATFORM_ID_MISSING"        // InvalidArgument
-	codePlatformIDInvalid        = "PLATFORM_ID_INVALID"        // InvalidArgument
-	codePlatformIDReserved       = "PLATFORM_ID_RESERVED"       // InvalidArgument
-	codePlatformIDTakenByAccount = "PLATFORM_ID_TAKEN_BY_ACCOUNT" // AlreadyExists
-	codePlatformIDNotPreset      = "PLATFORM_ID_NOT_PRESET"     // InvalidArgument
-	codePlatformAlreadyExists    = "PLATFORM_ALREADY_EXISTS"    // AlreadyExists
-	codePlatformLabelMissing     = "PLATFORM_LABEL_MISSING"     // InvalidArgument
-	codePlatformBaseURLMissing   = "PLATFORM_BASE_URL_MISSING"  // InvalidArgument
-	codePlatformBaseURLInvalid   = "PLATFORM_BASE_URL_INVALID"  // InvalidArgument
-	codePlatformKindUnknown      = "PLATFORM_KIND_UNKNOWN"      // InvalidArgument
-	codePlatformKindNotCreatable = "PLATFORM_KIND_NOT_CREATABLE" // FailedPrecondition
-	codePlatformKindFixed        = "PLATFORM_KIND_FIXED"        // FailedPrecondition
-	codePlatformNotFound         = "PLATFORM_NOT_FOUND"         // NotFound
-	codePlatformWriteFailed      = "PLATFORM_WRITE_FAILED"      // Internal
-	codePlatformHeadersInvalid   = "PLATFORM_HEADERS_INVALID"   // InvalidArgument
-	codePlatformHeadersTooMany   = "PLATFORM_HEADERS_TOO_MANY"  // InvalidArgument
-	codePlatformHeadersNameEmpty = "PLATFORM_HEADERS_NAME_EMPTY" // InvalidArgument
-	codePlatformHeadersNameInvalid = "PLATFORM_HEADERS_NAME_INVALID" // InvalidArgument
-	codePlatformHeadersValueEmpty = "PLATFORM_HEADERS_VALUE_EMPTY" // InvalidArgument
-	codePlatformHeadersValueInvalid = "PLATFORM_HEADERS_VALUE_INVALID" // InvalidArgument
+	codePlatformIDMissing           = "PLATFORM_ID_MISSING"             // InvalidArgument
+	codePlatformIDInvalid           = "PLATFORM_ID_INVALID"             // InvalidArgument
+	codePlatformIDReserved          = "PLATFORM_ID_RESERVED"            // InvalidArgument
+	codePlatformIDTakenByAccount    = "PLATFORM_ID_TAKEN_BY_ACCOUNT"    // AlreadyExists
+	codePlatformIDNotPreset         = "PLATFORM_ID_NOT_PRESET"          // InvalidArgument
+	codePlatformAlreadyExists       = "PLATFORM_ALREADY_EXISTS"         // AlreadyExists
+	codePlatformLabelMissing        = "PLATFORM_LABEL_MISSING"          // InvalidArgument
+	codePlatformBaseURLMissing      = "PLATFORM_BASE_URL_MISSING"       // InvalidArgument
+	codePlatformBaseURLInvalid      = "PLATFORM_BASE_URL_INVALID"       // InvalidArgument
+	codePlatformKindUnknown         = "PLATFORM_KIND_UNKNOWN"           // InvalidArgument
+	codePlatformKindNotCreatable    = "PLATFORM_KIND_NOT_CREATABLE"     // FailedPrecondition
+	codePlatformKindFixed           = "PLATFORM_KIND_FIXED"             // FailedPrecondition
+	codePlatformNotFound            = "PLATFORM_NOT_FOUND"              // NotFound
+	codePlatformWriteFailed         = "PLATFORM_WRITE_FAILED"           // Internal
+	codePlatformHeadersInvalid      = "PLATFORM_HEADERS_INVALID"        // InvalidArgument
+	codePlatformHeadersTooMany      = "PLATFORM_HEADERS_TOO_MANY"       // InvalidArgument
+	codePlatformHeadersNameEmpty    = "PLATFORM_HEADERS_NAME_EMPTY"     // InvalidArgument
+	codePlatformHeadersNameInvalid  = "PLATFORM_HEADERS_NAME_INVALID"   // InvalidArgument
+	codePlatformHeadersValueEmpty   = "PLATFORM_HEADERS_VALUE_EMPTY"    // InvalidArgument
+	codePlatformHeadersValueInvalid = "PLATFORM_HEADERS_VALUE_INVALID"  // InvalidArgument
 	codePlatformHeadersValueTooLong = "PLATFORM_HEADERS_VALUE_TOO_LONG" // InvalidArgument
 )
 
@@ -156,9 +156,9 @@ func presetRegion(id string) string {
 // ── header templates (header-templates.ts) ──
 
 const (
-	maxHeaderTemplates      = 20
-	maxHeaderTemplateValue  = 200
-	headerTokenSpecials     = "!#$%&'*+-.^_`|~"
+	maxHeaderTemplates     = 20
+	maxHeaderTemplateValue = 200
+	headerTokenSpecials    = "!#$%&'*+-.^_`|~"
 )
 
 func isHeaderToken(name string) bool {
@@ -677,9 +677,10 @@ func (s *service) fetchPlatformModels(ctx context.Context, st platformStore, row
 	if key == "" {
 		return nil, nil, "还没有可用的 API key，不向上游获取目录", false
 	}
-	fetched, ferr := fetchModelListDetailed(ctx, modelsURL(row.ModelsURL, row.BaseURL), key)
+	endpoint := modelsURL(row.ModelsURL, row.BaseURL)
+	fetched, ferr := fetchModelListDetailed(ctx, endpoint, key)
 	if ferr != nil {
-		return nil, nil, "无法获取模型目录，保留原有的一份", false
+		return nil, nil, scrubCredentialText(fmt.Sprintf("无法获取模型目录（%s）：%v，保留原有的一份", endpoint, ferr), []string{key}), false
 	}
 	return fetched.ids, fetched.traits, "", true
 }
@@ -795,13 +796,13 @@ func (s *service) readInferenceKey(ctx context.Context, accountID string) (strin
 // title/fields. Kinds without a registry row in Go stay absent — the
 // panel renders from what it gets.
 type providerKindMeta struct {
-	Kind            string
-	Label           string
-	Login           string
-	NeedsRegion     bool
-	Regions         []string
-	Policies        []adminv1.ProviderPolicy
-	CredentialTitle string
+	Kind             string
+	Label            string
+	Login            string
+	NeedsRegion      bool
+	Regions          []string
+	Policies         []adminv1.ProviderPolicy
+	CredentialTitle  string
 	CredentialFields []*adminv1.CredentialField
 }
 
@@ -825,8 +826,8 @@ func (s *service) ListProviderKinds(
 	for _, k := range providerKindCatalog {
 		out.Kinds = append(out.Kinds, &adminv1.ProviderKind{
 			Kind: k.Kind, Label: k.Label, Login: k.Login, NeedsRegion: k.NeedsRegion,
-			Regions: append([]string(nil), k.Regions...),
-			Policies: append([]adminv1.ProviderPolicy(nil), k.Policies...),
+			Regions:         append([]string(nil), k.Regions...),
+			Policies:        append([]adminv1.ProviderPolicy(nil), k.Policies...),
 			CredentialTitle: k.CredentialTitle, CredentialFields: k.CredentialFields,
 		})
 	}
