@@ -205,25 +205,10 @@ func (s *service) RunBenefitNow(
 	if st == nil {
 		return connect.NewResponse(&adminv1.RunBenefitNowResponse{Ok: false, Lines: []string{}}), nil
 	}
-	if raw, _ := resolveSetting(userSettingByKey["BENEFITS_DISABLED"], map[string]string{}); raw != "" {
-		if b, ok := parseBoolValue(raw); ok && b {
-			setBenefitOutcomes(nil)
-			return connect.NewResponse(&adminv1.RunBenefitNowResponse{Ok: false, Lines: []string{}}), nil
-		}
-	}
-	rows, err := st.ListProviders(ctx)
-	if err != nil {
+	if err := s.runBenefitsRound(ctx); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	var outcomes []benefitOutcome
-	for _, row := range rows {
-		if !row.Enabled || !platformHasBenefits(row) {
-			continue
-		}
-		o := s.runOneBenefit(ctx, row)
-		outcomes = append(outcomes, o)
-	}
-	setBenefitOutcomes(outcomes)
+	outcomes := getBenefitOutcomes()
 	ok := len(outcomes) > 0
 	for _, o := range outcomes {
 		if !o.Ok {
@@ -268,6 +253,39 @@ func (s *service) runOneBenefit(ctx context.Context, row store.ProviderRow) bene
 	return o
 }
 
+
+// runBenefitsRound is the shared check-in round behind RunBenefitNow
+// and the periodic benefits step (TS runOnce): every enabled
+// benefits-bearing account through its plugin benefits hook, outcomes
+// recorded into lastRun. BENEFITS_DISABLED (env > DB > fallback via
+// resolveSetting) short-circuits to an empty round. Returns an error
+// only when the provider list cannot be read — per-account failures
+// ride the outcomes (TS runBenefits per-account catch).
+func (s *service) runBenefitsRound(ctx context.Context) error {
+	st := s.benefitsStoreOf()
+	if st == nil {
+		return nil
+	}
+	if raw, _ := resolveSetting(userSettingByKey["BENEFITS_DISABLED"], map[string]string{}); raw != "" {
+		if b, ok := parseBoolValue(raw); ok && b {
+			setBenefitOutcomes(nil)
+			return nil
+		}
+	}
+	rows, err := st.ListProviders(ctx)
+	if err != nil {
+		return err
+	}
+	outcomes := []benefitOutcome{}
+	for _, row := range rows {
+		if !row.Enabled || !platformHasBenefits(row) {
+			continue
+		}
+		outcomes = append(outcomes, s.runOneBenefit(ctx, row))
+	}
+	setBenefitOutcomes(outcomes)
+	return nil
+}
 // ── GetBalance (read snapshot only) ──
 
 // quotaProbeRow is the stored probe shape (TS QuotaProbe /
@@ -340,7 +358,13 @@ func balanceScopeOf(st benefitsStore, rows []store.ProviderRow, wanted string) [
 	return out
 }
 
-func quotaProbeOf(ctx context.Context, st benefitsStore, accountID string) *quotaProbeRow {
+// quotaCacheReader is the only store face quotaProbeOf needs; both
+// benefitsStore and periodicStore satisfy it.
+type quotaCacheReader interface {
+	GetCache(ctx context.Context, id string) (store.CacheRow, bool, error)
+}
+
+func quotaProbeOf(ctx context.Context, st quotaCacheReader, accountID string) *quotaProbeRow {
 	rec, found, err := st.GetCache(ctx, "quota:"+accountID)
 	if err != nil || !found {
 		return nil

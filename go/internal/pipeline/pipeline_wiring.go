@@ -41,7 +41,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
+	"sync/atomic"
 
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/ir"
@@ -119,6 +121,20 @@ type ProviderLister interface {
 	ListProviders(ctx context.Context) ([]store.ProviderRow, error)
 }
 
+// PluginHookChecker answers whether a plugin exports a hook, without
+// running it (*pluginrt.Host satisfies it). Candidates uses it to decide
+// whether a platform row's plugin may take over inference requests.
+type PluginHookChecker interface {
+	HasHook(pluginID, hook string) bool
+}
+
+// AccountKeyReader reads one account's stored secret by id
+// (*store.Store satisfies it via GetSecret). Candidates uses it to fill a
+// no-plugin target's APIKey with the account's stored inference key.
+type AccountKeyReader interface {
+	GetSecret(ctx context.Context, id string) (store.SecretRow, bool, error)
+}
+
 // Target is one concrete routing outcome: the (upstream, account)
 // pair for one candidate. PluginID non-empty names the forward
 // plugin kind; AccountRef is the account id handed to the plugin
@@ -137,13 +153,22 @@ type Target struct {
 }
 
 // UsePlugin reports whether this target should take the plugin
-// path with the given host: a named plugin, a host to run it, AND
-// the plugin actually registered on that host. A platform row
-// whose PluginID has no registered plugin (a no-plugin platform)
-// must NOT take the plugin path — it would fail plugin-not-found
-// where the static forward could serve it (GAP-1). Registration
-// is probe-only (host.List), so this stays cheap enough to ask
-// per attempt.
+// path with the given host: a named plugin, a host to run it, the
+// plugin actually registered on that host, AND the plugin exports
+// the forward hook. A platform row whose PluginID has no registered
+// plugin (a no-plugin platform) must NOT take the plugin path — it
+// would fail plugin-not-found where the static forward could serve
+// it (GAP-1). Registration is probe-only (host.List), so this stays
+// cheap enough to ask per attempt.
+//
+// The forward-hook leg is what keeps a QUOTA-only plugin (one that
+// exports quotaProbe/loginFlow but never forward — e.g. opencode-go)
+// from taking over inference requests: ForwardViaPlugin would fetch
+// the upstream through the plugin face against a path the plugin
+// never rewrites, and the upstream's 404 passes through verbatim.
+// Only a plugin that owns whole requests (the forward export) may
+// sit in front of an inference request; a quota plugin's job ends at
+// the probe surface.
 //
 // A registered-but-off plugin is not selected either (design §2.5):
 // the selector skips the target outright instead of picking it and
@@ -156,7 +181,7 @@ func (t Target) UsePlugin(host PluginHost) bool {
 	}
 	for _, pl := range host.List() {
 		if pl.Manifest.ID == t.PluginID {
-			return pl.State != pluginrt.StateOff
+			return pl.State != pluginrt.StateOff && host.HasHook(t.PluginID, "forward")
 		}
 	}
 	return false
@@ -257,9 +282,77 @@ func dialectOfKind(kind string) dialect.Dialect {
 // form before the first "/") -> enabled store provider rows ->
 // Fallback (the single env static target).
 type Catalog struct {
+	// Published is the env/static fallback map, set once at assembly.
+	// Seeded entries (platform rows' model catalogues) live in the
+	// refreshable holder below; publishedOf merges fallback + seed,
+	// fallback winning a key collision (static assembly wiring stays
+	// more specific than directory data).
 	Published map[string][]Target
+	// seeded holds the directory-seeded Published map. Rebuilt whole
+	// on every catalogue write-back and swapped atomically — readers
+	// (Candidates, /v1/models) take no lock and never see a
+	// half-rebuilt map.
+	seeded atomic.Value // map[string][]Target
 	Providers ProviderLister
-	Fallback  *Target
+	// Hooks, when set, answers whether a plugin exports a hook (forward
+	// existence decides whether a platform row takes the plugin forward
+	// path). Nil → every platform row takes the static path.
+	Hooks PluginHookChecker
+	// Keys, when set, reads one account's stored inference key so a
+	// no-plugin platform row forwards with the account's real key
+	// instead of an empty Authorization header. Nil → APIKey stays empty.
+	Keys     AccountKeyReader
+	Fallback *Target
+}
+
+// SetSeededPublished replaces the seeded Published map whole (built by
+// the caller outside any lock). An empty/nil map clears the seed.
+func (c *Catalog) SetSeededPublished(m map[string][]Target) {
+	if m == nil {
+		m = map[string][]Target{}
+	}
+	c.seeded.Store(m)
+}
+
+// SeededPublished returns the current seeded map (nil when never seeded).
+func (c *Catalog) SeededPublished() map[string][]Target {
+	if c == nil {
+		return nil
+	}
+	if v := c.seeded.Load(); v != nil {
+		return v.(map[string][]Target)
+	}
+	return nil
+}
+
+// publishedOf resolves one published name: the static fallback map
+// first (exact wiring), then the seeded map.
+func (c *Catalog) publishedOf(name string) ([]Target, bool) {
+	if ts, ok := c.Published[name]; ok && len(ts) > 0 {
+		return ts, true
+	}
+	if ts, ok := c.SeededPublished()[name]; ok && len(ts) > 0 {
+		return ts, true
+	}
+	return nil, false
+}
+
+// PublishedNames lists every published name (static fallback + seeded,
+// deduped, sorted) — the /v1/models surface's name source.
+func (c *Catalog) PublishedNames() []string {
+	set := map[string]bool{}
+	for k := range c.Published {
+		set[k] = true
+	}
+	for k := range c.SeededPublished() {
+		set[k] = true
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func targetsToCandidates(targets []Target) []routing.Candidate {
@@ -285,11 +378,11 @@ func (c *Catalog) Candidates(ctx context.Context, published string) ([]routing.C
 	if c == nil {
 		return nil, nil
 	}
-	if targets, ok := c.Published[published]; ok && len(targets) > 0 {
+	if targets, ok := c.publishedOf(published); ok {
 		return targetsToCandidates(targets), nil
 	}
 	if i := strings.Index(published, "/"); i > 0 {
-		if targets, ok := c.Published[published[:i]]; ok && len(targets) > 0 {
+		if targets, ok := c.publishedOf(published[:i]); ok {
 			return targetsToCandidates(targets), nil
 		}
 	}
@@ -298,24 +391,7 @@ func (c *Catalog) Candidates(ctx context.Context, published string) ([]routing.C
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: list providers: %w", err)
 		}
-		var targets []Target
-		for _, r := range rows {
-			if !r.Enabled {
-				continue
-			}
-			// PluginID is the platform id: platform plugins are
-			// registered under their platform id (plugins/<id>/).
-			// A platform with no forward plugin errors at
-			// CallStream and degrades to the next candidate.
-			targets = append(targets, Target{
-				PluginID:   r.Platform,
-				AccountRef: r.ID,
-				BaseURL:    r.BaseURL,
-				Dialect:    dialectOfKind(r.Kind),
-				Weight:     r.Weight,
-			})
-		}
-		if len(targets) > 0 {
+		if targets := c.TargetsForProviders(ctx, rows); len(targets) > 0 {
 			return targetsToCandidates(targets), nil
 		}
 	}
@@ -323,6 +399,74 @@ func (c *Catalog) Candidates(ctx context.Context, published string) ([]routing.C
 		return targetsToCandidates([]Target{*c.Fallback}), nil
 	}
 	return nil, nil
+}
+// TargetsForProviders builds one Target per enabled provider row —
+// the exact construction Candidates applies to store rows (UsePlugin
+// three legs via the Hooks forward gate, real inference key via
+// Keys), exported so the catalogue seeder (admin) builds its
+// Published entries with the same Target口径 instead of a second copy.
+func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.ProviderRow) []Target {
+	var targets []Target
+	for _, r := range rows {
+		if !r.Enabled {
+			continue
+		}
+		// PluginID is the platform id: platform plugins are
+		// registered under their platform id (plugins/<id>/). It is
+		// filled only when that plugin exports the forward hook —
+		// a platform row whose plugin is QUOTA-only (opencode-go's
+		// shape) must stay on the static forward path, where Dialect
+		// comes from the row's kind and BaseURL from the row's
+		// base_url. UsePlugin applies the same forward-existence
+		// gate at run time, so a target built here never takes the
+		// plugin path unless the plugin owns whole requests.
+		t := Target{
+			AccountRef: r.ID,
+			BaseURL:    r.BaseURL,
+			Dialect:    dialectOfKind(r.Kind),
+			Weight:     r.Weight,
+		}
+		if c != nil && c.Hooks != nil && c.Hooks.HasHook(r.Platform, "forward") {
+			t.PluginID = r.Platform
+		}
+		// The static path needs the account's real inference key:
+		// without it the direct forward sends no Authorization and
+		// the upstream answers 401/404. Read it the same way the
+		// admin face does (the :key slot, JSON apiKey/value).
+		if c != nil && c.Keys != nil {
+			if key, kerr := accountInferenceKey(ctx, c.Keys, r.ID); kerr == nil {
+				t.APIKey = key
+			}
+		}
+		targets = append(targets, t)
+	}
+	return targets
+}
+
+// accountInferenceKey reads one account's stored inference key value
+// (TS accountKeyOf: the :key slot). Empty means no key. Same read as
+// admin's readInferenceKey — one secret id ("key:provider:<account>:key"),
+// JSON object, first non-empty apiKey then value.
+func accountInferenceKey(ctx context.Context, reader AccountKeyReader, accountID string) (string, error) {
+	rec, found, err := reader.GetSecret(ctx, "key:provider:"+accountID+":key")
+	if err != nil || !found {
+		return "", err
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rec.Data), &m); err != nil {
+		return "", nil // broken row reads as no key (TS getSecret口径)
+	}
+	return strings.TrimSpace(firstString(m, "apiKey", "value")), nil
+}
+
+// firstString returns the first non-empty string value among keys.
+func firstString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // SelectTarget resolves and picks one target without executing it

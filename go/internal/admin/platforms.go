@@ -678,7 +678,7 @@ func (s *service) fetchPlatformModels(ctx context.Context, st platformStore, row
 		return nil, nil, "还没有可用的 API key，不向上游获取目录", false
 	}
 	endpoint := modelsURL(row.ModelsURL, row.BaseURL)
-	fetched, ferr := fetchModelListDetailed(ctx, endpoint, key)
+	fetched, ferr := fetchModelListDetailed(ctx, endpoint, key, row.Kind)
 	if ferr != nil {
 		return nil, nil, scrubCredentialText(fmt.Sprintf("无法获取模型目录（%s）：%v", endpoint, ferr), []string{key}), false
 	}
@@ -707,32 +707,21 @@ func (s *service) RefreshPlatformModels(
 			Ok: false, Message: fmt.Sprintf("没有这个平台：%s", id), Models: []string{},
 		}), nil
 	}
-	ids, traits, msg, ok := s.fetchPlatformModels(ctx, st, row)
-	if !ok {
+	out := s.pullPlatformCatalog(ctx, st, row, true)
+	if !out.ok {
 		cur := parsePlatformModels(row.Models)
 		return connect.NewResponse(&adminv1.RefreshPlatformModelsResponse{
-			Ok: false, Message: msg, Models: append([]string(nil), cur.Items...),
+			Ok: false, Message: out.message, Models: append([]string(nil), cur.Items...),
 		}), nil
 	}
-	if len(ids) > 0 {
+	fresh, found, ferr := st.GetPlatformFull(ctx, id)
+	if ferr != nil || !found {
 		cur := parsePlatformModels(row.Models)
-		merged := mergeModelTraits(cur.Traits, ids, traits)
-		now := time.Now()
-		same := sameModelList(cur.Items, ids) && sameTraits(merged, cur.Traits)
-		updatedAt := now
-		if same {
-			updatedAt = row.UpdatedAt
-		}
-		next := platformModelsJSON{Items: ids, Traits: merged, FetchedAt: now.UnixMilli()}
-		raw, _ := json.Marshal(next)
-		if err := st.UpdatePlatformModels(ctx, id, string(raw), updatedAt); err != nil {
-			return nil, connect.NewError(connect.CodeInternal, err)
-		}
 		return connect.NewResponse(&adminv1.RefreshPlatformModelsResponse{
-			Ok: true, Message: "已刷新", Models: append([]string(nil), ids...),
+			Ok: true, Message: "已刷新", Models: append([]string(nil), cur.Items...),
 		}), nil
 	}
-	cur := parsePlatformModels(row.Models)
+	cur := parsePlatformModels(fresh.Models)
 	return connect.NewResponse(&adminv1.RefreshPlatformModelsResponse{
 		Ok: true, Message: "已刷新", Models: append([]string(nil), cur.Items...),
 	}), nil
@@ -933,7 +922,24 @@ type fetchedModels struct {
 // only fields the upstream actually reported are kept (TS contextOf /
 // maxOutputOf / traitsFromUpstreamModel). The body is never surfaced
 // in errors.
-func fetchModelListDetailed(ctx context.Context, base, key string) (fetchedModels, error) {
+// catalogAuthHeaders is TS kind.catalogAuth: the headers a catalogue
+// pull carries for one platform kind. Anthropic-family kinds answer
+// x-api-key + anthropic-version (ANTHROPIC_VERSION 2023-06-01 —
+// Bearer gets a 401 that looks like a bad key); chat/responses
+// families answer Bearer. Both pull entrances (manual
+// fetchPlatformModels and the automatic catalog_refresh.go face via
+// pullPlatformCatalog) share this dispatch.
+func catalogAuthHeaders(kind, key string) map[string]string {
+	if strings.EqualFold(strings.TrimSpace(kind), "anthropic") {
+		return map[string]string{
+			"x-api-key":          key,
+			"anthropic-version": "2023-06-01",
+		}
+	}
+	return map[string]string{"Authorization": "Bearer " + key}
+}
+
+func fetchModelListDetailed(ctx context.Context, base, key, kind string) (fetchedModels, error) {
 	url := base
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -941,7 +947,9 @@ func fetchModelListDetailed(ctx context.Context, base, key string) (fetchedModel
 	if err != nil {
 		return fetchedModels{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
+	for name, value := range catalogAuthHeaders(kind, key) {
+		req.Header.Set(name, value)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return fetchedModels{}, err

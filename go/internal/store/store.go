@@ -642,6 +642,18 @@ func (s *Store) DeleteSecret(ctx context.Context, id string) (int, error) {
 	return int(n), nil
 }
 
+// SetSecret writes one secret row whole (TS setSecret). An empty data
+// reads back as absent (GetSecret), matching TS's `!row?.data` check.
+func (s *Store) SetSecret(ctx context.Context, id, kind, data string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO secrets (id, kind, data, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, data = excluded.data, updated_at = excluded.updated_at`,
+		id, kind, data, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: set secret %q: %w", id, err)
+	}
+	return nil
+}
 // DeleteProviderCredentials deletes every secret belonging to one account
 // (TS deleteProviderCredentials, providers.ts:239-257): the session row
 // (session:provider:<id>), every key row below it
@@ -1758,4 +1770,105 @@ func (s *Store) Cooldowns(ctx context.Context) (map[string]CooldownRow, error) {
 		return nil, fmt.Errorf("store: list cooldowns: %w", err)
 	}
 	return out, nil
+}
+
+// SetCooldown writes one cooldown row whole (TS setCooldown): a row
+// for the same account overwrites. UpdatedAt rides the row when set.
+func (s *Store) SetCooldown(ctx context.Context, row CooldownRow) error {
+	updated := row.UpdatedAt
+	if updated.IsZero() {
+		updated = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO cooldown (provider_id, until_ms, reason, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(provider_id) DO UPDATE SET until_ms = excluded.until_ms, reason = excluded.reason, updated_at = excluded.updated_at`,
+		row.ProviderID, row.UntilMs, row.Reason, updated.UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: set cooldown %q: %w", row.ProviderID, err)
+	}
+	return nil
+}
+
+// SweepExpiredCooldowns deletes every cooldown row whose until_ms has
+// passed (TS sweepExpiredCooldowns: DELETE ... WHERE until_ms <= now)
+// and returns how many rows went. Cooldown judgement itself is lazy
+// (the periodic sweep only keeps the table from growing hair).
+func (s *Store) SweepExpiredCooldowns(ctx context.Context, nowMs int64) (int, error) {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM cooldown WHERE until_ms <= ?", nowMs)
+	if err != nil {
+		return 0, fmt.Errorf("store: sweep expired cooldowns: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: sweep expired cooldowns: %w", err)
+	}
+	return int(n), nil
+}
+
+// PinRow mirrors one platform-pins-table row: the account a platform
+// currently leads with (TS pins.ts pinned map, persisted here — see
+// schema.sql's platform_pin note). UpdatedAt is when the pin was set.
+type PinRow struct {
+	Platform  string
+	AccountID string
+	UpdatedAt time.Time
+}
+
+// SetPin pins one account for a platform (TS pinNextAccount's set:
+// upsert the platform's single row).
+func (s *Store) SetPin(ctx context.Context, platform, accountID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO platform_pin (platform, account_id, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(platform) DO UPDATE SET account_id = excluded.account_id, updated_at = excluded.updated_at`,
+		platform, accountID, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: set pin %q: %w", platform, err)
+	}
+	return nil
+}
+
+// GetPin reads one platform's pinned account; "" when none is pinned
+// (TS pinnedAccountOf null).
+func (s *Store) GetPin(ctx context.Context, platform string) (string, bool, error) {
+	var accountID string
+	err := s.db.QueryRowContext(ctx,
+		"SELECT account_id FROM platform_pin WHERE platform = ?", platform).Scan(&accountID)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("store: get pin %q: %w", platform, err)
+	}
+	return accountID, true, nil
+}
+
+// ListPins returns every platform's pinned account (TS has no batch
+// read; the routing seam asks once per candidate instead).
+func (s *Store) ListPins(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT platform, account_id FROM platform_pin")
+	if err != nil {
+		return nil, fmt.Errorf("store: list pins: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var platform, accountID string
+		if err := rows.Scan(&platform, &accountID); err != nil {
+			return nil, fmt.Errorf("store: scan pin: %w", err)
+		}
+		out[platform] = accountID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list pins: %w", err)
+	}
+	return out, nil
+}
+
+// DeletePin forgets one platform's pin (TS forgetPinnedAccount /
+// pinNextAccount's null branch).
+func (s *Store) DeletePin(ctx context.Context, platform string) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM platform_pin WHERE platform = ?", platform); err != nil {
+		return fmt.Errorf("store: delete pin %q: %w", platform, err)
+	}
+	return nil
 }

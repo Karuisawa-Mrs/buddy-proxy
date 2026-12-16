@@ -7,13 +7,15 @@ package admin
 // 函数。加载/启用侧（倒挂补写 plugin_ids）与建行侧（AddPlatform 落行后
 // 自动填）共用它，判定结果落盘进 platform.plugin_ids JSON 数组列。
 //
-// 判据两条，缺一不可（沿用 TS quotaPluginOfAccount 的精神，但落盘）：
+// 判据按面分（沿用 TS quotaPluginOfAccount 的地址认领精神，但落盘）：
 //
-//	① kind 族对：QUOTA 面要求 kind=openai 族（OPEN_PLATFORM_KIND_NAME）；
-//	   FORWARD（dialect）面要求行 kind 命中该插件 manifest.kind。
-//	② 地址命中插件声明：QUOTA 面行 base_url 对上 quota.baseUrls 之一
-//	   （sameQuotaBase，见 baseURLMatches）；FORWARD 面行 base_url 对上
-//	   defaultBaseUrl，或行本身是该插件的预置行（preset id 表命中）。
+//	① QUOTA 面只认地址：行 base_url 对上 quota.baseUrls 之一
+//	   （sameQuotaBase，见 baseURLMatches）。kind（推理方言）不参与——额度与
+//	   推理无关（2026-12-15 拍板）：kind=responses / anthropic 的行地址命中
+//	   时同样挂 quota 插件。模拟端预置行 base_url 为空，地址腿天然不中。
+//	② FORWARD（dialect）面认 kind + 地址：行 kind 命中插件 manifest.kind，
+//	   且行 base_url 对上 defaultBaseUrl，或行本身是该插件的预置行
+//	   （preset id 表命中）。
 //
 // 地址条件删掉、用例②须变红（变异点在 platformMatchesPlugin 的地址腿）。
 //
@@ -74,8 +76,8 @@ func platformMatchesPlugin(row store.PlatformRow, m pluginrt.Manifest, caps []pl
 			hasQuota = true
 		}
 	}
-	// QUOTA 面：kind=openai 族 ∧ 地址命中 quota.baseUrls。
-	if hasQuota && row.Kind == openPlatformKindName && m.Quota != nil {
+	// QUOTA 面：只认地址命中 quota.baseUrls，kind（推理方言）不参与。
+	if hasQuota && m.Quota != nil {
 		for _, base := range m.Quota.BaseURLs {
 			if baseURLMatches(row.BaseURL, base) {
 				return true

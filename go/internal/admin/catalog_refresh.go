@@ -1,0 +1,351 @@
+package admin
+
+// catalog_refresh.go — 开放平台模型目录的自动拉触发面 + 发布目录播种。
+//
+// 语义照 TS lib/upstream/open-platform-catalog.ts 的
+// refreshOpenPlatformCatalog / openPlatformCatalogStale 与
+// lib/router/catalog-routes.ts 的 refreshOpenPlatformCatalogQuietly /
+// bootstrap 的启动轮询：
+//   - 目录过期（now - fetchedAt >= 30min，OPEN_PLATFORM_CATALOG_TTL_MS）
+//     才拉；模拟客户端族（isSimulatedKind）的目录由代码给出，跳过。
+//   - 同平台同时只拉一轮（inFlight 去重，后来者跟着这一轮走）；拉不到
+//     之后退避 5 分钟（FAILURE_BACKOFF_MS），手动 force 跳过退避。
+//   - 这一轮从不向上抛：库开不了、写不回去都归一成一条 WARN 日志，
+//     启动轮询失败不带走进程（TS bootstrap 的双保险）。
+//
+// 播种：平台行 models 解析出的 (platformId → 该行全部模型名）与每个
+// 完整模型名都注册成 Published 条目，Target 走 pipeline.Catalog 的
+// TargetsForProviders（与 Candidates 现行 providers 路径同一套
+// UsePlugin 三判据与推理 key 读面，不另写一份）。写回后整体重播。
+//
+// 形状差异（有意偏离 TS）：TS 退避状态记序号分成功/失败先后；Go
+// 只记最近一次尝试时刻 + 是否失败过——单飞保证同一平台尝试不重叠，
+// 时刻比较足够。TS 的 /v1/models 顺手触发拉取（请求路径）未搬：
+// 自动面是启动轮询 + 周期 sweeper，请求路径只读播种后的目录。
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sort"
+	"sync"
+	"time"
+
+	"agentfacade/internal/pipeline"
+	"agentfacade/internal/store"
+)
+
+// openPlatformCatalogTTL is TS OPEN_PLATFORM_CATALOG_TTL_MS: a
+// catalogue older than this is worth re-asking the upstream for.
+const openPlatformCatalogTTL = 30 * time.Minute
+
+// catalogFailureBackoff is TS FAILURE_BACKOFF_MS: after a failed pull,
+// the automatic face does not ask again for this long (a manual
+// force refresh pierces it).
+const catalogFailureBackoff = 5 * time.Minute
+
+// catalogPullState is the process-local catalogue pull state (TS
+// inFlight + catalogState): one in-flight round per platform, each
+// platform's last attempt moment and whether it failed.
+type catalogPullState struct {
+	mu       sync.Mutex
+	inflight map[string]chan struct{}
+	attempts map[string]time.Time
+	failed   map[string]bool
+}
+
+func newCatalogPullState() *catalogPullState {
+	return &catalogPullState{
+		inflight: map[string]chan struct{}{},
+		attempts: map[string]time.Time{},
+		failed:   map[string]bool{},
+	}
+}
+
+// catalogPullOf lazily builds the state: service instances are also
+// built directly in tests, so nothing may assume a constructor ran
+// (same shape as quotaRefreshOf).
+func (s *service) catalogPullOf() *catalogPullState {
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	if s.catalogState == nil {
+		s.catalogState = newCatalogPullState()
+	}
+	return s.catalogState
+}
+
+// catalogOutcome is one pull's conclusion (TS CatalogOutcome).
+type catalogOutcome struct {
+	ok      bool
+	message string
+}
+
+// pullPlatformCatalog pulls one platform's catalogue once, writes it
+// back, and re-seeds the Published map (TS refreshOpenPlatformCatalog
+// → runRefresh → syncPlatformModels). force pierces the failure
+// backoff; single-flight still applies either way. It never errors:
+// every failure is folded into the outcome (and a WARN log for the
+// automatic faces).
+func (s *service) pullPlatformCatalog(ctx context.Context, st platformStore, row store.PlatformRow, force bool) catalogOutcome {
+	stg := s.catalogPullOf()
+	id := row.ID
+
+	stg.mu.Lock()
+	if ch, ok := stg.inflight[id]; ok {
+		stg.mu.Unlock()
+		<-ch // 跟着在飞的那一轮走（TS inFlight：点两下不发两份）
+		return catalogOutcome{ok: false, message: "刚刚查询过上游，暂不重复查询"}
+	}
+	if !force {
+		if at, seen := stg.attempts[id]; seen && stg.failed[id] && time.Since(at) < catalogFailureBackoff {
+			stg.mu.Unlock()
+			return catalogOutcome{ok: false, message: "刚刚查询过上游，暂不重复查询"}
+		}
+	}
+	ch := make(chan struct{})
+	stg.inflight[id] = ch
+	stg.attempts[id] = time.Now()
+	stg.mu.Unlock()
+
+	out := func() catalogOutcome {
+		defer func() {
+			stg.mu.Lock()
+			delete(stg.inflight, id)
+			stg.mu.Unlock()
+			close(ch)
+		}()
+		ids, traits, msg, ok := s.fetchPlatformModels(ctx, st, row)
+		if !ok {
+			stg.mu.Lock()
+			stg.failed[id] = true
+			stg.mu.Unlock()
+			return catalogOutcome{ok: false, message: msg}
+		}
+		if len(ids) == 0 {
+			// 空目录不盖掉能用的那份（TS fetchOpenPlatformModels 空清单当拉不到）。
+			stg.mu.Lock()
+			stg.failed[id] = true
+			stg.mu.Unlock()
+			return catalogOutcome{ok: false, message: "无法获取模型目录"}
+		}
+		cur := parsePlatformModels(row.Models)
+		merged := mergeModelTraits(cur.Traits, ids, traits)
+		now := time.Now()
+		next := platformModelsJSON{Items: ids, Traits: merged, FetchedAt: now.UnixMilli()}
+		raw, _ := json.Marshal(next)
+		updatedAt := now
+		if sameModelList(cur.Items, ids) && sameTraits(merged, cur.Traits) {
+			updatedAt = row.UpdatedAt // 目录没变：updated_at 不动（手动面的原语义）
+		}
+		if err := st.UpdatePlatformModels(ctx, id, string(raw), updatedAt); err != nil {
+			stg.mu.Lock()
+			stg.failed[id] = true
+			stg.mu.Unlock()
+			slog.Warn("[OPEN-PLATFORM] 模型目录没写回", "platform", id, "error", err.Error())
+			return catalogOutcome{ok: false, message: fmt.Sprintf("模型目录没写回：%s", err.Error())}
+		}
+		stg.mu.Lock()
+		stg.failed[id] = false
+		stg.mu.Unlock()
+		s.reseedCatalog(ctx, st)
+		return catalogOutcome{ok: true, message: fmt.Sprintf("已获取 %d 个模型", len(ids))}
+	}()
+	return out
+}
+
+// catalogStaleOf is TS openPlatformCatalogStale: now - fetchedAt >= TTL.
+func catalogStaleOf(row store.PlatformRow, now time.Time) bool {
+	fetchedAt := parsePlatformModels(row.Models).FetchedAt
+	return now.UnixMilli()-fetchedAt >= openPlatformCatalogTTL.Milliseconds()
+}
+
+// RefreshStaleCatalogs runs one automatic catalogue round (TS
+// bootstrap's startup sweep + catalog-routes' quiet refresh): every
+// dialect-family platform row whose catalogue is stale and which has
+// a usable inference key gets one pull. Individual failures are
+// logged, never propagated — the round as a whole cannot fail the
+// caller (TS「不 reject、双保险」).
+func (s *service) RefreshStaleCatalogs(ctx context.Context) {
+	st := s.platformStoreOf()
+	if st == nil {
+		return
+	}
+	rows, err := st.ListPlatforms(ctx)
+	if err != nil {
+		slog.Warn("[OPEN-PLATFORM] 目录平台行读不到，跳过自动拉", "error", err.Error())
+		return
+	}
+	now := time.Now()
+	for _, row := range rows {
+		if isSimulatedKind(row.Kind) {
+			continue
+		}
+		if !catalogStaleOf(row, now) {
+			continue
+		}
+		if out := s.pullPlatformCatalog(ctx, st, row, false); !out.ok {
+			slog.Warn("[OPEN-PLATFORM] 目录没拉到", "platform", row.ID, "message", out.message)
+		}
+	}
+}
+
+// ── 发布目录播种 ──
+
+// CatalogSeeder is the Catalog face the seeder needs: target
+// construction shared with Candidates. *pipeline.Catalog satisfies it.
+type CatalogSeeder interface {
+	TargetsForProviders(ctx context.Context, rows []store.ProviderRow) []pipeline.Target
+	SetSeededPublished(m map[string][]pipeline.Target)
+}
+
+// SeedPublishedCatalog builds the seeded Published map from the
+// platform rows: each platform id and each full model name on the row
+// maps to that platform's enabled accounts' targets (TS 聚合目录：
+// 发布名 = 模型名、target = 平台行）。A model name shared by two
+// platforms accumulates both platforms' targets.
+func SeedPublishedCatalog(ctx context.Context, rows []store.PlatformRow, providers []store.ProviderRow, seeder CatalogSeeder) map[string][]pipeline.Target {
+	byPlatform := map[string][]store.ProviderRow{}
+	for _, p := range providers {
+		byPlatform[p.Platform] = append(byPlatform[p.Platform], p)
+	}
+	out := map[string][]pipeline.Target{}
+	for _, row := range rows {
+		ids := parsePlatformModels(row.Models).Items
+		if len(ids) == 0 {
+			continue
+		}
+		targets := seeder.TargetsForProviders(ctx, byPlatform[row.ID])
+		if len(targets) == 0 {
+			continue
+		}
+		out[row.ID] = append(out[row.ID], targets...)
+		for _, id := range ids {
+			out[id] = append(out[id], targets...)
+		}
+	}
+	return out
+}
+
+// reseedCatalog rebuilds the seeded Published map from the store
+// after a write-back and swaps it into the catalog whole.
+func (s *service) reseedCatalog(ctx context.Context, st platformStore) {
+	if s.deps.Catalog == nil {
+		return
+	}
+	plats, err := st.ListPlatforms(ctx)
+	if err != nil {
+		slog.Warn("[OPEN-PLATFORM] 目录播种：平台行读不到", "error", err.Error())
+		return
+	}
+	providers, err := st.ListProviders(ctx)
+	if err != nil {
+		slog.Warn("[OPEN-PLATFORM] 目录播种：账号行读不到", "error", err.Error())
+		return
+	}
+	s.deps.Catalog.SetSeededPublished(SeedPublishedCatalog(ctx, plats, providers, s.deps.Catalog))
+}
+
+// SeedCatalogAtStartup seeds the Published map from whatever the
+// platform rows already hold (启动时一轮播种：库里已有的目录先挂上，
+// 自动拉只是把它刷新）。Exported for cmd/server wiring; a store
+// failure only logs.
+func (s *service) SeedCatalogAtStartup(ctx context.Context) {
+	if s.deps.Catalog == nil {
+		return
+	}
+	st := s.platformStoreOf()
+	if st == nil {
+		return
+	}
+	s.reseedCatalog(ctx, st)
+}
+
+// ── /v1/models 数据面 ──
+
+// PublishedModelInfo is one /v1/models entry's facts (TS catalog-entry
+// 的 ModelFacts + id/displayName/ownedBy 口径）：不知道的格子不发。
+type PublishedModelInfo struct {
+	ID        string
+	Display   string
+	OwnedBy   string
+	Created   int64 // epoch seconds; 0 = 进程启动时刻由 httpapi 补
+	Traits    modelTraits
+	HasTraits bool
+}
+
+// ModelsLister is the httpapi /v1/models read face: the seeded
+// catalogue as model infos. nil ModelsLister on httpapi.Server keeps
+// the honest empty list.
+type ModelsLister interface {
+	ListSeededModels(ctx context.Context) []PublishedModelInfo
+}
+
+// ListModels answers the seeded directory: every model name on every
+// platform row, owned by its platform id, carrying the traits the
+// upstream reported (TS serveModels 根路由聚合目录的形状——发布名 =
+// 上游模型名、owned_by = 平台行）。
+func (s *service) ListSeededModels(ctx context.Context) []PublishedModelInfo {
+	st := s.platformStoreOf()
+	if st == nil {
+		return nil
+	}
+	plats, err := st.ListPlatforms(ctx)
+	if err != nil {
+		slog.Warn("[OPEN-PLATFORM] /v1/models 平台行读不到", "error", err.Error())
+		return nil
+	}
+	out := []PublishedModelInfo{}
+	seen := map[string]bool{}
+	for _, p := range plats {
+		parsed := parsePlatformModels(p.Models)
+		for _, id := range parsed.Items {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			info := PublishedModelInfo{ID: id, Display: id, OwnedBy: p.ID, Created: parsed.FetchedAt / 1000}
+			if t, ok := parsed.Traits[id]; ok && len(t) > 0 {
+				info.Traits = t
+				info.HasTraits = true
+			}
+			out = append(out, info)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// StartCatalogSweeper mirrors StartQuotaSweeper's assembly: one round
+// right away (TS bootstrap 启动轮询）, then every interval. Returns a
+// stop function; stops when ctx is done or stop is called.
+func StartCatalogSweeper(ctx context.Context, svc *service, interval time.Duration) func() {
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		run := func() {
+			rctx, cancelRun := context.WithTimeout(ctx, interval)
+			defer cancelRun()
+			svc.RefreshStaleCatalogs(rctx)
+		}
+		run() // TS startPeriodic: the first round runs right away
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}

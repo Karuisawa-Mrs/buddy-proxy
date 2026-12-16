@@ -83,6 +83,15 @@ CREATE TABLE IF NOT EXISTS cooldown (
   reason      TEXT NOT NULL DEFAULT '',
   updated_at  INTEGER NOT NULL
 );
+-- 来源：无 TS 表对应——TS pins.ts 的钉住状态是进程内 Map（重启即忘，
+-- 启动轮询一轮补回）。Go 侧按派单落盘：周期扫描步按「钱最先到期」
+-- 钉住当前账号，routing 选路读这一行（TS balanceOrderOf 的 pinned 腿）。
+-- 一行一个平台（platform 主键），account_id 是 provider 行 id。
+CREATE TABLE IF NOT EXISTS platform_pin (
+  platform    TEXT PRIMARY KEY,
+  account_id  TEXT NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
 -- 来源：usage.ts:92-113（每条请求一行；day/hour 为本地时区拆分，写入时补）
 CREATE TABLE IF NOT EXISTS usage_event (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,

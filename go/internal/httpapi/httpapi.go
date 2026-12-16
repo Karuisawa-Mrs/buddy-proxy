@@ -104,6 +104,10 @@ type Server struct {
 	// static Upstream/UpstreamFunc path. Nil Catalog or nil Routing
 	// leaves the static path exactly as before.
 	Routing        *pipeline.Catalog
+	// Models, when set, serves GET /v1/models from the seeded
+	// catalogue (admin's ListModels over store-seeded rows). Nil →
+	// the honest empty list.
+	Models         ModelsLister
 	RoutingSelector routing.Selector
 	AdminToken string
 	// PanelDist, when non-empty, is the built panel directory (web/dist)
@@ -113,6 +117,29 @@ type Server struct {
 	PanelDist string
 	Logger     *slog.Logger
 }
+
+// ModelInfo is one /v1/models entry's facts (TS catalog-entry
+// ModelFacts): unknown cells stay absent — the entry builder only
+// emits what the upstream actually reported.
+type ModelInfo struct {
+	ID        string
+	Display   string
+	OwnedBy   string
+	Created   int64 // epoch seconds; 0 → process start
+	Traits    map[string]any
+	HasTraits bool
+}
+
+// ModelsLister is the /v1/models read face. admin's ListModels +
+// PublishedModelInfo satisfy an adapter in cmd/server; httpapi does
+// not import admin (the dependency runs the other way).
+type ModelsLister interface {
+	ListModels(ctx context.Context) []ModelInfo
+}
+
+// processStartUnix is TS PROCESS_START: the fallback created moment
+// when a catalogue carries no fetch time.
+var processStartUnix = time.Now().Unix()
 
 func (s *Server) logger() *slog.Logger {
 	if s.Logger != nil {
@@ -310,14 +337,108 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// models returns the empty-list shape for this slice. OpenAI listing
-// shape: {"object":"list","data":[]}. The real catalog (TS serveModels)
-// lands with the store/catalog order.
+// models serves GET /v1/models from the seeded catalogue (TS
+// serveModels 根路由聚合目录）：{object:"list",data:[...]}，每条按
+// TS openAIEntry 的形状发——不知道的格子不发（0/false/空数组都会被
+// 客户端读成结论）。Models 未装配或目录为空时是诚实空集。
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
+	data := []any{}
+	if s.Models != nil {
+		for _, m := range s.Models.ListModels(r.Context()) {
+			data = append(data, openAIModelEntry(m))
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
-		"data":   []any{},
+		"data":   data,
 	})
+}
+
+// openAIModelEntry renders one entry in the TS openAIEntry shape
+// (catalog-entry.ts): id/object/created/owned_by/name always;
+// limit/capabilities only when the upstream reported them.
+func openAIModelEntry(m ModelInfo) map[string]any {
+	created := m.Created
+	if created <= 0 {
+		created = processStartUnix
+	}
+	entry := map[string]any{
+		"id":       m.ID,
+		"object":   "model",
+		"created":  created,
+		"owned_by": m.OwnedBy,
+		"name":     m.Display,
+	}
+	if !m.HasTraits {
+		return entry
+	}
+	limit := map[string]any{}
+	if v, ok := traitNumber(m.Traits["contextWindow"]); ok && v != 0 {
+		limit["context"] = v
+	}
+	if v, ok := traitNumber(m.Traits["maxOutputTokens"]); ok && v != 0 {
+		limit["output"] = v
+	}
+	if len(limit) > 0 {
+		entry["limit"] = limit
+	}
+	caps := map[string]any{}
+	if v, ok := m.Traits["toolCall"].(bool); ok {
+		caps["tools"] = map[string]any{"supported": v}
+	}
+	if v, ok := m.Traits["reasoning"].(bool); ok {
+		reasoning := map[string]any{"supported": v}
+		if efforts, ok := traitStringList(m.Traits["efforts"]); ok && len(efforts) > 0 {
+			reasoning["effort"] = efforts
+		}
+		caps["reasoning"] = reasoning
+	}
+	if len(caps) > 0 {
+		entry["capabilities"] = caps
+	}
+	if v, ok := m.Traits["modalitiesInput"]; ok {
+		if ins, ok2 := traitStringList(v); ok2 {
+			entry["modalities"] = map[string]any{"input": ins}
+		}
+	}
+	if v, ok := m.Traits["modalitiesOutput"]; ok {
+		if outs, ok2 := traitStringList(v); ok2 {
+			if existing, ok3 := entry["modalities"].(map[string]any); ok3 {
+				existing["output"] = outs
+			} else {
+				entry["modalities"] = map[string]any{"output": outs}
+			}
+		}
+	}
+	return entry
+}
+
+func traitNumber(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int64:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+func traitStringList(v any) ([]string, bool) {
+	switch arr := v.(type) {
+	case []string:
+		return arr, true
+	case []any:
+		out := []string{}
+		for _, e := range arr {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 // probe is testharness judgement ② (see internal/testharness probeOwnership):

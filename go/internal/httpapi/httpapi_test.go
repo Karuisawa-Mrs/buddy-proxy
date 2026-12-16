@@ -1,17 +1,21 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/pipeline"
+	"agentfacade/internal/pluginrt"
+	"agentfacade/internal/store"
 )
 
 // 口径源（派单）：/health 200 {status:ok}、/v1/models 空列表形状、
@@ -641,4 +645,112 @@ func TestFamilyMismatched404(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestForwardResponsesQuotaOnlyPluginGoesDirect pins the dialect-row
+// forward path: a platform row whose only plugin is QUOTA+LOGIN (no
+// forward export — the opencode-go shape) must NOT take the plugin
+// forward path. The request goes straight to the platform row's
+// base_url with the account's stored inference key, answering 200.
+//
+// Red proof (pre-fix): Candidates filled PluginID with the platform id,
+// UsePlugin only checked registration + state, so the QUOTA-only plugin
+// was selected; ForwardViaPlugin then fetched the upstream through the
+// plugin face (no Authorization, wrong shape) and the upstream's 404
+// passed through verbatim. The fake upstream below models that: it
+// only answers 200 for the direct path (Bearer sk-direct), everything
+// else 404.
+func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
+	const directKey = "sk-direct"
+	var gotPath, gotAuth string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		if gotAuth == "Bearer "+directKey {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"resp_1","object":"response","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"direct-ok"}]}],"status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+	}))
+	t.Cleanup(up.Close)
+
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	now := time.Now()
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "opencode-go", Label: "opencode-go", BaseURL: up.URL, Kind: "responses",
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed platform: %v", err)
+	}
+	if err := st.UpsertProvider(ctx, store.ProviderRow{
+		ID: "acc-1", Platform: "opencode-go", Enabled: true, Weight: 10,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	if err := st.UpsertSecret(ctx, "key:provider:acc-1:key", "key", `{"apiKey":"`+directKey+`"}`); err != nil {
+		t.Fatalf("seed inference key: %v", err)
+	}
+
+	// opencode-go is registered ACTIVE; every other scanned plugin stays
+	// off (the default when absent from PluginStates).
+	host := pluginrt.NewHost([]string{pluginDir(t)}, pluginrt.HostOptions{
+		PluginStates: map[string]pluginrt.State{"opencode-go": pluginrt.StateActive},
+	})
+	if err := host.Scan(ctx); err != nil {
+		t.Fatalf("scan plugins: %v", err)
+	}
+	if !host.HasHook("opencode-go", "quotaProbe") {
+		t.Fatal("opencode-go should export quotaProbe (the QUOTA-only shape)")
+	}
+	if host.HasHook("opencode-go", "forward") {
+		t.Fatal("opencode-go must NOT export forward — this test needs the QUOTA-only shape")
+	}
+
+	upst := pipeline.Upstream{Base: up.URL, Dialect: dialect.DialectResponses}
+	srv := &Server{
+		Pipe:            &pipeline.Pipe{Upstream: upst, Host: host},
+		Upstream:        upst,
+		Routing:         &pipeline.Catalog{Providers: st, Hooks: host, Keys: st},
+		RoutingSelector: pipeline.DefaultRoutingSelector(),
+	}
+	gw := httptest.NewServer(srv.Handler())
+	t.Cleanup(gw.Close)
+
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/responses",
+		`{"model":"m","input":[{"role":"user","content":"hi"}]}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("POST /v1/responses = %d (%s), want 200 from the direct path", status, body)
+	}
+	if !strings.Contains(string(body), "direct-ok") {
+		t.Fatalf("reply = %s, want the direct path's text", body)
+	}
+	if gotPath != "/v1/responses" {
+		t.Fatalf("upstream path = %q, want /v1/responses", gotPath)
+	}
+	if gotAuth != "Bearer "+directKey {
+		t.Fatalf("upstream Authorization = %q, want the account's stored inference key (direct path)", gotAuth)
+	}
+}
+
+// pluginDir resolves the repo's plugins/ directory (the same dir the
+// admin face scans in tests).
+func pluginDir(t *testing.T) string {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join("..", "..", "..", "plugins"))
+	if err != nil {
+		t.Fatalf("abs plugins dir: %v", err)
+	}
+	return abs
 }

@@ -3,12 +3,14 @@
 // 前置数据用 admin RPC 铺（面板上要验的是「点了之后立刻变」，把平台一条条点出来
 // 只是给断言添噪声）。每条测试自己收尾，不把平台留给下一个。
 
+import { createServer } from 'node:http';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import {
   adminRpc,
+  BASE,
   dropPlatform,
   expectSamePage,
   login,
@@ -16,9 +18,10 @@ import {
   markPage,
   seedOpenPlatform,
   addAccount,
+  seedPlatform,
+  setAccountKey,
+  QINIU_BASE_URL,
 } from './panel.ts';
-
-/** 预置的模拟客户端（`lib/upstream/platform-catalog.ts` 的 SIMULATED_CLIENTS，名字照抄）。 */
 const SIMULATED = ['MiniMax Code', 'Qoder（全球区）', 'Qoder（中国区）', 'WorkBuddy（中国区）', 'WorkBuddy（国际区）', 'ZCode'];
 
 /** 找到平台上那一行（按名字或 id）。 */
@@ -423,5 +426,255 @@ test('模型接口 URL：填了重开在、不填重开为空、清掉重开为�
     await expect(dialog).toBeHidden();
   } finally {
     await dropPlatform('e2e-modelsurl').catch(() => {});
+  }
+});
+
+/**
+ * 假上游：只答 GET /models（模型目录刷新走的那一条），状态码与正文可配。
+ * 收下来的请求记在 hits 里：断言「刷新真的打到了上游」要靠它，光看面板
+ * 的说法证明不了请求出了机器。
+ */
+async function startFakeCatalogUpstream(options: { status?: number; models?: string[] } = {}): Promise<{
+  base: string;
+  hits: string[];
+  close: () => Promise<void>;
+}> {
+  const status = options.status ?? 200;
+  const models = options.models ?? ['e2e-facts-alpha', 'e2e-facts-beta'];
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    hits.push(req.url ?? '');
+    if (status !== 200) {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'fake upstream refuses' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    base: `http://127.0.0.1:${port}`,
+    hits,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** 账号上那把 key —— 编造的样例，只用来证明刷新请求真的带上了它。 */
+const ACCOUNT_KEY = 'sk-E2E-PLATFORM-TESTONLY'; // privacy:allow — 编造的样例
+
+/**
+ * 报障钉子（facts 没更新）：刷新模型目录成功后，平台行小字必须从
+ * 「0 个模型 · 没拉过」变成「N 个模型 · 上次拉取：<时间>」——目录与时刻
+ * 都来自服务端（ListUpstreams 的 models / modelsFetchedAtMs），面板不
+ * 自己留一份；留一份就会跟服务端那份对不上（拉失败的时候尤其明显）。
+ */
+test('刷新模型目录后 facts 行更新：模型数与上次拉取时刻都来自服务端', async ({
+  app,
+  screen,
+  browser,
+}) => {
+  const upstream = await startFakeCatalogUpstream();
+  const platform = 'e2e-refresh-facts';
+  try {
+    await seedPlatform({
+      id: platform,
+      label: 'E2E 刷新站',
+      kind: 'openai',
+      baseUrl: `${upstream.base}/v1`,
+    });
+    const account = await addAccount(platform, '刷新探针');
+    await setAccountKey(account, ACCOUNT_KEY);
+
+    await app.open();
+    await openPlatforms(screen, browser);
+    const row = rowOf(screen, 'E2E 刷新站');
+    await expect(row).toBeVisible();
+    // 刷新前：一条模型都没有，时刻说「没拉过」（不是 0，也不是 1970）。
+    await expect(row).toContainText('模型目录：0 个模型');
+    await expect(row).toContainText('上次拉取：没拉过');
+
+    // 点「刷新模型目录」（UI 操作，不是直调 RPC）。
+    await row.getByRole('button', { name: '刷新模型目录' }).click();
+    // 成功那句由面板按拉回来的条数说（upstreams.refreshedModels）。
+    await expect(row).toContainText('刷新：已刷新，2 个模型');
+    // facts 行：目录与时刻都更新（i18n openPlatforms.modelsLine 的模板）。
+    await expect(row.getByText(/模型目录：2 个模型 · 上次拉取：/)).toBeVisible();
+    await expect(row).not.toContainText('上次拉取：没拉过');
+
+    // 假上游真的收到了一次 GET /v1/models：刷新不是面板自己编的数。
+    const calls = upstream.hits.filter((path) => path === '/v1/models');
+    expect(calls).toHaveLength(1);
+  } finally {
+    await upstream.close();
+    await dropPlatform(platform).catch(() => {});
+  }
+});
+
+/**
+ * 报障钉子（插件不认领）：启用额度插件后，平台行要挂上它——额度不看方言，
+ * kind=responses 的平台只要地址对上插件声明的地址就认领。认领结果（额度面
+ * 出现在行上）与插件列表页挂上的平台都断言。
+ */
+test('启用插件后平台认领：kind=responses 的平台行也挂上额度插件', async ({
+  app,
+  screen,
+  browser,
+}) => {
+  // Go 面只认 ACTIVE 插件（pluginmatch.go 的 matchPlatformPlugins）。
+  await adminRpc('SetPluginState', { pluginId: 'qiniu', state: 'PLUGIN_STATE_ACTIVE' }).catch(() => {});
+  const platform = 'e2e-plugin-responses';
+  try {
+    await seedPlatform({
+      id: platform,
+      label: 'E2E responses 站',
+      kind: 'responses',
+      baseUrl: QINIU_BASE_URL,
+    });
+    const account = await addAccount(platform, 'responses 探针');
+    await adminRpc('SetProviderKeys', {
+      upstreamId: account,
+      keys: ['sk-e2e-responses-key', ''], // privacy:allow — 编造的样例（第二段空串占位：还没填门户 cookie）
+    });
+    // 整轮刷一次快照：七牛的探测没 cookie 就翻 missing 结论，不碰网络。
+    await adminRpc('GetBalance', {});
+
+    await app.open();
+    await openPlatforms(screen, browser);
+    const row = rowOf(screen, 'E2E responses 站');
+    await expect(row).toBeVisible();
+    // 额度面出现在行上：认领了插件，探测翻出「还没填凭据」这条确定结论。
+    await expect(row).toContainText('还没填凭据');
+
+    // 插件列表页：这家插件认领的平台里也有这一行（认领是地址说了算，不看方言）。
+    await screen.getByRole('link', { name: '插件列表' }).click();
+    await expect(screen.getByRole('heading', { name: '插件列表' })).toBeVisible();
+    await screen
+      .getByRole('button', { name: '展开 七牛云 的平台与账号' })
+      .click();
+    await expect(screen.getByRole('listitem', { name: '插件 七牛云' })).toContainText('E2E responses 站');
+  } finally {
+    await dropPlatform(platform).catch(() => {});
+    await adminRpc('SetPluginState', { pluginId: 'qiniu', state: 'PLUGIN_STATE_OFF' }).catch(() => {});
+  }
+});
+
+/**
+ * 报障钉子（报错不可见）：刷新失败时，平台行下面要看得见错误行——含状态码
+ * 与请求 URL（服务端给的话，面板原样显示在行内，不弹 toast 说一遍）。
+ */
+test('刷新失败：错误行可见，含状态码 401 与请求 URL', async ({ app, screen, browser }) => {
+  const upstream = await startFakeCatalogUpstream({ status: 401 });
+  const platform = 'e2e-refresh-error';
+  try {
+    await seedPlatform({
+      id: platform,
+      label: 'E2E 报错站',
+      kind: 'openai',
+      baseUrl: `${upstream.base}/v1`,
+    });
+    const account = await addAccount(platform, '报错探针');
+    await setAccountKey(account, ACCOUNT_KEY);
+
+    await app.open();
+    await openPlatforms(screen, browser);
+    const row = rowOf(screen, 'E2E 报错站');
+    await expect(row).toBeVisible();
+
+    await row.getByRole('button', { name: '刷新模型目录' }).click();
+    // 错误行可见：服务端给的那句（无法获取模型目录（URL）：… HTTP 401）原样显示在行内。
+    await expect(row.getByText(/刷新：无法获取模型目录/)).toBeVisible();
+    await expect(row.getByText(/401/)).toBeVisible();
+    await expect(row).toContainText('401');
+    // 请求 URL 也在错误行里：排查时对着日志认的就是这一条。
+    await expect(row).toContainText(upstream.base);
+  } finally {
+    await upstream.close();
+    await dropPlatform(platform).catch(() => {});
+  }
+});
+
+/**
+ * 目录自动拉（periodic 五步之一在面板上的落点）：建平台填上 key 之后，
+ * 不点「刷新模型目录」，平台行的 facts 也该自己从 0 变成非零——那一拉是
+ * 网关后台的活（TS：启动轮询 bootstrap.ts 的 openPlatformCatalogStale +
+ * 请求路径 catalog-routes.ts 的 refreshLiveCatalogs；Go 面对应的启动/轮询
+ * 修复在并行单里）。这条与上面「手动刷新后 facts 更新」互补：那条断的是
+ * 人点的那一下，这条断的是没人点也会来。轮询上限给到 assertionTimeout
+ * 之外单独算（后台一轮经假上游 RTT 应在秒级；等不到就是红，断言原文见
+ * 失败输出——这正是报障「模型数为 0」的钉子）。
+ */
+test('目录自动拉：不点刷新，平台行 facts 自己从 0 变成非零', async ({ app, screen, browser }) => {
+  const upstream = await startFakeCatalogUpstream({ models: ['e2e-auto-alpha', 'e2e-auto-beta'] });
+  const platform = 'e2e-auto-catalog';
+  try {
+    await seedPlatform({
+      id: platform,
+      label: 'E2E 自动拉站',
+      kind: 'openai',
+      baseUrl: `${upstream.base}/v1`,
+    });
+    const account = await addAccount(platform, '自动拉探针');
+    await setAccountKey(account, ACCOUNT_KEY);
+
+    await app.open();
+    await openPlatforms(screen, browser);
+    const row = rowOf(screen, 'E2E 自动拉站');
+    await expect(row).toBeVisible();
+
+    // 不点刷新：后台轮询自己把目录拉进来（最多等 30 秒，假上游在本机回环）。
+    await expect(row).toContainText('模型目录：2 个模型', { timeout: 30_000 });
+    await expect(row).not.toContainText('上次拉取：没拉过');
+    // 假上游真的被后台问过（不是面板自己编的数)——至少一次 GET /v1/models。
+    expect(upstream.hits.filter((path) => path === '/v1/models').length).toBeGreaterThanOrEqual(1);
+  } finally {
+    await upstream.close();
+    await dropPlatform(platform).catch(() => {});
+  }
+});
+
+/**
+ * /v1/models 非空（用户报障「模型数为 0」的正主）：目录拉到之后，客户端面
+ * 的 GET /v1/models 必须返回非空 data 且含假上游的模型名。走真网关二进制
+ * 的 HTTP 面（BASE），不是 admin RPC——admin 面对了、HTTP 面空了，客户端
+ * 照样是 0。这条与上面共享同一个后台自动拉的预期：自动拉没来，两条一起红，
+ * 把根因收敛到「目录根本没被后台拉进来」而不是「两个面各坏一处」。
+ *
+ * 注意这条断的是「自动拉之后」的目录（不手动刷新）：若只断手动刷新之后，
+ * 自动拉坏了也能绿，钉不住报障。等法同上：轮询 GET /v1/models 最多 30 秒。
+ */
+test('/v1/models 非空：自动拉到目录后含假上游的模型名（不手动刷新）', async ({ app }) => {
+  const upstream = await startFakeCatalogUpstream({ models: ['e2e-auto-alpha', 'e2e-auto-beta'] });
+  const platform = 'e2e-auto-models';
+  try {
+    await seedPlatform({
+      id: platform,
+      label: 'E2E 自动目录站',
+      kind: 'openai',
+      baseUrl: `${upstream.base}/v1`,
+    });
+    const account = await addAccount(platform, '自动目录探针');
+    await setAccountKey(account, ACCOUNT_KEY);
+    await app.open();
+
+    // 轮询真网关的客户端目录面：自动拉进来即非空且含假上游模型名。
+    let ids: string[] = [];
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const res = await fetch(`${BASE}/v1/models`);
+      const payload = (await res.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
+      ids = (payload.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean);
+      if (ids.includes('e2e-auto-alpha')) break;
+      if (Date.now() > deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    expect(ids).toContain('e2e-auto-alpha');
+    expect(ids).toContain('e2e-auto-beta');
+    expect(ids.length).toBeGreaterThan(0);
+  } finally {
+    await upstream.close();
+    await dropPlatform(platform).catch(() => {});
   }
 });

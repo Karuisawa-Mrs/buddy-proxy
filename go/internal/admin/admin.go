@@ -72,6 +72,11 @@ type Server struct {
 	Token     string
 	Providers ProviderReader
 	Plugins   PluginLister
+	// Catalog, when set, receives the seeded Published map after
+	// every catalogue write-back (catalog_refresh.go). Nil → the
+	// request path keeps resolving from the static fallback map and
+	// fresh store rows only.
+	Catalog CatalogSeeder
 	// RestartHook, when set, replaces the process exit RestartSystem
 	// performs after 500ms (tests / embedded runs that must not die).
 	// Nil keeps TS behavior: os.Exit(0), container restarts the process.
@@ -170,6 +175,11 @@ type service struct {
 	// lazily built because tests construct &service directly.
 	quotaMu    sync.Mutex
 	quotaState *quotaRefresh
+	// catalogMu/catalogState carry the model-catalogue pull state
+	// (catalog_refresh.go): per-platform single-flight + failure
+	// backoff; lazily built like quotaState.
+	catalogMu    sync.Mutex
+	catalogState *catalogPullState
 }
 
 var _ v1connect.AdminServiceHandler = (*service)(nil)
@@ -203,15 +213,18 @@ func (s *service) ListUpstreams(
 	if st := s.benefitsStoreOf(); st != nil {
 		if plats, perr := st.ListPlatforms(ctx); perr == nil {
 			for _, p := range plats {
-				up := &adminv1.Upstream{
-					Id:               p.ID,
-					Label:            p.Label,
-					Kind:             p.Kind,
-					BaseUrl:          p.BaseURL,
-					ModelsUrl:        p.ModelsURL,
-					TraitsFromCommon: p.TraitsFromCommon,
-					PluginIds:        p.PluginIDs,
-				}
+			models := parsePlatformModels(p.Models)
+			up := &adminv1.Upstream{
+				Id:                p.ID,
+				Label:             p.Label,
+				Kind:              p.Kind,
+				BaseUrl:           p.BaseURL,
+				ModelsUrl:          p.ModelsURL,
+				Models:             models.Items,
+				ModelsFetchedAtMs:  models.FetchedAt,
+				TraitsFromCommon:   p.TraitsFromCommon,
+				PluginIds:          p.PluginIDs,
+			}
 				if !isSimulatedKind(p.Kind) {
 					for _, t := range parseStoredHeaders(p.Headers) {
 						up.Headers = append(up.Headers, &adminv1.HeaderTemplate{Name: t.Name, Value: t.Value})
@@ -257,12 +270,14 @@ func (s *service) ListUpstreams(
 		up.Accounts = append(up.Accounts, accountToProto(r))
 		accountsByPlatform[r.Platform] = append(accountsByPlatform[r.Platform], r)
 	}
-	// 开放平台的额度结论（TS getUpstreamsViews 的 quota 那一格）：平台级
+	// 各平台的额度结论（TS getUpstreamsViews 的 quota 那一格）：平台级
 	// 合并一行，从各账号的 quota:<accountId> 快照读（quota_refresh.go）。
-	// 模拟客户端那族没有额度接口（TS kind.quotas 空），额度面留零。
+	// 额度面不看推理方言（kind）：kind=responses / anthropic 的行只要地址
+	// 命中插件声明照样填额度结论；只有模拟客户端预置行跳过——它们没有
+	// 额度接口（TS kind.quotas 空：isSimulatedKind），额度面留零。
 	if st := s.benefitsStoreOf(); st != nil {
 		for _, up := range out.Upstreams {
-			if up.Kind != openPlatformKindName {
+			if isSimulatedKind(up.Kind) {
 				continue
 			}
 			up.Quota = s.platformQuotaOf(ctx, st, up.Id, accountsByPlatform[up.Id])

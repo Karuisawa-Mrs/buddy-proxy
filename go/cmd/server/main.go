@@ -155,6 +155,14 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	} else {
 		log.Info("plugins scanned", "count", len(host.List()))
 	}
+	// Catalog wiring: the host answers forward-existence (a platform row
+	// whose plugin only exports quota/login must stay on the static
+	// forward path), and the store reads each account's inference key
+	// so that direct path sends the account's real Authorization.
+	catalog.Hooks = host
+	if st != nil {
+		catalog.Keys = st
+	}
 	if st != nil {
 		registerScannedPlugins(context.Background(), st, host, pluginsDirs(cfg.dataDir), log)
 		seedActiveSimulatedPlugins(context.Background(), st, host, log)
@@ -166,12 +174,18 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		Token:     token,
 		Providers: st,
 		Plugins:   host,
+		Catalog:   catalog,
 	})
+	// 发布目录播种（catalog_refresh.go）：库里已有的平台目录先挂上
+	// Published（平台 id + 每个完整模型名 → 该平台账号 Targets），
+	// 启动轮询再刷新。失败只打 WARN（SeedCatalogAtStartup 内部记）。
+	svc.SeedCatalogAtStartup(context.Background())
 	adminPath, adminHandler := admin.NewServerForService(svc)
 	srv := &httpapi.Server{
 		Pipe:            pipe,
 		Upstream:        up,
 		Routing:         catalog,
+		Models:          modelsListerOf(svc),
 		AdminToken:      token,
 		PanelDist:       panelDistDir(),
 		RoutingSelector: routingSelectorOf(st, log),
@@ -203,6 +217,30 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		stopSweeper := admin.StartQuotaSweeper(ctx, svc, sweeperInterval)
 		defer stopSweeper()
 		log.Info("quota sweeper started", "interval_ms", sweeperInterval.Milliseconds())
+	}
+	// 模型目录自动拉 sweeper（TS bootstrap 启动轮询 + periodic 的
+	// 目录步）：启动立即一轮，之后按同一 HEALTH_CACHE_MS 周期；
+	// 内部只拉过期（30min）且有推理 key 的方言族平台，失败退避
+	// 5 分钟、只打 WARN 不带进程。写回后同步重播 Published。
+	if svc != nil && st != nil && periodicEnabledOf(st) {
+		catalogInterval := healthCacheIntervalOf(st)
+		stopCatalog := admin.StartCatalogSweeper(ctx, svc, catalogInterval)
+		defer stopCatalog()
+		log.Info("catalog sweeper started", "interval_ms", catalogInterval.Milliseconds())
+	}
+	// Periodic five-step runner (TS periodic's refresh/benefits/claim/
+	// scan/cooldown steps): one 60s tick, each step on its own interval
+	// (benefits 1h default, claim 30min, scan+cooldown 5min — env
+	// BENEFITS_INTERVAL_MS / ZCODE_CLAIM_INTERVAL_MS override, TS
+	// configNumber order). Same PERIODIC_ENABLED gate and ctx life as
+	// the quota sweeper above; the snapshot step stays with the sweeper.
+	if svc != nil && st != nil && periodicEnabledOf(st) {
+		stopPeriodic := admin.StartPeriodic(ctx, svc, admin.PeriodicOptions{
+			BenefitsInterval: benefitsIntervalOf(st),
+			ClaimInterval:    claimIntervalOf(st),
+		})
+		defer stopPeriodic()
+		log.Info("periodic runner started")
 	}
 	errCh := make(chan error, 1)
 	go func() {
@@ -305,6 +343,63 @@ func healthCacheIntervalOf(st *store.Store) time.Duration {
 	return 5 * time.Minute
 }
 
+// intervalMsOf reads one step interval (ms): env > DB override >
+// default — the same resolveSetting order healthCacheIntervalOf uses.
+func intervalMsOf(st *store.Store, key string, def time.Duration) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Millisecond
+		}
+	}
+	if st != nil {
+		if rows, err := st.ListConfigRows(context.Background()); err == nil {
+			for _, r := range rows {
+				if r.Key == key {
+					if n, err := strconv.Atoi(strings.TrimSpace(r.Value)); err == nil && n > 0 {
+						return time.Duration(n) * time.Millisecond
+					}
+				}
+			}
+		}
+	}
+	return def
+}
+
+// benefitsIntervalOf resolves BENEFITS_INTERVAL_MS (TS benefits.ts
+// configNumber default 3600000 = 1h).
+func benefitsIntervalOf(st *store.Store) time.Duration {
+	return intervalMsOf(st, "BENEFITS_INTERVAL_MS", time.Hour)
+}
+
+// claimIntervalOf resolves ZCODE_CLAIM_INTERVAL_MS (TS auto-claim.ts
+// configNumber default 30*60_000 = 30min).
+func claimIntervalOf(st *store.Store) time.Duration {
+	return intervalMsOf(st, "ZCODE_CLAIM_INTERVAL_MS", 30*time.Minute)
+}
+
+// modelsListerOf adapts admin's ListModels onto httpapi's
+// ModelsLister face (admin.PublishedModelInfo → httpapi.ModelInfo 按
+// 字段搬；Traits 是 map[string]any 同型）。svc 为 nil 时回答 nil。
+type modelsListerAdapter struct{ svc interface{ ListSeededModels(context.Context) []admin.PublishedModelInfo } }
+
+func modelsListerOf(svc interface{ ListSeededModels(context.Context) []admin.PublishedModelInfo }) httpapi.ModelsLister {
+	if svc == nil {
+		return nil
+	}
+	return modelsListerAdapter{svc: svc}
+}
+
+func (a modelsListerAdapter) ListModels(ctx context.Context) []httpapi.ModelInfo {
+	raw := a.svc.ListSeededModels(ctx)
+	out := make([]httpapi.ModelInfo, 0, len(raw))
+	for _, m := range raw {
+		out = append(out, httpapi.ModelInfo{
+			ID: m.ID, Display: m.Display, OwnedBy: m.OwnedBy,
+			Created: m.Created, Traits: m.Traits, HasTraits: m.HasTraits,
+		})
+	}
+	return out
+}
 // periodicEnabledOf resolves PERIODIC_ENABLED (TS periodicEnabled, a
 // startup read): env > DB override > default on.
 func periodicEnabledOf(st *store.Store) bool {

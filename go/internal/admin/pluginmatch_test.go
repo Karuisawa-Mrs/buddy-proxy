@@ -73,16 +73,17 @@ func TestColdStartPluginIDsEmpty(t *testing.T) {
 	_ = svc
 }
 
-// ② 启用 tokenrhythm 后，base_url 命中 tokenrhythm.studio/v1 的开放行
+// ② 启用 tokenrhythm 后，base_url 命中 tokenrhythm.studio/v1 的行
 // plugin_ids 含 tokenrhythm；同库另一行（地址不命中）不含；
-// kind 不是 openai 族的行（地址同）也不含——地址腿与 kind 腿都钉住。
+// kind=responses / anthropic 的行地址同 → 一样挂：额度面不看推理方言（kind），
+// 只认地址；地址不命中才是唯一拦截。
 func TestEnableTokenrhythmBackfillsOpenRow(t *testing.T) {
 	svc, _, st := seedPluginTable(t)
 	ctx := context.Background()
 	insertOpenRow(t, st, "tr-open", "https://tokenrhythm.studio/v1")
 	insertOpenRow(t, st, "qiniu-near", "https://api.qnaigc.com/v1")
-	// kind=anthropic + 地址命中 tokenrhythm：kind 腿先挡（TS
-	// quotaPluginOfAccount 判据：非 openai 族读侧永远空）。
+	// kind=anthropic + 地址命中 tokenrhythm：QUOTA 面只认地址，kind 不参与——
+	// 额度与推理方言无关（2026-12-15 拍板），这类行一样挂 quota 插件。
 	now := time.Now()
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
 		ID: "tr-anthropic", Label: "tr-anthropic", BaseURL: "https://tokenrhythm.studio/v1",
@@ -90,6 +91,22 @@ func TestEnableTokenrhythmBackfillsOpenRow(t *testing.T) {
 		Headers: "[]", CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("建 anthropic 行: %v", err)
+	}
+	// kind=responses + 地址命中 tokenrhythm：本单的直接现场（opencode-go 行）。
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "tr-responses", Label: "tr-responses", BaseURL: "https://tokenrhythm.studio/v1",
+		Models: emptyModelsJSON(), TraitsFromCommon: true, Kind: "responses",
+		Headers: "[]", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("建 responses 行: %v", err)
+	}
+	// kind=responses + 地址不命中：不认——地址是 QUOTA 面唯一的门。
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "resp-miss", Label: "resp-miss", BaseURL: "https://example.com/v1",
+		Models: emptyModelsJSON(), TraitsFromCommon: true, Kind: "responses",
+		Headers: "[]", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("建 responses 未命中行: %v", err)
 	}
 
 	setPluginActive(t, svc, "tokenrhythm")
@@ -106,8 +123,16 @@ func TestEnableTokenrhythmBackfillsOpenRow(t *testing.T) {
 		t.Fatalf("地址不命中的 qiniu-near 不应挂 tokenrhythm，实 %v", near.PluginIDs)
 	}
 	anth, _, _ := st.GetPlatformFull(ctx, "tr-anthropic")
-	if slices.Contains(anth.PluginIDs, "tokenrhythm") {
-		t.Fatalf("kind 非 openai 族的 tr-anthropic 不应挂 quota 插件，实 %v", anth.PluginIDs)
+	if !slices.Contains(anth.PluginIDs, "tokenrhythm") {
+		t.Fatalf("kind=anthropic + 地址命中应挂 quota 插件（额度不看方言），实 %v", anth.PluginIDs)
+	}
+	resp, _, _ := st.GetPlatformFull(ctx, "tr-responses")
+	if !slices.Contains(resp.PluginIDs, "tokenrhythm") {
+		t.Fatalf("kind=responses + 地址命中应挂 quota 插件（额度不看方言），实 %v", resp.PluginIDs)
+	}
+	respMiss, _, _ := st.GetPlatformFull(ctx, "resp-miss")
+	if slices.Contains(respMiss.PluginIDs, "tokenrhythm") {
+		t.Fatalf("kind=responses + 地址不命中不应挂 quota 插件，实 %v", respMiss.PluginIDs)
 	}
 	// ListUpstreams 按账号分组：补一行该平台的账号，断言回的
 	// plugin_ids 数组（派单第 5 条）。

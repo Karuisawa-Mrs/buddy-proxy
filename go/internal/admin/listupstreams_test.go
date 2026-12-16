@@ -100,3 +100,55 @@ func TestListUpstreamsCarriesPlatformLabelAndHeaders(t *testing.T) {
 		t.Fatalf("模拟客户端那一族 headers 应为空，实 %v", sim.GetHeaders())
 	}
 }
+
+// TestListUpstreamsCarriesPlatformModels 钉 ListUpstreams 把平台行 models
+// JSON 的两格（models / modelsFetchedAtMs）原样带回：刷新落库是对的，
+// 组装面此前漏填这两格 → 面板 facts 行永远「没拉过」。变异自查（把组装的
+// Models/ModelsFetchedAtMs 改回空应让本用例红）见交付报告。
+func TestListUpstreamsCarriesPlatformModels(t *testing.T) {
+	svc, _, st := seedPluginTable(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	models := platformModelsJSON{
+		Items:     []string{"gpt-4o", "claude-sonnet-4"},
+		Traits:    map[string]modelTraits{},
+		FetchedAt: now.UnixMilli(),
+	}
+	raw, err := json.Marshal(models)
+	if err != nil {
+		t.Fatalf("marshal models: %v", err)
+	}
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "models-gw", Label: "模型平台", BaseURL: "https://api.example.com/v1",
+		Models: string(raw), TraitsFromCommon: true, Kind: "openai",
+		Headers: "[]", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("建平台行: %v", err)
+	}
+	if err := st.UpsertProvider(ctx, store.ProviderRow{
+		ID: "acc-models", Platform: "models-gw", Alias: "acc-models", Enabled: true,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("建账号行: %v", err)
+	}
+
+	resp, err := svc.ListUpstreams(ctx, connect.NewRequest(&adminv1.ListUpstreamsRequest{}))
+	if err != nil {
+		t.Fatalf("ListUpstreams: %v", err)
+	}
+	byID := map[string]*adminv1.Upstream{}
+	for _, up := range resp.Msg.GetUpstreams() {
+		byID[up.GetId()] = up
+	}
+	gw := byID["models-gw"]
+	if gw == nil {
+		t.Fatal("ListUpstreams 应包含 models-gw")
+	}
+	if got := gw.GetModels(); len(got) != 2 || got[0] != "gpt-4o" || got[1] != "claude-sonnet-4" {
+		t.Fatalf("models 应原样回平台行的值，实 %v", got)
+	}
+	if gw.GetModelsFetchedAtMs() != models.FetchedAt {
+		t.Fatalf("modelsFetchedAtMs 应原样回平台行的值，实 %d", gw.GetModelsFetchedAtMs())
+	}
+}
