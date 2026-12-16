@@ -613,6 +613,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			state = "out_of_credits"
 		case blockedByCooling:
 			state = "cooling"
+		case queuedEveryTime(plat.ID, nowMs):
+			// 账号与凭据都好，但最近每次请求都被上游排进队列（TS queuedEveryTime）：
+			// 它只改这一格 —— 不冷却账号、不改选号、不摘模型。
+			state = "queued"
 		default:
 			state = "ready"
 		}
@@ -630,6 +634,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			if v, ok := cooldowns[row.ID]; ok {
 				cd = map[string]any{"untilMs": v.UntilMs, "reason": v.Reason}
 			}
+			snapKind := snapshotKindFor(plat.Kind, row.Kind)
+			snap := s.accountSnapshot(ctx, snapKind, row.ID)
 			accounts = append(accounts, map[string]any{
 				"id":           row.ID,
 				"alias":        row.Alias,
@@ -637,7 +643,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 				"credential":   cred,
 				"outOfCredits": spentOf(row),
 				"cooldown":     cd,
-				"snapshot":     nil,
+				"snapshot":     snap,
 			})
 		}
 
@@ -673,8 +679,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// snapshot: Go's current refresh round is the quota sweeper (see
-	// accountSnapshot for the health-snapshot cache shape; no writer yet).
+	// snapshot: the health snapshot round (admin's in-memory snapshot written
+	// by the quota refresh round). at is the round's clock; stale answers
+	// whether it is older than HEALTH_CACHE_MS.
 	var snapAtMs int64
 	var refreshing bool
 	if s.Admin != nil {
@@ -781,6 +788,8 @@ func healthReason(state, platformID string, accounts, on, usable, unreadable, no
 		base = fmt.Sprintf("平台 %s 的额度用尽", platformID)
 	case "cooling":
 		base = fmt.Sprintf("平台 %s 当前没有可用的账号（有账号处于冷却）", platformID)
+	case "queued":
+		base = fmt.Sprintf("平台 %s 最近每次请求都被上游排进队列（排队不冷却账号）", platformID)
 	case "ready":
 		base = fmt.Sprintf("平台 %s 有 %d 个账号能接请求", platformID, usable)
 	}
@@ -1383,9 +1392,13 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			var events []ir.Event
 			var diags []ir.ConversionDiagnostic
 			var ferr error
+			lastPlatform := ""
 			if hasRouting {
 				attempt := func(t pipeline.Target) error {
 					runCtx := pipeline.WithTarget(ctx, t)
+					if t.PlatformID != "" {
+						lastPlatform = t.PlatformID
+					}
 					var evs []ir.Event
 					var dg []ir.ConversionDiagnostic
 					var err error
@@ -1417,8 +1430,10 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 					}
 					return struct{}{}, nil
 				})
+				noteOutcome(lastPlatform, ferr)
 			} else {
 				_, events, diags, ferr = pipe.Forward(ctx, clientDialect, body, up)
+				noteOutcome(up.PlatformID, ferr)
 			}
 			logDiags(log, clientDialect, up.Dialect, diags)
 			if ferr != nil {
@@ -1456,6 +1471,7 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 	errCh := make(chan error, 1)
 	go func() {
 		var ferr error
+		lastPlatform := ""
 		if hasRouting {
 			_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 				t := s.targetOf(c)
@@ -1463,6 +1479,9 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 					return struct{}{}, t.Unavailable
 				}
 				attempt := func(at pipeline.Target) error {
+					if at.PlatformID != "" {
+						lastPlatform = at.PlatformID
+					}
 					runCtx := pipeline.WithTarget(ctx, at)
 					sink := func(ev ir.Event) error {
 						ev = pipeline.LabelEvent(ev, at.Label)
@@ -1510,6 +1529,11 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			})
 			logDiags(log, clientDialect, up.Dialect, diags)
 			ferr = err
+		}
+		if hasRouting {
+			noteOutcome(lastPlatform, ferr)
+		} else {
+			noteOutcome(up.PlatformID, ferr)
 		}
 		errCh <- ferr // buffered: never blocks even if the handler left early
 		close(events)

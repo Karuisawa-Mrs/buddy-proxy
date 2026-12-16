@@ -175,6 +175,11 @@ type service struct {
 	// lazily built because tests construct &service directly.
 	quotaMu    sync.Mutex
 	quotaState *quotaRefresh
+	// healthMu/healthState carry the in-memory /health account snapshot
+	// (health_snapshot.go), written by the quota refresh round and read by
+	// /health; lazily built like quotaState.
+	healthMu    sync.Mutex
+	healthState *healthSnapshot
 	// catalogMu/catalogState carry the model-catalogue pull state
 	// (catalog_refresh.go): per-platform single-flight + failure
 	// backoff; lazily built like quotaState.

@@ -323,18 +323,26 @@ func (s *service) HealthOutOfCredits(ctx context.Context, accountID string) bool
 }
 
 // HealthSnapshotMeta is TS peekHealthSnapshot()/healthRefreshing() for
-// /health's snapshot meta: the quota round's completion time (0 = no round
-// has completed) and whether one is in flight. Go's only snapshot round today
-// is the quota sweeper (no vendor health snapshot writer yet).
+// /health's snapshot meta: the health snapshot round's completion time (0 =
+// no round has written yet) and whether a quota round is in flight. The time
+// comes from the same in-memory snapshot the account rows live in
+// (health_snapshot.go); before the first round (e.g. no quota plugin wired)
+// the quota refresh clock answers, as before.
 func (s *service) HealthSnapshotMeta(ctx context.Context) (int64, bool) {
 	q := s.quotaRefreshOf()
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	var at int64
-	if !q.lastFull.IsZero() {
-		at = q.lastFull.UnixMilli()
+	lastFull := q.lastFull
+	refreshing := len(q.inflight) > 0
+	q.mu.Unlock()
+	at := s.healthSnapshotAt()
+	if at.IsZero() {
+		at = lastFull
 	}
-	return at, len(q.inflight) > 0
+	var atMs int64
+	if !at.IsZero() {
+		atMs = at.UnixMilli()
+	}
+	return atMs, refreshing
 }
 
 // HealthPlatformModels counts each platform's models with TS

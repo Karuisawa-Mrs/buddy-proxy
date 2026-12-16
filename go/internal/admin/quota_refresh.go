@@ -162,6 +162,7 @@ func (q *quotaRefresh) refreshQuotas(
 		}
 	}
 	s.refreshQuotaRows(ctx, st, caller, s.deps.Plugins, rows, platformRows)
+	s.markHealthSnapshot(time.Now())
 
 	q.mu.Lock()
 	delete(q.inflight, scope)
@@ -195,6 +196,10 @@ func (s *service) refreshQuotaRows(
 		if !ok {
 			continue
 		}
+		// This round is asking this account again: drop its old row first so
+		// an account nobody answers for this round shows null, not last
+		// round's numbers (TS applyPartial).
+		s.forgetAccountSnapshot(snapshotKindOf(platform, row), row.ID)
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -218,6 +223,7 @@ func (s *service) probeAccountQuota(
 	row store.ProviderRow,
 	platform store.PlatformRow,
 ) {
+	kind := snapshotKindOf(platform, row)
 	for _, pluginID := range matchPlatformPlugins(lister, platform) {
 		checker, ok := lister.(hookChecker)
 		if !ok || !checker.HasHook(pluginID, "quotaProbe") {
@@ -229,13 +235,13 @@ func (s *service) probeAccountQuota(
 			"platform":  platform.ID,
 		})
 		if err != nil {
-			s.writeQuotaSnapshot(ctx, st, row.ID, &quotaProbeRow{
+			s.writeQuotaSnapshot(ctx, st, kind, row.ID, &quotaProbeRow{
 				State:   "unknown",
 				Message: fmt.Sprintf("额度插件执行时抛出异常：%s", err),
 			})
 			return
 		}
-		s.writeQuotaSnapshot(ctx, st, row.ID, parseQuotaReply(raw))
+		s.writeQuotaSnapshot(ctx, st, kind, row.ID, parseQuotaReply(raw))
 		return
 	}
 	// No matching quotaProbe plugin: nobody asked, so nothing is written
@@ -279,8 +285,10 @@ func parseQuotaReply(raw json.RawMessage) *quotaProbeRow {
 }
 
 // writeQuotaSnapshot stores one account's probe conclusion (cache row
-// quota:<accountId> — TS putHealthSnapshot's quota half).
-func (s *service) writeQuotaSnapshot(ctx context.Context, st benefitsStore, accountID string, row *quotaProbeRow) {
+// quota:<accountId> — TS putHealthSnapshot's quota half) and mirrors it into
+// the in-memory /health snapshot under platforms[kind][accountID] (the same
+// real writer feeds both readers).
+func (s *service) writeQuotaSnapshot(ctx context.Context, st benefitsStore, kind, accountID string, row *quotaProbeRow) {
 	if st == nil || accountID == "" || row == nil {
 		return
 	}
@@ -291,6 +299,7 @@ func (s *service) writeQuotaSnapshot(ctx context.Context, st benefitsStore, acco
 	if err := st.SetCache(ctx, "quota:"+accountID, string(data)); err != nil {
 		slog.Warn("quota snapshot write failed", "account", accountID, "error", err.Error())
 	}
+	s.putAccountSnapshot(kind, accountID, row)
 }
 
 // platformKeyOfRows is TS platformKeyOf over the already-read rows: a

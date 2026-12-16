@@ -78,6 +78,15 @@ func (a healthAdminAdapter) HealthOutOfCredits(ctx context.Context, accountID st
 func (a healthAdminAdapter) HealthSnapshotMeta(ctx context.Context) (int64, bool) {
 	return a.svc.HealthSnapshotMeta(ctx)
 }
+func (a healthAdminAdapter) HealthAccountSnapshot(ctx context.Context, kind, accountID string) (any, bool) {
+	r, ok := a.svc.(interface {
+		HealthAccountSnapshot(context.Context, string, string) (any, bool)
+	})
+	if !ok {
+		return nil, false
+	}
+	return r.HealthAccountSnapshot(ctx, kind, accountID)
+}
 
 func (a healthAdminAdapter) HealthPlatformModels(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error) {
 	return a.svc.HealthPlatformModels(ctx, platforms, providers, declared)
