@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"time"
 
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/routing"
@@ -20,6 +22,14 @@ func writeModelError(w http.ResponseWriter, me *pipeline.ModelError) {
 	}
 	if me.Hint != "" {
 		body["hint"] = me.Hint
+	}
+	if me.RetryAfterUntilMs > 0 {
+		diff := me.RetryAfterUntilMs - time.Now().UnixMilli()
+		secs := (diff + 999) / 1000
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 	}
 	writeJSON(w, me.Status, body)
 }

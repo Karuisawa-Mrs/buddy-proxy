@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -17,13 +18,15 @@ import (
 )
 
 // ModelError is a client-facing resolution/routing failure: status, error type,
-// message and optional hint (TS AuthError / sendError shape).
 type ModelError struct {
-	Status    int
-	Type      string
-	Message   string
-	Hint      string
-	UnwrapErr error
+	Status  int
+	Type    string
+	Message string
+	Hint    string
+	// RetryAfterUntilMs, when > 0, is emitted as Retry-After (seconds from
+	// now, at least 1) — TS withRetryAfter on cooling / out-of-credits errors.
+	RetryAfterUntilMs int64
+	UnwrapErr         error
 }
 
 func (e *ModelError) Error() string { return e.Message }
@@ -118,7 +121,8 @@ func AccountCandidates(targets []Target) []routing.Candidate {
 }
 
 // LabelEvent rewrites the client-visible model to the published alias
-// (TS route.label = entry.id); upstream already received the upstream_model.
+// (TS route.label = published name); upstream already received
+// route.model = Target.UpstreamModel (upstream_model).
 func LabelEvent(ev ir.Event, label string) ir.Event {
 	if label != "" {
 		ev.Model = label
@@ -139,7 +143,9 @@ func ApplyLabel(events []ir.Event, label string) []ir.Event {
 
 // ExpiryKeyOf ranks one account candidate by its earliest expiring balance
 // lot (TS orderByBalance: small = expires sooner = picked first). Unknown
-// snapshots rank unknown (behind readable ones, never excluded).
+// snapshots rank unknown (behind readable ones, never excluded). Only a probe
+// whose State is "ok" carries a current balance: blocked/unauthorized rows may
+// hold stale lots and must not influence expiry order (M3).
 func (c *Catalog) ExpiryKeyOf(cand routing.Candidate) (float64, bool) {
 	t, ok := cand.Payload.(Target)
 	if !ok || t.AccountRef == "" {
@@ -156,13 +162,14 @@ func (c *Catalog) ExpiryKeyOf(cand routing.Candidate) (float64, bool) {
 		return 0, false
 	}
 	var probe struct {
+		State   string `json:"state"`
 		Balance *struct {
 			Lots []struct {
 				ExpiresAt int64 `json:"expiresAt"`
 			} `json:"lots"`
 		} `json:"balance"`
 	}
-	if json.Unmarshal([]byte(row.Data), &probe) != nil || probe.Balance == nil {
+	if json.Unmarshal([]byte(row.Data), &probe) != nil || probe.Balance == nil || probe.State != "ok" {
 		return 0, false
 	}
 	earliest := int64(0)
@@ -230,109 +237,20 @@ func kindRegistered(kind string) bool {
 	return false
 }
 
-// credentialStateOf judges one account's inference credential: usable,
-// missing, or unknown (a read failure — not a bad credential).
-func (c *Catalog) credentialStateOf(ctx context.Context, p store.ProviderRow) string {
-	if c.Keys == nil {
-		return "unknown"
-	}
-	kind := strings.ToLower(strings.TrimSpace(p.Kind))
-	secretID := "key:provider:" + p.ID + ":key"
-	switch kind {
-	case "minimax", "qoder", "workbuddy", "zcode":
-		secretID = "session:provider:" + p.ID
-	}
-	rec, found, err := c.Keys.GetSecret(ctx, secretID)
-	if err != nil {
-		return "unknown"
-	}
-	if !found {
-		return "missing"
-	}
-	val := strings.TrimSpace(rec.Data)
-	if val == "" || val == "{}" || val == "null" {
-		return "missing"
-	}
-	var m map[string]any
-	if json.Unmarshal([]byte(val), &m) == nil {
-		if len(m) == 0 {
-			return "missing"
-		}
-	}
-	return "usable"
-}
-
-func (c *Catalog) platformStateOf(ctx context.Context, plat *store.PlatformRow, provs []store.ProviderRow, cooldowns map[string]int64, nowMs int64) (string, int64) {
-	if plat == nil {
-		return stateMissingPlatform, 0
-	}
-	if !kindRegistered(plat.Kind) {
-		return stateMissingPlatform, 0
-	}
-	if len(provs) == 0 {
-		return stateNoAccount, 0
-	}
-	enabled := make([]store.ProviderRow, 0, len(provs))
-	for _, p := range provs {
-		if p.Enabled {
-			enabled = append(enabled, p)
-		}
-	}
-	if len(enabled) == 0 {
-		return stateAccountsOff, 0
-	}
-	usable, unknown := 0, 0
-	var coolingUntil int64
-	allCooling := true
-	for _, p := range enabled {
-		cs := c.credentialStateOf(ctx, p)
-		switch cs {
-		case "usable":
-			usable++
-		case "unknown":
-			unknown++
-		}
-		if cs == "usable" || cs == "unknown" {
-			if until, ok := cooldowns[p.ID]; ok && until > nowMs {
-				if coolingUntil == 0 || until < coolingUntil {
-					coolingUntil = until
-				}
-			} else {
-				allCooling = false
-			}
-		}
-	}
-	if usable == 0 && unknown == 0 {
-		return stateNoCredential, 0
-	}
-	if usable == 0 && unknown > 0 {
-		// Unknown credential (read failure, or no reader wired) counts as
-		// serving for reachability (TS availability.serving).
-		return stateReady, 0
-	}
-	if allCooling && coolingUntil > 0 {
-		return stateCooling, coolingUntil
-	}
-	return stateReady, 0
-}
-
-// catalogIsEmpty reports whether the platform row carries a parsed catalogue
-// payload with zero model ids. An unset/empty Models column means "not seeded
-// in this test/row shape" and is not treated as a fetched-empty catalogue.
+// catalogIsEmpty reports whether the platform row has no usable model
+// catalogue: an unset Models column (catalogue not fetched yet) and an
+// explicit empty list are both "not ready" (TS !info.ids.size →
+// catalogueNotReady 503); only a loaded non-empty list is serviceable.
 func catalogIsEmpty(raw string) bool {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return false
+		return true
 	}
 	var obj struct {
 		Items []string `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(s), &obj); err == nil {
-		if len(obj.Items) == 0 {
-			// bare [] / {} / {"items":[]}: a fetched-but-empty catalogue
-			return true
-		}
-		return false
+		return len(obj.Items) == 0
 	}
 	var arr []string
 	if err := json.Unmarshal([]byte(s), &arr); err == nil {
@@ -382,29 +300,162 @@ func catalogueNotReadyError(platforms []string) *ModelError {
 	}
 }
 
+func credentialFaultError(platform, state string, status int) *ModelError {
+	typ := "api_error"
+	if status == 400 {
+		typ = "invalid_request_error"
+	}
+	if state == stateCredentialExpired {
+		return &ModelError{
+			Status:  status,
+			Type:    typ,
+			Message: fmt.Sprintf("platform %s has an expired credential", platform),
+			Hint:    "这个平台的凭据过期了：等它自动刷新，或者重新登录",
+		}
+	}
+	return &ModelError{
+		Status:  status,
+		Type:    typ,
+		Message: fmt.Sprintf("platform %s has an unreadable credential", platform),
+		Hint:    "这个平台的凭据读不出来：看日志",
+	}
+}
+
+func platformWithoutAccountError(platform, state string) *ModelError {
+	switch state {
+	case stateNoCredential:
+		return &ModelError{
+			Status:  400,
+			Type:    "invalid_request_error",
+			Message: fmt.Sprintf("platform %s has no usable credential", platform),
+			Hint:    "这个平台的账号都还没有可用凭据。在面板的「平台」页填 API Key 或者登录。",
+		}
+	case stateNoAccount:
+		return &ModelError{
+			Status:  400,
+			Type:    "invalid_request_error",
+			Message: fmt.Sprintf("platform %s has no account", platform),
+			Hint:    "这个平台还没有账号。在面板的「平台」页给它加一个账号并登录。",
+		}
+	default: // accounts_off
+		return &ModelError{
+			Status:  400,
+			Type:    "invalid_request_error",
+			Message: fmt.Sprintf("platform %s has no account turned on", platform),
+			Hint:    "这个平台的账号都关着。在面板的「平台」页打开一个账号。",
+		}
+	}
+}
+
+func platformStateError(platform, state string, untilMs int64) *ModelError {
+	switch state {
+	case stateOutOfCredits, stateCooling:
+		return platformUnavailableError(platform, state, untilMs)
+	case stateCredentialExpired:
+		return credentialFaultError(platform, stateCredentialExpired, 400)
+	case stateCredentialUnknown:
+		return credentialFaultError(platform, stateCredentialUnknown, 503)
+	case stateNoCredential, stateNoAccount, stateAccountsOff:
+		return platformWithoutAccountError(platform, state)
+	default:
+		return &ModelError{Status: 503, Type: "api_error", Message: fmt.Sprintf("upstream %s is unavailable", platform)}
+	}
+}
+
+func coolingMinutesUntil(untilMs int64) int64 {
+	minutes := (untilMs - nowMs() + 59999) / 60000
+	if minutes < 1 {
+		minutes = 1
+	}
+	return minutes
+}
+
+// coolingError is TS coolingError: single-account cooling (all=false) says
+// which account and that single will not switch; all=true is every account
+// cooling. Retry-After carries untilMs.
+func coolingError(accountID string, untilMs int64, all bool) *ModelError {
+	when := stampOf(untilMs)
+	me := &ModelError{Status: 503, Type: "api_error"}
+	if all {
+		me.Message = "every upstream account is cooling down"
+		me.Hint = fmt.Sprintf("网关侧所有账号都处于冷却中，最早 %s 恢复（约 %d 分钟后）。到点自动重试。", when, coolingMinutesUntil(untilMs))
+	} else {
+		me.Message = "upstream account is cooling down"
+		me.Hint = fmt.Sprintf("网关侧的账号 %s 处于冷却中，%s 恢复（约 %d 分钟后）。到点自动重试；如需其他账号接手，请把上游的生效策略改成「降级」。", accountID, when, coolingMinutesUntil(untilMs))
+	}
+	if untilMs > 0 {
+		me.RetryAfterUntilMs = untilMs
+	}
+	return me
+}
+
+// spentError is TS spentError: every account out of credits (402 +
+// usage_limit_error, Retry-After when recovery is known; null = no time).
+func spentError(untilMs int64) *ModelError {
+	me := &ModelError{Status: 402, Type: "usage_limit_error", Message: "every upstream account is out of credits"}
+	if untilMs > 0 {
+		me.Hint = fmt.Sprintf("网关侧所有账号的额度都已用尽，最早 %s 恢复（约 %d 分钟后）。到点自动重试；如需立即恢复，只能为该上游充值。", stampOf(untilMs), coolingMinutesUntil(untilMs))
+		me.RetryAfterUntilMs = untilMs
+	} else {
+		me.Hint = "网关侧所有账号的额度都已用尽。额度恢复之前无法处理这个请求；可以充值或等待额度恢复。"
+	}
+	return me
+}
+
+// accountSpentError is TS accountSpentError: the single chosen account is out
+// of credits (402, single will not switch to another account).
+func accountSpentError(platform, accountID string, untilMs int64) *ModelError {
+	reason := "能做的就是充值或者等额度；这个上游的生效策略是「单一」，不会换到别的账号。"
+	me := &ModelError{Status: 402, Type: "usage_limit_error", Message: "upstream account is out of credits"}
+	if untilMs > 0 {
+		me.Hint = fmt.Sprintf("上游 %s 的账号 %s 的额度用尽了，最早 %s 恢复（约 %d 分钟后）。%s", platform, accountID, stampOf(untilMs), coolingMinutesUntil(untilMs), reason)
+		me.RetryAfterUntilMs = untilMs
+	} else {
+		me.Hint = fmt.Sprintf("上游 %s 的账号 %s 的额度用尽了。%s", platform, accountID, reason)
+	}
+	return me
+}
+
 func platformUnavailableError(platform, state string, untilMs int64) *ModelError {
 	if state == stateOutOfCredits {
 		when := ""
 		if untilMs > 0 {
 			when = "，" + stampOf(untilMs) + " 恢复"
 		}
-		return &ModelError{
+		me := &ModelError{
 			Status:  402,
 			Type:    "usage_limit_error",
 			Message: fmt.Sprintf("upstream %s is out of credits", platform),
 			Hint:    fmt.Sprintf("上游 %s 的额度用尽%s。额度恢复之前无法处理这个请求；可以充值或等待额度恢复。", platform, when),
 		}
+		if untilMs > 0 {
+			me.RetryAfterUntilMs = untilMs
+		}
+		return me
 	}
 	when := ""
 	if untilMs > 0 {
 		when = "，" + stampOf(untilMs) + " 再试"
 	}
-	return &ModelError{
+	me := &ModelError{
 		Status:  503,
 		Type:    "api_error",
 		Message: fmt.Sprintf("upstream %s is cooling down", platform),
 		Hint:    fmt.Sprintf("上游 %s 的账号处于冷却%s。到点自动重试。", platform, when),
 	}
+	if untilMs > 0 {
+		me.RetryAfterUntilMs = untilMs
+	}
+	return me
+}
+
+// gatewayInternalError is a gateway fault (store read failure, ...): status
+// 500 with the cause logged but never echoed to the client.
+func gatewayInternalError(cause error) *ModelError {
+	if cause != nil {
+		slog.Error("pipeline: gateway internal error", "error", cause.Error())
+	}
+	return &ModelError{Status: 500, Type: "api_error", Message: "internal gateway error", UnwrapErr: cause}
 }
 
 // nowMs is the wall clock used for cooldown comparisons.

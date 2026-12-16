@@ -32,7 +32,7 @@ func (a aggCatalogAdapter) ListAggregateCatalog(ctx context.Context) []Aggregate
 			ID: e.ID, Display: e.Display, OwnedBy: e.OwnedBy, Created: e.Created,
 			Reasoning: e.Reasoning, ToolCall: e.ToolCall,
 			ContextWindow: e.ContextWindow, MaxOutputTokens: e.MaxOutputTokens,
-			Efforts: e.Efforts, ModalitiesIn: e.ModalitiesIn, ModalitiesOut: e.ModalitiesOut,
+			Efforts: e.Efforts, ModalitiesIn: e.ModalitiesIn, ModalitiesOut: e.ModalitiesOut, Cost: e.Cost,
 		})
 	}
 	return out
@@ -57,6 +57,7 @@ func seedAggPlatform(t *testing.T, st *store.Store, id, baseURL string, weight i
 	now := time.Now()
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
 		ID: id, Label: id, BaseURL: baseURL, Kind: "openai",
+		Models:    `{"items":["seed-model"]}`,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed platform: %v", err)
@@ -90,7 +91,7 @@ func aggChatFake(t *testing.T, reply string) *fakeupstream.Server {
 
 func newAggregateGateway(t *testing.T, st *store.Store, base string) *httptest.Server {
 	t.Helper()
-	catalog := &pipeline.Catalog{Providers: st, Platforms: st, Aggregates: st}
+	catalog := &pipeline.Catalog{Providers: st, Platforms: st, Aggregates: st, Keys: st}
 	upst := pipeline.Upstream{Base: base, Dialect: dialect.DialectChat}
 	svc := admin.NewService(admin.Server{Providers: st})
 	srv := &Server{

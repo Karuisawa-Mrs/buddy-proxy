@@ -558,7 +558,7 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 	}
 	m, found, err := c.Aggregates.GetAggregateModel(ctx, name)
 	if err != nil {
-		return nil, "", fmt.Errorf("pipeline: aggregate model %q: %w", name, err)
+		return nil, "", gatewayInternalError(fmt.Errorf("pipeline: aggregate model %q: %w", name, err))
 	}
 	if !found || !m.Enabled {
 		return nil, "", nil
@@ -577,7 +577,7 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 	if c.Providers != nil {
 		rows, err = c.Providers.ListProviders(ctx)
 		if err != nil {
-			return nil, "", fmt.Errorf("pipeline: aggregate model %q providers: %w", name, err)
+			return nil, "", gatewayInternalError(fmt.Errorf("pipeline: aggregate model %q providers: %w", name, err))
 		}
 	}
 	byPlatform := map[string][]store.ProviderRow{}
@@ -589,7 +589,7 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 	if hasPlatforms {
 		plats, perr := c.Platforms.ListPlatforms(ctx)
 		if perr != nil {
-			return nil, "", fmt.Errorf("pipeline: aggregate model %q platforms: %w", name, perr)
+			return nil, "", gatewayInternalError(fmt.Errorf("pipeline: aggregate model %q platforms: %w", name, perr))
 		}
 		for _, p := range plats {
 			platByID[p.ID] = p
@@ -597,10 +597,14 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 	}
 	cooldowns := map[string]int64{}
 	if cl := c.cooldownLister(); cl != nil {
-		if cds, cerr := cl.ListCooldowns(ctx); cerr == nil {
-			for _, cd := range cds {
-				cooldowns[cd.ProviderID] = cd.UntilMs
-			}
+		cds, cerr := cl.ListCooldowns(ctx)
+		if cerr != nil {
+			// Never silently treat an unreadable cooldown table as "nothing is
+			// cooling": that would dispatch to a cooling account.
+			return nil, "", gatewayInternalError(fmt.Errorf("pipeline: aggregate model %q cooldowns: %w", name, cerr))
+		}
+		for _, cd := range cds {
+			cooldowns[cd.ProviderID] = cd.UntilMs
 		}
 	}
 	now := nowMs()
@@ -631,38 +635,26 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 			plat = store.PlatformRow{ID: group, Kind: kind}
 		}
 		provs := byPlatform[group]
-		state, until := c.platformStateOf(ctx, platPtr, provs, cooldowns, now)
-		switch state {
+		avail := c.platformAvailabilityOf(ctx, platPtr, provs, cooldowns, now)
+		switch avail.state {
 		case stateReady, stateCooling:
 			if catalogIsEmpty(plat.Models) {
 				emptyCatalog = appendUniqueString(emptyCatalog, group)
 				continue
 			}
-			accounts := c.TargetsForProviders(ctx, provs)
-			if len(accounts) == 0 {
+			root, rerr := c.aggregateRootTarget(ctx, name, group, t, avail)
+			if rerr != nil {
+				return nil, "", rerr
+			}
+			if root == nil {
 				continue
 			}
-			for i := range accounts {
-				accounts[i].UpstreamModel = t.UpstreamModel
-				accounts[i].Label = name
-			}
-			root := Target{
-				Group:         group,
-				UpstreamModel: t.UpstreamModel,
-				Weight:        int(t.Weight),
-				Label:         name,
-				Accounts:      accounts,
-				PlatformLabel: group,
-			}
-			if state == stateCooling {
-				root.Unavailable = platformUnavailableError(group, state, until)
-			}
-			targets = append(targets, root)
+			targets = append(targets, *root)
 		case stateMissingPlatform:
 			// platform row gone or kind unregistered: not a published model
 			// that can serve; contributes no unreachable diagnosis.
 		default:
-			unreachable = append(unreachable, unreachablePlatform{platform: group, state: state, untilMs: until})
+			unreachable = append(unreachable, unreachablePlatform{platform: group, state: avail.state, untilMs: avail.untilMs})
 		}
 	}
 	if len(targets) > 0 {
@@ -671,10 +663,91 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 	if len(emptyCatalog) > 0 {
 		return nil, strategy, catalogueNotReadyError(emptyCatalog)
 	}
+	if len(unreachable) == 1 {
+		u := unreachable[0]
+		return nil, strategy, platformStateError(u.platform, u.state, u.untilMs)
+	}
 	if len(unreachable) > 0 {
 		return nil, strategy, publishedModelUnavailableError(name, unreachable)
 	}
 	return nil, strategy, nil
+}
+
+// aggregateRootTarget builds one root target after platform availability is
+// judged: single keeps TS semantics (heaviest serving account only, no
+// silent switch — cooling/spent/unreadable answer their classified error),
+// fallback/expiry_first carry only usable accounts (enabled + ok credential +
+// not spent + not cooling); an all-unusable platform carries Unavailable so
+// the root route classifies the error without any upstream call.
+func (c *Catalog) aggregateRootTarget(ctx context.Context, name, group string, t store.AggregateTargetRow, avail platformAvailability) (*Target, error) {
+	policy, err := c.PlatformPolicyOf(ctx, group)
+	if err != nil {
+		if me, ok := err.(*ModelError); ok {
+			return nil, me
+		}
+		return nil, gatewayInternalError(err)
+	}
+	var chosen []accountJudgement
+	var unavailable *ModelError
+	switch policy {
+	case "single":
+		if len(avail.serving) == 0 {
+			unavailable = platformStateError(group, avail.state, avail.untilMs)
+			break
+		}
+		only := avail.serving[0]
+		switch {
+		case only.coolingUntil > nowMs():
+			unavailable = coolingError(only.row.ID, only.coolingUntil, false)
+		case only.spent:
+			unavailable = accountSpentError(group, only.row.ID, only.spentUntil)
+		case only.verdict != verdictOK:
+			unavailable = credentialFaultError(group, stateCredentialUnknown, 503)
+		default:
+			chosen = []accountJudgement{only}
+		}
+	case "fallback", "expiry_first":
+		if len(avail.usable) == 0 {
+			unavailable = platformStateError(group, avail.state, avail.untilMs)
+		} else {
+			chosen = avail.usable
+		}
+	default:
+		return nil, &ModelError{Status: 500, Type: "api_error", Message: "unknown platform policy: " + policy}
+	}
+	if len(chosen) == 0 {
+		if unavailable == nil {
+			unavailable = platformStateError(group, avail.state, avail.untilMs)
+		}
+		return &Target{
+			Group:         group,
+			UpstreamModel: t.UpstreamModel,
+			Weight:        int(t.Weight),
+			Label:         name,
+			PlatformLabel: group,
+			Unavailable:   unavailable,
+		}, nil
+	}
+	rows := make([]store.ProviderRow, 0, len(chosen))
+	for _, j := range chosen {
+		rows = append(rows, j.row)
+	}
+	accounts := c.TargetsForProviders(ctx, rows)
+	if len(accounts) == 0 {
+		return nil, nil
+	}
+	for i := range accounts {
+		accounts[i].UpstreamModel = t.UpstreamModel
+		accounts[i].Label = name
+	}
+	return &Target{
+		Group:         group,
+		UpstreamModel: t.UpstreamModel,
+		Weight:        int(t.Weight),
+		Label:         name,
+		Accounts:      accounts,
+		PlatformLabel: group,
+	}, nil
 }
 
 func appendUniqueString(list []string, v string) []string {
@@ -765,20 +838,39 @@ func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.Provider
 	// SESSION_HEADER resolved once per build (env > DB > "") and stamped
 	// onto every target — extraction appends it after the built-ins.
 	custom := c.sessionCustomNames(ctx)
+	now := NowMs()
+	cooldowns := map[string]int64{}
+	if cl := c.cooldownLister(); cl != nil {
+		cds, err := cl.ListCooldowns(ctx)
+		if err != nil {
+			gatewayInternalError(fmt.Errorf("pipeline: list cooldowns: %w", err))
+			return nil
+		}
+		for _, cd := range cds {
+			cooldowns[cd.ProviderID] = cd.UntilMs
+		}
+	}
 	var targets []Target
 	for _, r := range rows {
 		if !r.Enabled {
 			continue
 		}
-		// PluginID is the platform id: platform plugins are
-		// registered under their platform id (plugins/<id>/). It is
-		// filled only when that plugin exports the forward hook —
-		// a platform row whose plugin is QUOTA-only (opencode-go's
-		// shape) must stay on the static forward path, where Dialect
-		// comes from the row's kind and BaseURL from the row's
-		// base_url. UsePlugin applies the same forward-existence
-		// gate at run time, so a target built here never takes the
-		// plugin path unless the plugin owns whole requests.
+		kind := r.Kind
+		if strings.TrimSpace(kind) == "" {
+			kind = "openai"
+		}
+		// Only currently usable accounts become routing targets: missing /
+		// expired / unreadable credentials, cooling and out-of-credits
+		// accounts must not be sent upstream (TS judged.usable).
+		if CredentialVerdictOf(ctx, c.Keys, kind, r.ID, now) != verdictOK {
+			continue
+		}
+		if until := cooldowns[r.ID]; until > now {
+			continue
+		}
+		if quotaExhaustedProbe(readQuotaProbeOf(ctx, c.cacheReader(), r.ID)) {
+			continue
+		}
 		t := Target{
 			AccountRef:    r.ID,
 			AccountID:     r.ID,

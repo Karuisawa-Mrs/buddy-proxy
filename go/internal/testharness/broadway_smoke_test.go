@@ -558,6 +558,9 @@ func TestSmokePluginForwardSelfFetch(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed provider: %v", err)
 		}
+		if err := st.SetSecret(ctx, "key:provider:gap1-acct:key", "api_key", `{"apiKey":"test-key"}`); err != nil {
+			t.Fatalf("seed credential: %v", err)
+		}
 		// 默认全 off（设计 §2）：此用例的前提是插件已启用，显式种 active 行。
 		if err := st.UpsertPluginRow(ctx, store.PluginRow{
 			ID: "gap1fake", Source: "dir:gap1fake", State: "active",
@@ -606,6 +609,9 @@ func TestSmokeNoPluginPlatformUsesStaticForward(t *testing.T) {
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed provider: %v", err)
+		}
+		if err := st.SetSecret(ctx, "key:provider:noplug-acct:key", "api_key", `{"apiKey":"test-key"}`); err != nil {
+			t.Fatalf("seed credential: %v", err)
 		}
 	})
 	gw, err := testharness.StartGateway(t, testharness.ExecOptions{
@@ -672,14 +678,20 @@ func TestSmokeBinaryExpiryFirstReorders(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed late provider: %v", err)
 		}
+		if err := st.SetSecret(ctx, "key:provider:late-acct:key", "api_key", `{"apiKey":"test-key"}`); err != nil {
+			t.Fatalf("seed credential: %v", err)
+		}
 		if err := st.UpsertProvider(ctx, store.ProviderRow{
 			ID: "early-acct", Platform: "expplat-early", Enabled: true, Weight: 10,
 			CreatedAt: now.Add(time.Second), UpdatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed early provider: %v", err)
 		}
+		if err := st.SetSecret(ctx, "key:provider:early-acct:key", "api_key", `{"apiKey":"test-key"}`); err != nil {
+			t.Fatalf("seed credential: %v", err)
+		}
 		snap := func(expiresAt int64) string {
-			return fmt.Sprintf(`{"state":"ok","balance":{"availableCny":10,"currency":"CNY","nextExpiryAt":%d,"expiringCny":5}}`, expiresAt)
+			return fmt.Sprintf(`{"state":"ok","balance":{"available":10,"availableCny":10,"currency":"CNY","lots":[{"expiresAt":%d}]}}`, expiresAt)
 		}
 		if err := st.SetCache(ctx, "quota:late-acct", snap(4102444800000)); err != nil {
 			t.Fatalf("seed late snapshot: %v", err)

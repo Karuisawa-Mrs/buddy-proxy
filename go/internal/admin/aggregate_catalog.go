@@ -19,8 +19,8 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
-	"time"
 
+	"agentfacade/internal/pipeline"
 	"agentfacade/internal/store"
 )
 
@@ -63,52 +63,32 @@ func catalogKindRegistered(kind string) bool {
 }
 
 // platformServing is TS availability.serving.length > 0: an enabled account
-// whose inference credential is usable, or unreadable (unknown ≠ unavailable).
+// whose inference credential is ok or unreadable (unknown counts as serving
+// for reachability; missing/expired do not). The shared pipeline verdict
+// keeps /v1/models reachability and routing in step.
 func (s *service) platformServing(ctx context.Context, p store.PlatformRow, provs []store.ProviderRow) bool {
 	if !catalogKindRegistered(p.Kind) {
 		return false
 	}
-	var accSt accountStore
-	hasReader := false
+	var reader pipeline.AccountKeyReader
 	if st, ok := s.deps.Providers.(accountStore); ok {
-		accSt, hasReader = st, true
+		reader = st
 	}
-	enabledSeen := false
+	kind := p.Kind
+	if strings.TrimSpace(kind) == "" {
+		kind = "openai"
+	}
+	now := pipeline.NowMs()
 	for _, row := range provs {
 		if !row.Enabled {
 			continue
 		}
-		enabledSeen = true
-		if !hasReader {
-			return true // cannot judge the credential: unknown counts as serving
-		}
-		creds, err := s.accountCredentials(ctx, accSt, row)
-		if err != nil {
-			return true
-		}
-		var pick *credentialView
-		for i := range creds {
-			if creds[i].Inference && creds[i].Status == statusUsable {
-				pick = &creds[i]
-				break
-			}
-		}
-		if pick == nil {
-			for i := range creds {
-				if creds[i].Inference {
-					pick = &creds[i]
-					break
-				}
-			}
-		}
-		if pick == nil {
-			continue
-		}
-		if pick.Status == statusUsable || pick.Status == statusError {
+		v := pipeline.CredentialVerdictOf(ctx, reader, kind, row.ID, now)
+		if v == "ok" || v == "unknown" {
 			return true
 		}
 	}
-	return !enabledSeen && false
+	return false
 }
 
 // ListAggregateCatalog builds the root-route listing from the store. A
@@ -151,6 +131,8 @@ func (s *service) ListAggregateCatalog(ctx context.Context) []AggregateCatalogEn
 		for id := range platByID {
 			rows, oerr := ol.ListOverrides(ctx, id)
 			if oerr != nil {
+				slog.Warn("[CATALOG] 模型覆盖读不到（按平台不可用处理）", "platform", id, "error", oerr.Error())
+				serving[id] = false
 				continue
 			}
 			parsed := readOverrideRows(rows)
@@ -179,17 +161,17 @@ func (s *service) ListAggregateCatalog(ctx context.Context) []AggregateCatalogEn
 	return out
 }
 
-func traitsFor(traits map[string]modelTraits, model string) (modelTraits, bool) {
+func traitsFor(traits map[string]modelTraits, model string) modelTraits {
 	if tr, ok := traits[model]; ok {
-		return tr, true
+		return tr
 	}
 	want := strings.ToLower(strings.TrimSpace(model))
 	for k, tr := range traits {
 		if strings.ToLower(strings.TrimSpace(k)) == want {
-			return tr, true
+			return tr
 		}
 	}
-	return nil, false
+	return nil
 }
 
 func overrideBillingOf(o overrideFields) *billingShape {
@@ -197,7 +179,25 @@ func overrideBillingOf(o overrideFields) *billingShape {
 		return nil
 	}
 	mode, _ := o["billingMode"].(string)
-	if mode != "token" {
+	switch mode {
+	case "none":
+		// A person stated the model is not charged: non-nil override blocks
+		// the upstream traits billing (costOf emits nothing for non-token).
+		return &billingShape{Mode: "none", Overridden: true}
+	case "multiplier":
+		b := &billingShape{Mode: "multiplier", Overridden: true}
+		switch v := o["billingMultiplier"].(type) {
+		case float64:
+			f := v
+			b.Credits = &f
+		case int64:
+			f := float64(v)
+			b.Credits = &f
+		}
+		return b
+	case "token":
+	default:
+		// mode undefined: no override, fall back to upstream traits billing.
 		return nil
 	}
 	num := func(k string) *float64 {
@@ -212,6 +212,7 @@ func overrideBillingOf(o overrideFields) *billingShape {
 	}
 	b := &billingShape{
 		Mode:                "token",
+		Overridden:          true,
 		InputPerMillion:     num("billingInputPerMillion"),
 		OutputPerMillion:    num("billingOutputPerMillion"),
 		CacheReadPerMillion: num("billingCacheReadPerMillion"),
@@ -284,7 +285,7 @@ func aggregateEntryOf(m store.AggregateModelRow, serving map[string]bool, platBy
 		if e.Created == 0 {
 			e.Created = parsed.FetchedAt / 1000
 		}
-		traits, _ := traitsFor(parsed.Traits, t.UpstreamModel)
+		traits := traitsFor(parsed.Traits, t.UpstreamModel)
 		if traits != nil {
 			cp := modelTraits{}
 			for k, v := range traits {
@@ -468,5 +469,3 @@ func publishedEfforts(rowReasoning *bool, rowEfforts, common []string) []string 
 	}
 	return out
 }
-
-var _ = time.Now
