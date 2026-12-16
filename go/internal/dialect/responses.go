@@ -659,7 +659,18 @@ func encodeResponsesInput(req *ir.Request, diags *[]ir.ConversionDiagnostic) []a
 			role = "user"
 		}
 		path := fmt.Sprintf("messages[%d]", mi)
+		var content []any
+		flushContent := func() {
+			if len(content) == 0 {
+				return
+			}
+			items = append(items, map[string]any{"type": "message", "role": responsesWireRole(role), "content": content})
+			content = nil
+		}
 		for _, p := range m.Parts {
+			if p.Kind != ir.Text && p.Kind != ir.Image && p.Kind != ir.File {
+				flushContent()
+			}
 			switch p.Kind {
 			case ir.Thinking:
 				if p.SealedBy == "responses" && len(p.Sealed) > 0 {
@@ -709,8 +720,7 @@ func encodeResponsesInput(req *ir.Request, diags *[]ir.ConversionDiagnostic) []a
 				items = append(items, map[string]any{"type": "web_search_call", "id": p.ID,
 					"action": map[string]any{"type": "search", "query": p.Text}})
 			case ir.Text, ir.Image, ir.File:
-				items = append(items, map[string]any{"type": "message", "role": responsesWireRole(role),
-					"content": encodeResponsesContentPart(p)})
+				content = append(content, encodeResponsesContentPart(p))
 			default:
 				if len(p.ESI) > 0 {
 					var v any
@@ -723,6 +733,7 @@ func encodeResponsesInput(req *ir.Request, diags *[]ir.ConversionDiagnostic) []a
 					fmt.Sprintf("part kind %q has no Responses input item; dropped", p.Kind), req.SourceFormat, "responses"))
 			}
 		}
+		flushContent()
 		if req.System != "" && len(m.Parts) == 0 {
 			continue
 		}
