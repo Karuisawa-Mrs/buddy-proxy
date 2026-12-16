@@ -38,6 +38,7 @@ import (
 	"connectrpc.com/connect"
 
 	adminv1 "agentfacade/gen/agentfacade/admin/v1"
+	"agentfacade/internal/kinds"
 	"agentfacade/internal/store"
 )
 
@@ -115,12 +116,7 @@ var reservedPlatformIDs = map[string]bool{
 }
 
 func isSimulatedKind(kind string) bool {
-	for _, p := range presetPlatforms {
-		if p.Kind == kind {
-			return true
-		}
-	}
-	return false
+	return kinds.IsSimulated(kind)
 }
 
 func simulatedPresetsOfKind(kind string) []presetPlatform {
@@ -932,7 +928,7 @@ type fetchedModels struct {
 func catalogAuthHeaders(kind, key string) map[string]string {
 	if strings.EqualFold(strings.TrimSpace(kind), "anthropic") {
 		return map[string]string{
-			"x-api-key":          key,
+			"x-api-key":         key,
 			"anthropic-version": "2023-06-01",
 		}
 	}

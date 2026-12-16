@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentfacade/internal/ir"
+	"agentfacade/internal/kinds"
 	"agentfacade/internal/routing"
 	"agentfacade/internal/store"
 )
@@ -224,17 +225,7 @@ var stateRemedy = map[string]string{
 }
 
 func kindRegistered(kind string) bool {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == "" {
-		k = "openai"
-	}
-	switch k {
-	case "openai", "anthropic", "responses", "gemini",
-		"minimax", "qoder", "workbuddy", "zcode",
-		"sensenova", "intern-ai", "tokenrhythm", "qiniu", "xinghuo":
-		return true
-	}
-	return false
+	return kinds.IsRegistered(kind)
 }
 
 // catalogIsEmpty reports whether the platform row has no usable model

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"agentfacade/internal/kinds"
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/store"
 )
@@ -49,17 +50,7 @@ type overrideLister interface {
 // catalogKindRegistered mirrors TS kindOf(kind) registration: dialect kinds,
 // simulated-client presets and the open-platform kinds.
 func catalogKindRegistered(kind string) bool {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == "" {
-		k = "openai"
-	}
-	switch k {
-	case "openai", "anthropic", "responses", "gemini",
-		"minimax", "qoder", "workbuddy", "zcode",
-		"sensenova", "intern-ai", "tokenrhythm", "qiniu", "xinghuo":
-		return true
-	}
-	return isSimulatedKind(k)
+	return kinds.IsRegistered(kind)
 }
 
 // platformServing is TS availability.serving.length > 0: an enabled account

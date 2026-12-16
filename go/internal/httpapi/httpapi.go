@@ -85,6 +85,7 @@ import (
 
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/ir"
+	"agentfacade/internal/kinds"
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/routing"
 	"agentfacade/internal/store"
@@ -149,7 +150,6 @@ type HealthCredential struct {
 	Generation   int32  `json:"generation"`
 }
 
-
 // HealthBenefitOutcome is TS BenefitOutcome (provider-kinds.ts). The optional
 // flags ride omitempty like TS's undefined; report/at are the plugin reply
 // fields Go's admin face records (TS passes hook objects through the same way).
@@ -169,7 +169,7 @@ type HealthBenefitOutcome struct {
 type HealthBenefits struct {
 	Enabled     bool
 	IntervalMs  int64
-	LastRunAt   string                 // TS ISO string; "" renders null
+	LastRunAt   string // TS ISO string; "" renders null
 	Running     bool
 	LastOutcome []HealthBenefitOutcome // nil renders null
 }
@@ -762,7 +762,6 @@ func (s *Server) requireAPIKey(ctx context.Context) bool {
 	return s.RequireAPIKey
 }
 
-
 // healthReason is TS reasonOf (lib/platform/platform-state/judgment.ts),
 // same words: the panel shows these strings as-is.
 func healthReason(state, platformID string, accounts, on, usable, unreadable, normal int) string {
@@ -927,15 +926,9 @@ func (s *Server) platformModelCounts(ctx context.Context, platforms []store.Plat
 	return out, nil
 }
 
-var knownPlatformKinds = map[string]bool{
-	"openai": true, "anthropic": true, "responses": true, "gemini": true,
-	"minimax": true, "qoder": true, "workbuddy": true, "zcode": true,
-	"sensenova": true, "intern-ai": true, "tokenrhythm": true, "qiniu": true, "xinghuo": true,
-}
-
 func platformModelCountFallback(plat store.PlatformRow, declared []string) int {
 	kind := strings.ToLower(strings.TrimSpace(plat.Kind))
-	if kind == "" || !knownPlatformKinds[kind] {
+	if kind == "" || !kinds.IsRegistered(kind) {
 		return 0
 	}
 	seen := map[string]bool{}
@@ -976,7 +969,6 @@ func appendUniqueString(list []string, v string) []string {
 	}
 	return append(list, v)
 }
-
 
 func sanitizeSnapshot(v any) {
 	switch t := v.(type) {
