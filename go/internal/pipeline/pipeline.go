@@ -91,6 +91,14 @@ type Upstream struct {
 	// SessionCustom is the Catalog-stamped SESSION_HEADER names; nil
 	// falls back to the env read (direct Forward callers).
 	SessionCustom []string
+	// UpstreamModel, when non-empty, is the model name the UPSTREAM knows
+	// this request by (aggregate target's upstream_model): preparePeek
+	// rewrites the decoded ir.Request.Model to it before the encode, so
+	// the wire body (chat/responses/anthropic/gemini body field, plugin
+	// reqJSON) carries the upstream name while the client asked by the
+	// published alias (TS route.model = target.upstreamModel,
+	// lib/router/handle/aggregate.ts routeInGroup).
+	UpstreamModel string
 }
 
 // Pipe forwards normalized requests. It holds no state beyond what each
@@ -204,6 +212,11 @@ func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 	}
 	if strings.Contains(path, "{model}") {
 		model, ok := pathModelFromContext(ctx)
+		if u.UpstreamModel != "" {
+			// aggregate target: the upstream model name wins over the
+			// client's path segment (TS route.model)
+			model, ok = u.UpstreamModel, true
+		}
 		if !ok {
 			return "", fmt.Errorf("pipeline: upstream path still contains {model} placeholder (no model in ctx; set WithPathModel or substitute Upstream.Path)")
 		}

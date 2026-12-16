@@ -71,6 +71,7 @@ func newHeaderTemplateGateway(t *testing.T, fake *headerTemplateFakeUpstream, he
 	t.Cleanup(up.Close)
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
 		ID: "opencode-go", Label: "opencode-go", BaseURL: up.URL, Kind: "responses",
+		Models: `{"items":["m"]}`,
 		Headers: headersJSON,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
@@ -86,10 +87,16 @@ func newHeaderTemplateGateway(t *testing.T, fake *headerTemplateFakeUpstream, he
 		t.Fatalf("seed inference key: %v", err)
 	}
 	upst := pipeline.Upstream{Base: up.URL, Dialect: dialect.DialectResponses}
+	catalog := &pipeline.Catalog{Providers: st, Keys: st}
+	// 发布目录播种（与 cmd/server SeedCatalogAtStartup 同一 Target 口径）：
+	// 平台行的 Models 目录把 "m" 发布到该平台账号的 targets 上。
+	if provs, perr := st.ListProviders(ctx); perr == nil {
+		catalog.SetSeededPublished(map[string][]pipeline.Target{"m": catalog.TargetsForProviders(ctx, provs)})
+	}
 	srv := &Server{
 		Pipe:            &pipeline.Pipe{Upstream: upst},
 		Upstream:        upst,
-		Routing:         &pipeline.Catalog{Providers: st, Keys: st},
+		Routing:         catalog,
 		RoutingSelector: pipeline.DefaultRoutingSelector(),
 	}
 	gw := httptest.NewServer(srv.Handler())

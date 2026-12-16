@@ -108,6 +108,11 @@ type Server struct {
 	// catalogue (admin's ListModels over store-seeded rows). Nil →
 	// the honest empty list.
 	Models         ModelsLister
+	// AggregateModels, when set, serves the root GET /v1/models from the
+	// published aggregate models (TS serveModels aggregateEntries →
+	// aggregateOpenAI/anthropic shapes — models_aggregate.go). Nil → the
+	// root listing falls to the empty-list/404 rule on DirectoryEmpty.
+	AggregateModels AggregateCatalogLister
 	RoutingSelector routing.Selector
 	AdminToken string
 	// PanelDist, when non-empty, is the built panel directory (web/dist)
@@ -178,31 +183,6 @@ func publishedModel(body []byte) string {
 	return probe.Model
 }
 
-// routedTarget resolves the published name to candidates. ok=false
-// (no catalog, no candidates, resolution error) means the caller
-// stays on the static path.
-func (s *Server) routedCandidates(ctx context.Context, body []byte) ([]routing.Candidate, bool) {
-	return s.routedCandidatesFor(ctx, publishedModel(body))
-}
-
-// routedCandidatesFor is routedCandidates with the published name
-// already known: the gemini entries supply the path {model} segment
-// (the gemini body has no model field — its decoder only reads
-// body["model"], pipeline.go upstreamPath note). Everything else is
-// identical: resolution failure still falls back to the static path.
-func (s *Server) routedCandidatesFor(ctx context.Context, published string) ([]routing.Candidate, bool) {
-	if s.Routing == nil {
-		return nil, false
-	}
-	cands, err := s.Routing.Candidates(ctx, published)
-	if err != nil || len(cands) == 0 {
-		if err != nil {
-			s.logger().Warn("routing: catalog resolution failed, static fallback", "error", err.Error())
-		}
-		return nil, false
-	}
-	return cands, true
-}
 
 func (s *Server) targetOf(c routing.Candidate) pipeline.Target {
 	if t, ok := c.Payload.(pipeline.Target); ok {
@@ -224,7 +204,7 @@ func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(requestLogger(s.logger()))
 	r.Get("/health", s.health)
-	r.Get("/v1/models", s.models)
+	r.Get("/v1/models", s.modelsRoot)
 	r.Post("/v1/chat/completions", s.forward(dialect.DialectChat))
 	r.Post("/v1/responses", s.forward(dialect.DialectResponses))
 	// Family-prefixed bases (opencode inference API shape,
@@ -330,6 +310,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeErr(w http.ResponseWriter, status int, typ, msg string) {
 	writeJSON(w, status, map[string]any{
 		"error": map[string]string{"type": typ, "message": msg},
+	})
+}
+
+// writeUnknownModel mirrors TS root-route unknown-model shape:
+// 404 + invalid_request_error. No static fallback is attempted when
+// routing is configured.
+func writeUnknownModel(w http.ResponseWriter, model string) {
+	writeJSON(w, http.StatusNotFound, map[string]any{
+		"error": map[string]string{
+			"type":    "invalid_request_error",
+			"message": "model not found: " + model,
+		},
 	})
 }
 
@@ -668,19 +660,65 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 		if opt.forceStream != nil {
 			stream = *opt.forceStream
 		}
-		routed := func() ([]routing.Candidate, bool) {
+		var (
+			cands      []routing.Candidate
+			hasRouting bool
+			modelName  string
+			sel        routing.Selector
+		)
+		if s.Routing != nil {
+			hasRouting = true
 			if opt.published != nil {
-				return s.routedCandidatesFor(ctx, *opt.published)
+				modelName = *opt.published
+			} else {
+				modelName = publishedModel(body)
 			}
-			return s.routedCandidates(ctx, body)
+			resolved, rerr := s.Routing.Resolve(ctx, modelName)
+			if rerr != nil {
+				if errors.Is(rerr, pipeline.ErrUnknownModel) {
+					writeUnknownModel(w, modelName)
+					return
+				}
+				s.logger().Warn("routing: catalog resolution failed", "model", modelName, "error", rerr.Error())
+				writeErr(w, http.StatusBadGateway, "api_error", "resolve model: "+rerr.Error())
+				return
+			}
+			cands = resolved.Candidates
+			// Strategy selection (TS handle/aggregate.ts): single = the
+			// heaviest target only; fallback = weight order, every failure
+			// degrades; balance = per-session rendezvous — with no session
+			// id there is no stickiness, so the request is refused before
+			// any upstream round trip (400). Catalog/seeded targets carry
+			// no strategy and keep the assembled selector.
+			switch resolved.Strategy {
+			case "single":
+				sel = routing.Selector{Order: routing.OrderSingle, Affinity: routing.AffinityOff}
+			case "fallback":
+				sel = pipeline.DefaultRoutingSelector()
+			case "balance":
+				key, ok := s.Routing.SessionKeyOf(ctx, r.Header, body)
+				if !ok {
+					writeJSON(w, http.StatusBadRequest, map[string]any{
+						"error": map[string]string{
+							"type":    "invalid_request_error",
+							"message": "model " + modelName + " requires a session id",
+						},
+						"hint": balanceSessionHint(),
+					})
+					return
+				}
+				sel = routing.Selector{Order: routing.OrderBalance, Affinity: routing.AffinitySessionKey(key), Degrade: routing.RootDegradeAll}
+			default:
+				sel = s.routingSelector()
+			}
 		}
 
 		if !stream {
 			var events []ir.Event
 			var diags []ir.ConversionDiagnostic
 			var ferr error
-			if cands, ok := routed(); ok {
-				_, ferr = routing.Select(cands, s.routingSelector(), func(c routing.Candidate) (struct{}, error) {
+			if hasRouting {
+				_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 					t := s.targetOf(c)
 					runCtx := pipeline.WithTarget(ctx, t)
 					if t.UsePlugin(pipe.Host) {
@@ -719,22 +757,22 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			return
 		}
 
-		s.forwardStream(w, r, clientDialect, body, up, pipe, ctx, routed)
+		s.forwardStream(w, r, clientDialect, body, up, pipe, ctx, cands, hasRouting, sel)
 	}
 }
 
-// forwardStream implements the Streaming branch of forward. routed
-// resolves the published model to candidates (body-peeled for the
-// classic entries, path-supplied for gemini) — identical semantics
-// to the non-stream branch's inline resolution.
-func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDialect dialect.Dialect, body []byte, up pipeline.Upstream, pipe *pipeline.Pipe, ctx context.Context, routed func() ([]routing.Candidate, bool)) {
+// forwardStream implements the Streaming branch of forward. When routing
+// is configured, cands/hasRouting carry the pre-resolved catalog
+// candidates (unknown-model errors are rejected before this call).
+// When routing is not configured, the static env upstream is used.
+func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDialect dialect.Dialect, body []byte, up pipeline.Upstream, pipe *pipeline.Pipe, ctx context.Context, cands []routing.Candidate, hasRouting bool, sel routing.Selector) {
 	log := s.logger()
 	events := make(chan ir.Event, 16)
 	errCh := make(chan error, 1)
 	go func() {
 		var ferr error
-		if cands, ok := routed(); ok {
-			_, ferr = routing.Select(cands, s.routingSelector(), func(c routing.Candidate) (struct{}, error) {
+		if hasRouting {
+			_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 				t := s.targetOf(c)
 				runCtx := pipeline.WithTarget(ctx, t)
 				sink := func(ev ir.Event) error {

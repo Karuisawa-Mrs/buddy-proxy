@@ -689,6 +689,7 @@ func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
 	now := time.Now()
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
 		ID: "opencode-go", Label: "opencode-go", BaseURL: up.URL, Kind: "responses",
+		Models:      `{"items":["m"]}`,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed platform: %v", err)
@@ -719,10 +720,15 @@ func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
 	}
 
 	upst := pipeline.Upstream{Base: up.URL, Dialect: dialect.DialectResponses}
+	catalog := &pipeline.Catalog{Providers: st, Hooks: host, Keys: st}
+	// 发布目录播种（与 cmd/server SeedCatalogAtStartup 同一 Target 口径）。
+	if provs, perr := st.ListProviders(ctx); perr == nil {
+		catalog.SetSeededPublished(map[string][]pipeline.Target{"m": catalog.TargetsForProviders(ctx, provs)})
+	}
 	srv := &Server{
 		Pipe:            &pipeline.Pipe{Upstream: upst, Host: host},
 		Upstream:        upst,
-		Routing:         &pipeline.Catalog{Providers: st, Hooks: host, Keys: st},
+		Routing:         catalog,
 		RoutingSelector: pipeline.DefaultRoutingSelector(),
 	}
 	gw := httptest.NewServer(srv.Handler())

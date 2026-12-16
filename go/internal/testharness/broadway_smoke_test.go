@@ -547,6 +547,7 @@ func TestSmokePluginForwardSelfFetch(t *testing.T) {
 		now := time.Now()
 		if err := st.InsertPlatform(ctx, store.PlatformRow{
 			ID: "gap1fake", Label: "GAP1 fake", BaseURL: up.URL(), Kind: "openai",
+			Models: `{"items":["m"]}`,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed platform: %v", err)
@@ -595,6 +596,7 @@ func TestSmokeNoPluginPlatformUsesStaticForward(t *testing.T) {
 		now := time.Now()
 		if err := st.InsertPlatform(ctx, store.PlatformRow{
 			ID: "noplug", Label: "no plugin", BaseURL: up.URL(), Kind: "openai",
+			Models: `{"items":["m"]}`,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed platform: %v", err)
@@ -645,12 +647,14 @@ func TestSmokeBinaryExpiryFirstReorders(t *testing.T) {
 		// 两账号各一个平台行（同 policy），地址各落各行。
 		if err := st.InsertPlatform(ctx, store.PlatformRow{
 			ID: "expplat-late", Label: "expiry late", BaseURL: late.URL(), Kind: "openai",
+			Models: `{"items":["m"]}`,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed late platform: %v", err)
 		}
 		if err := st.InsertPlatform(ctx, store.PlatformRow{
 			ID: "expplat-early", Label: "expiry early", BaseURL: early.URL(), Kind: "openai",
+			Models: `{"items":["m"]}`,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed early platform: %v", err)

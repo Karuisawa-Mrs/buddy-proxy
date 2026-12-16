@@ -158,6 +158,11 @@ type Target struct {
 	Path       string
 	APIKey     string
 	Weight     int
+	// UpstreamModel is the aggregate target's upstream_model: the name the
+	// upstream platform knows this published alias by. Non-empty makes the
+	// forward rewrite the request's model to it (TS route.model =
+	// target.upstreamModel); empty forwards the client's name verbatim.
+	UpstreamModel string
 	// Headers is the platform row's header templates, parsed from
 	// platform.headers at Catalog construction time (TS
 	// template?.headers). Nil = no platform row (env fallback).
@@ -221,7 +226,7 @@ func (t Target) UsePlugin(host PluginHost) bool {
 // Upstream renders the static-forward shape of this target, borrowing
 // the client from def when the target carries none.
 func (t Target) Upstream(def Upstream) Upstream {
-	u := Upstream{Base: t.BaseURL, Dialect: t.Dialect, Path: t.Path, APIKey: t.APIKey, Client: def.Client,
+	u := Upstream{Base: t.BaseURL, Dialect: t.Dialect, Path: t.Path, APIKey: t.APIKey, Client: def.Client, UpstreamModel: t.UpstreamModel,
 		Forwarded: def.Forwarded, Headers: t.Headers, PlatformID: t.PlatformID, PlatformLabel: t.PlatformLabel, AccountID: t.AccountID, SessionCustom: t.SessionCustom}
 	if u.Dialect == "" {
 		u.Dialect = def.Dialect
@@ -342,6 +347,15 @@ type Catalog struct {
 	// and stamp it onto every Target — the forward path must not re-read
 	// env per request. Nil → env-only resolution.
 	Config   ConfigReader
+	// Aggregates, when set, reads the published-model tables
+	// (aggregate_model/aggregate_target — TS aggregateModels()).
+	// *store.Store satisfies it; main.go passes the store. Nil → no
+	// aggregate lookup (static Published + seeded + env-only resolution).
+	Aggregates AggregateLister
+	// Platforms, when set, answers whether the store-backed platform
+	// directory has rows (env-only fallback + root /v1/models empty-list
+	// detection). *store.Store satisfies it.
+	Platforms PlatformLister
 	Fallback *Target
 }
 
@@ -411,34 +425,188 @@ func targetsToCandidates(targets []Target) []routing.Candidate {
 	return out
 }
 
-// Candidates builds the candidate list for one published name.
-// Read-only: provider rows are listed fresh per call so account
-// enable/weight changes apply without restart.
-func (c *Catalog) Candidates(ctx context.Context, published string) ([]routing.Candidate, error) {
+// ErrUnknownModel is returned when a published model name cannot be
+// resolved by the catalog. Callers (httpapi) must surface it as a
+// client error, not as an upstream/static fallback.
+var ErrUnknownModel = errors.New("pipeline: unknown model")
+
+// Resolved is one catalog resolution: the candidates in try-order plus,
+// when the name is a published aggregate model, the strategy that
+// governs their selection (TS AggregateEntry.strategy). Strategy is
+// empty for catalog/seeded/static targets — the caller keeps its own
+// assembled selector for those.
+type Resolved struct {
+	Candidates []routing.Candidate
+	Strategy   string
+}
+
+// AggregateLister is the published-model read face this slice needs
+// (aggregate_model + aggregate_target, TS aggregateModels()).
+// *store.Store satisfies it.
+type AggregateLister interface {
+	ListAggregateModels(ctx context.Context) ([]store.AggregateModelRow, error)
+	GetAggregateModel(ctx context.Context, id string) (store.AggregateModelRow, bool, error)
+}
+
+// PlatformLister is the platform-directory read face used for the
+// env-only detection (no platform rows = nothing directory-published).
+// *store.Store satisfies it.
+type PlatformLister interface {
+	ListPlatforms(ctx context.Context) ([]store.PlatformRow, error)
+}
+
+// Resolve builds the candidate list for one published name, with the
+// aggregate strategy when the name is a published aggregate model.
+//
+// Precedence: static Published (exact assembly wiring) -> aggregate
+// model (enabled, with reachable targets — TS root-route published
+// source) -> seeded map (platform directory: platform ids + model
+// names) -> platform-prefix form -> the single env fallback target in
+// the pure-env shape (below). Unknown names return ErrUnknownModel.
+//
+// The env fallback fires in exactly one case (2026-12-15 口径): nothing
+// is published anywhere AND there is no store-backed directory — no
+// Providers at all, or a store whose platform table is empty. A catalog
+// with a real directory never falls back: an unknown model is a client
+// error (404), never a silent route to the env upstream. This
+// intentionally does NOT fall back to "all providers" — that would
+// silently route an unknown model to an arbitrary upstream.
+func (c *Catalog) Resolve(ctx context.Context, published string) (Resolved, error) {
 	if c == nil {
-		return nil, nil
+		return Resolved{}, fmt.Errorf("%w: %q", ErrUnknownModel, published)
 	}
-	if targets, ok := c.publishedOf(published); ok {
-		return targetsToCandidates(targets), nil
+	name := strings.TrimSpace(published)
+	if name == "" {
+		return Resolved{}, fmt.Errorf("%w: %q", ErrUnknownModel, published)
 	}
-	if i := strings.Index(published, "/"); i > 0 {
-		if targets, ok := c.publishedOf(published[:i]); ok {
-			return targetsToCandidates(targets), nil
+	if targets, ok := c.Published[name]; ok && len(targets) > 0 {
+		return Resolved{Candidates: targetsToCandidates(targets)}, nil
+	}
+	if targets, strategy, err := c.aggregateTargets(ctx, name); err != nil {
+		return Resolved{}, err
+	} else if len(targets) > 0 {
+		return Resolved{Candidates: targetsToCandidates(targets), Strategy: strategy}, nil
+	}
+	if targets, ok := c.SeededPublished()[name]; ok && len(targets) > 0 {
+		return Resolved{Candidates: targetsToCandidates(targets)}, nil
+	}
+	if i := strings.Index(name, "/"); i > 0 {
+		if targets, ok := c.publishedOf(name[:i]); ok && len(targets) > 0 {
+			return Resolved{Candidates: targetsToCandidates(targets)}, nil
 		}
 	}
+	if c.Fallback != nil && c.envOnlyRouting(ctx) {
+		return Resolved{Candidates: targetsToCandidates([]Target{*c.Fallback})}, nil
+	}
+	return Resolved{}, fmt.Errorf("%w: %q", ErrUnknownModel, published)
+}
+
+// Candidates is Resolve without the strategy (callers that only need
+// the candidate list).
+func (c *Catalog) Candidates(ctx context.Context, published string) ([]routing.Candidate, error) {
+	r, err := c.Resolve(ctx, published)
+	return r.Candidates, err
+}
+
+// aggregateTargets resolves one published aggregate model to concrete
+// targets: enabled targets whose platform has enabled provider accounts
+// (TargetsForProviders 口径 with a platform filter — TS handle/entry.ts
+// findAggregate with availability.serving). Each target carries the
+// aggregate's upstream_model for the forward-time model rewrite, and
+// the aggregate target's weight (dispatch 口径: target 权重参与排序).
+// A store read failure is a resolution failure — never a fallback.
+func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, string, error) {
+	if c.Aggregates == nil {
+		return nil, "", nil
+	}
+	m, found, err := c.Aggregates.GetAggregateModel(ctx, name)
+	if err != nil {
+		return nil, "", fmt.Errorf("pipeline: aggregate model %q: %w", name, err)
+	}
+	if !found || !m.Enabled {
+		return nil, "", nil
+	}
+	var rows []store.ProviderRow
 	if c.Providers != nil {
-		rows, err := c.Providers.ListProviders(ctx)
+		rows, err = c.Providers.ListProviders(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("pipeline: list providers: %w", err)
-		}
-		if targets := c.TargetsForProviders(ctx, rows); len(targets) > 0 {
-			return targetsToCandidates(targets), nil
+			return nil, "", fmt.Errorf("pipeline: aggregate model %q providers: %w", name, err)
 		}
 	}
-	if c.Fallback != nil {
-		return targetsToCandidates([]Target{*c.Fallback}), nil
+	byPlatform := map[string][]store.ProviderRow{}
+	for _, r := range rows {
+		byPlatform[r.Platform] = append(byPlatform[r.Platform], r)
 	}
-	return nil, nil
+	var targets []Target
+	for _, t := range m.Targets {
+		if !t.Enabled {
+			continue
+		}
+		tgts := c.TargetsForProviders(ctx, byPlatform[t.Group])
+		if len(tgts) == 0 {
+			continue // 平台没有可用账号：这个目标不可达
+		}
+		for i := range tgts {
+			tgts[i].UpstreamModel = t.UpstreamModel
+			if t.Weight > 0 {
+				tgts[i].Weight = int(t.Weight)
+			}
+		}
+		targets = append(targets, tgts...)
+	}
+	return targets, m.Strategy, nil
+}
+
+// envOnlyRouting reports the pure-env shape (2026-12-15 口径, the ONLY
+// case the static env fallback serves): nothing published anywhere and
+// no store-backed directory — no Providers at all, or a store whose
+// platform table is empty. A Providers face that cannot answer the
+// platform question (a bare lister) counts as NOT env-only: fail loud
+// on unknown names instead of silently routing to the env upstream.
+func (c *Catalog) envOnlyRouting(ctx context.Context) bool {
+	if len(c.Published) > 0 || len(c.SeededPublished()) > 0 {
+		return false
+	}
+	if c.Aggregates != nil {
+		if rows, err := c.Aggregates.ListAggregateModels(ctx); err != nil || len(rows) > 0 {
+			return false
+		}
+	}
+	if c.Providers == nil {
+		return true
+	}
+	if c.Platforms == nil {
+		return false
+	}
+	plats, err := c.Platforms.ListPlatforms(ctx)
+	return err == nil && len(plats) == 0
+}
+
+// DirectoryEmpty reports whether the store-backed platform directory
+// has no rows at all (the env-only gateway shape). The root /v1/models
+// keeps the honest empty list in that shape instead of TS's
+// no-published-models 404 — the TS root route has no env mode to be
+// honest about. An unwired Platforms face (nil) also counts as empty: a
+// catalog without the platform face has nothing to list.
+func (c *Catalog) DirectoryEmpty(ctx context.Context) bool {
+	if c == nil || c.Platforms == nil {
+		return true
+	}
+	plats, err := c.Platforms.ListPlatforms(ctx)
+	return err == nil && len(plats) == 0
+}
+
+// SessionKeyOf resolves the request's session id the way extraction
+// does everywhere (built-in chain + SESSION_HEADER custom names, then
+// the body fallbacks) — the balance strategy's rendezvous key
+// (TS extractSessionKey). ok=false means the request carries none.
+func (c *Catalog) SessionKeyOf(ctx context.Context, headers map[string][]string, body []byte) (string, bool) {
+	custom := c.sessionCustomNames(ctx)
+	k, ok := extractSessionKey(headers, body, custom)
+	if !ok {
+		return "", false
+	}
+	return k.ID, true
 }
 // TargetsForProviders builds one Target per enabled provider row —
 // the exact construction Candidates applies to store rows (UsePlugin
@@ -685,6 +853,7 @@ func (p *Pipe) pluginUpstream(ctx context.Context, pluginID string) Upstream {
 		Path:    tgt.Path,
 		APIKey:  tgt.APIKey,
 		Client:  p.Upstream.Client,
+		UpstreamModel: tgt.UpstreamModel,
 	}
 	if m := p.pluginManifest(pluginID); m != nil {
 		if up.Dialect == "" {
@@ -765,6 +934,9 @@ func (p *Pipe) ForwardViaPlugin(ctx context.Context, clientDialect dialect.Diale
 	backfillPathModel(ctx, req)
 	req.Stream = false
 	up := p.pluginUpstream(ctx, pluginID)
+	if up.UpstreamModel != "" && req != nil {
+		req.Model = up.UpstreamModel
+	}
 	if strings.TrimSpace(up.Base) == "" {
 		return 0, nil, diags, fmt.Errorf("pipeline: plugin %q: %w (manifest defaultBaseUrl, routing target and FACADE_UPSTREAM_BASE all empty)", pluginID, errNoUpstream)
 	}
@@ -838,6 +1010,9 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 	backfillPathModel(ctx, req)
 	req.Stream = true
 	up := p.pluginUpstream(ctx, pluginID)
+	if up.UpstreamModel != "" && req != nil {
+		req.Model = up.UpstreamModel
+	}
 	if strings.TrimSpace(up.Base) == "" {
 		return 0, diags, fmt.Errorf("pipeline: plugin %q: %w (manifest defaultBaseUrl, routing target and FACADE_UPSTREAM_BASE all empty)", pluginID, errNoUpstream)
 	}
@@ -1043,6 +1218,12 @@ func (p *Pipe) preparePeek(ctx context.Context, clientDialect dialect.Dialect, b
 		return nil, nil, decDiags, fmt.Errorf("pipeline: decode %s request: %w", clientDialect, err)
 	}
 	backfillPathModel(ctx, req)
+	// Aggregate target rewrite: the upstream knows the model by its own
+	// name, not the published alias (TS route.model). Before the probe and
+	// the encode so every downstream hop sees the upstream model.
+	if up.UpstreamModel != "" && req != nil {
+		req.Model = up.UpstreamModel
+	}
 	if Stream {
 		req.Stream = true
 	}

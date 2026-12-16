@@ -122,6 +122,8 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	catalog := &pipeline.Catalog{Fallback: &fallback}
 	if st != nil {
 		catalog.Providers = st
+		catalog.Platforms = st
+		catalog.Aggregates = st
 	}
 
 	// Plugin host startup assembly （设计 §2.3，顺序固定）:
@@ -190,6 +192,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		Upstream:        up,
 		Routing:         catalog,
 		Models:          modelsListerOf(svc),
+		AggregateModels: aggregateListerOf(svc),
 		AdminToken:      token,
 		PanelDist:       panelDistDir(),
 		RoutingSelector: routingSelectorOf(st, log),
@@ -384,6 +387,37 @@ func claimIntervalOf(st *store.Store) time.Duration {
 // modelsListerOf adapts admin's ListModels onto httpapi's
 // ModelsLister face (admin.PublishedModelInfo → httpapi.ModelInfo 按
 // 字段搬；Traits 是 map[string]any 同型）。svc 为 nil 时回答 nil。
+// aggregateListerOf adapts admin's aggregate catalog read face onto
+// httpapi's AggregateCatalogLister (root /v1/models published models).
+type aggregateListerAdapter struct {
+	svc interface {
+		ListAggregateCatalog(context.Context) []admin.AggregateCatalogEntry
+	}
+}
+
+func aggregateListerOf(svc interface {
+	ListAggregateCatalog(context.Context) []admin.AggregateCatalogEntry
+}) httpapi.AggregateCatalogLister {
+	if svc == nil {
+		return nil
+	}
+	return aggregateListerAdapter{svc: svc}
+}
+
+func (a aggregateListerAdapter) ListAggregateCatalog(ctx context.Context) []httpapi.AggregateCatalogEntry {
+	raw := a.svc.ListAggregateCatalog(ctx)
+	out := make([]httpapi.AggregateCatalogEntry, 0, len(raw))
+	for _, e := range raw {
+		out = append(out, httpapi.AggregateCatalogEntry{
+			ID: e.ID, Display: e.Display, OwnedBy: e.OwnedBy, Created: e.Created,
+			Reasoning: e.Reasoning, ToolCall: e.ToolCall,
+			ContextWindow: e.ContextWindow, MaxOutputTokens: e.MaxOutputTokens,
+			Efforts: e.Efforts, ModalitiesIn: e.ModalitiesIn, ModalitiesOut: e.ModalitiesOut,
+		})
+	}
+	return out
+}
+
 type modelsListerAdapter struct{ svc interface{ ListSeededModels(context.Context) []admin.PublishedModelInfo } }
 
 func modelsListerOf(svc interface{ ListSeededModels(context.Context) []admin.PublishedModelInfo }) httpapi.ModelsLister {
