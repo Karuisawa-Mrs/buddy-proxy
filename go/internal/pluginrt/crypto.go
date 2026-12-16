@@ -1,12 +1,21 @@
 package pluginrt
 
 // host.crypto primitives used by plugins that build their own upstream
-// request signatures (qoder/minimax/intern-ai COSY requests): RSA-PKCS1v15
-// encryption returned as base64 and AES-128-CBC encryption returned as base64.
-// These mirror the plugin-facing contract documented in the plugins themselves
-// (host.crypto.encryptSecret(pem, plaintext), host.crypto.aes128CbcEncrypt(key,
-// iv, plaintext)); both are pure host-side cryptographic operations and carry
-// no network access.
+// request signatures and OAuth PKCE pairs (qoder/minimax/intern-ai COSY
+// requests, qoder/minimax/sensenova PKCE): RSA-PKCS1v15 encryption returned
+// as base64, AES-128-CBC encryption returned as base64, SHA-256 of a text
+// returned as unpadded base64url, and n random bytes returned as unpadded
+// base64url. These mirror the plugin-facing contract documented in the
+// plugins themselves (host.crypto.encryptSecret(pem, plaintext),
+// host.crypto.aes128CbcEncrypt(key, iv, plaintext), host.crypto.sha256(text),
+// host.crypto.randomBytes(n)); all are pure host-side cryptographic
+// operations and carry no network access.
+//
+// Why base64url strings for sha256/randomBytes: the plugin consumers accept
+// different shapes (qoder/minimax parse hex/base64url/bytes; workbuddy
+// decodes base64url; sensenova calls .toString("base64url") on the returned
+// value, which a JS string returns unchanged) — unpadded base64url satisfies
+// all of them and is exactly the PKCE S256 encoding.
 
 import (
 	"bytes"
@@ -14,6 +23,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -66,4 +76,25 @@ func cryptoAES128CBCEncrypt(key, iv, plain string) (string, error) {
 	out := make([]byte, len(padded))
 	cipher.NewCBCEncrypter(block, []byte(iv)).CryptBlocks(out, padded)
 	return base64.StdEncoding.EncodeToString(out), nil
+}
+
+// cryptoSHA256 returns the SHA-256 digest of text encoded as unpadded
+// base64url (the RFC 7636 S256 challenge encoding).
+func cryptoSHA256(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// cryptoRandomBytes returns n cryptographically random bytes encoded as
+// unpadded base64url (charset is RFC 7636 unreserved, so the string is a
+// valid PKCE verifier / device salt directly).
+func cryptoRandomBytes(n int) (string, error) {
+	if n <= 0 || n > 4096 {
+		return "", fmt.Errorf("host.crypto.randomBytes: length out of range: %d", n)
+	}
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("host.crypto.randomBytes: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }

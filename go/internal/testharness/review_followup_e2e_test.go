@@ -290,3 +290,42 @@ func TestE2EReviewClientLabelAndUpstreamModelPrefix(t *testing.T) {
 		}
 	})
 }
+
+// TestE2EReviewCachedTokensAnthropicDirect pins the Anthropic input_tokens
+// 口径 on the direct Anthropic path: input_tokens excludes cache, so
+// prompt_tokens = input + cache_read + cache_creation.
+func TestE2EReviewCachedTokensAnthropicDirect(t *testing.T) {
+	const anthBody = `{"id":"msg_c","type":"message","role":"assistant","model":"claude-x","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":3,"cache_read_input_tokens":5,"cache_creation_input_tokens":2}}`
+	up := fakeupstream.StartWithHandler(t, func(req fakeupstream.CapturedRequest) *fakeupstream.Response {
+		return &fakeupstream.Response{Status: 200, Body: anthBody}
+	})
+	dataDir := t.TempDir()
+	e2eSeedPlatforms(t, dataDir, []e2ePlatform{
+		{id: "plat-anth", kind: "anthropic", baseURL: up.URL(), models: `{"items":["seed-a"]}`},
+	}, func(ctx context.Context, st *store.Store) {
+		e2eSaveAggregate(t, ctx, st, "alias-anth", "Alias Anth", "single", []store.AggregateTargetRow{
+			{Group: "plat-anth", UpstreamModel: "up-anth", Weight: 10, Enabled: true},
+		})
+	})
+	gw := e2eGateway(t, dataDir, map[string]string{})
+	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/v1/chat/completions", usageChatReq("alias-anth"), nil)
+	if status != http.StatusOK {
+		t.Fatalf("POST cached anth alias = %d (%s), want 200", status, body)
+	}
+	usagePinRead(t, dataDir, func(ctx context.Context, st *store.Store) {
+		evs := usagePinListEvents(t, st)
+		if len(evs) != 1 {
+			t.Fatalf("usage_event rows = %d, want 1", len(evs))
+		}
+		if evs[0].PromptTokens != 17 || evs[0].CompletionTokens != 3 || !evs[0].Ok {
+			t.Fatalf("anthropic cached usage_event = %+v, want prompt_tokens=17 (10+5+2) completion=3 ok=true", evs[0])
+		}
+		if evs[0].Client != "Anthropic 兼容" {
+			t.Fatalf("anthropic client = %q, want anthropic kind label", evs[0].Client)
+		}
+		aggs := usagePinListAgg(t, st)
+		if len(aggs) != 1 || aggs[0].PromptTokens != 17 || aggs[0].CompletionTokens != 3 {
+			t.Fatalf("anthropic aggregate_usage = %+v, want prompt=17 completion=3", aggs)
+		}
+	})
+}

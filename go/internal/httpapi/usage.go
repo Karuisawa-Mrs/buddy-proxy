@@ -70,6 +70,29 @@ func isAnthropicDialect(d dialect.Dialect) bool {
 	return d == dialect.DialectAnthropic
 }
 
+// anthropicUsage selects the input-token口径 by the upstream's real usage
+// shape, not just the wire dialect: Anthropic's input_tokens EXCLUDES
+// cache_read/cache_creation input, while OpenAI/Responses/Gemini prompt
+// totals already INCLUDE the cached subset. The wire dialect alone misses
+// simulated-client plugins: minimax and zcode decode their Anthropic-shaped
+// upstream usage (input_tokens + cache_read_input_tokens +
+// cache_creation_input_tokens) while the pipeline maps their target to
+// DialectChat; qoder/workbuddy decode OpenAI prompt_tokens (cached subset
+// included) and stay on the total口径. PluginID/PlatformKind are checked
+// alongside the dialect so both routed plugin targets and direct ones agree.
+func anthropicUsage(pluginID, platformKind string, d dialect.Dialect) bool {
+	if isAnthropicDialect(d) {
+		return true
+	}
+	for _, id := range []string{pluginID, platformKind} {
+		switch strings.ToLower(strings.TrimSpace(id)) {
+		case "minimax", "zcode":
+			return true
+		}
+	}
+	return false
+}
+
 func (t *tokenTotals) observe(ev ir.Event) {
 	if ev.Kind != ir.KUsage {
 		return
@@ -236,10 +259,12 @@ func staticUsageTarget(up pipeline.Upstream) pipeline.Target {
 // recordAttempt see the upstream status/body while Error() surfaces the
 // plugin's message for the usage row error column.
 type pluginForwardError struct {
-	message  string
-	status   int
-	queued   bool
-	upstream *pipeline.UpstreamError
+	message         string
+	status          int
+	queued          bool
+	upstreamStatus  int
+	upstreamMessage string
+	upstream        *pipeline.UpstreamError
 }
 
 func (e *pluginForwardError) Error() string { return e.message }
@@ -249,8 +274,10 @@ func (e *pluginForwardError) Unwrap() error { return e.upstream }
 // returned status and emitted events. A 2xx status with no KError event is a
 // success; any non-2xx status, a queued KError (Code "queued"/10605) or an
 // upstreamError KError (e.g. qoder business error envelope on a 200 status)
-// becomes a failure error for routing/accounting/health while the caller still
-// keeps the emitted events for the existing client response path.
+// becomes a failure error for routing/accounting/health. The error unwraps
+// to an *UpstreamError whose status/body the client-facing error path returns
+// (non-stream) while a streaming call that already emitted events keeps its
+// KError event presentation and still records the failure.
 func pluginForwardFailure(status int, events []ir.Event) error {
 	var kerr *ir.Event
 	for i := range events {
@@ -269,20 +296,30 @@ func pluginForwardFailure(status int, events []ir.Event) error {
 		}
 		msg := fmt.Sprintf("plugin forward failed with status %d", st)
 		return &pluginForwardError{
-			message:  msg,
-			status:   st,
-			upstream: &pipeline.UpstreamError{Status: st, Body: []byte(msg)},
+			message:         msg,
+			status:          st,
+			upstreamStatus:  st,
+			upstreamMessage: msg,
+			upstream:        &pipeline.UpstreamError{Status: st, Body: pluginErrorBody("api_error", msg)},
 		}
 	}
-	st := kerr.Status
-	if status < 200 || status >= 300 {
+	// A KError event is a failure even when the transport status is 2xx (a
+	// 200 business-error envelope, e.g. WorkBuddy code 11128): prefer the
+	// KError's own legal failure status; only fall back to the transport
+	// status when the KError carried none (or a 2xx that cannot describe a
+	// failure). A 200 (or 0) failure is normalized to 502 so accounting and
+	// routing never record a failed forward as a success.
+	st := 0
+	if kerr.Status > 0 && !(kerr.Status >= 200 && kerr.Status < 300) {
+		st = kerr.Status
+	} else if status > 0 && !(status >= 200 && status < 300) {
 		st = status
 	}
 	if st <= 0 {
 		st = 502
 	}
 	queued := strings.EqualFold(kerr.Code, "queued") || kerr.Code == "10605"
-	body := []byte(kerr.Text)
+	var body []byte
 	if queued {
 		// Encode the queue marker in the synthetic upstream body so
 		// pipeline.IsQueuedFailure and outcomeKindOf classify it as "queued".
@@ -292,13 +329,48 @@ func pluginForwardFailure(status int, events []ir.Event) error {
 			"queued":  true,
 		})
 		body = b
+	} else {
+		body = pluginErrorBody(kerr.Code, kerr.Text)
+	}
+	// Keep the plugin/upstream's own answer as the usage row's upstream
+	// facts even when the attempt status had to be normalized (200 → 502).
+	upstreamStatus := kerr.Status
+	if upstreamStatus <= 0 {
+		upstreamStatus = status
+	}
+	if upstreamStatus <= 0 {
+		upstreamStatus = st
+	}
+	msg := kerr.Text
+	if msg == "" {
+		msg = fmt.Sprintf("plugin forward failed with status %d", st)
 	}
 	return &pluginForwardError{
-		message:  kerr.Text,
-		status:   st,
-		queued:   queued,
-		upstream: &pipeline.UpstreamError{Status: st, Body: body},
+		message:         msg,
+		status:          st,
+		queued:          queued,
+		upstreamStatus:  upstreamStatus,
+		upstreamMessage: kerr.Text,
+		upstream:        &pipeline.UpstreamError{Status: st, Body: body},
 	}
+}
+
+// pluginErrorBody renders a plugin failure's client error body in the
+// gateway's standard error envelope.
+func pluginErrorBody(code, msg string) []byte {
+	if strings.TrimSpace(code) == "" {
+		code = "api_error"
+	}
+	if msg == "" {
+		msg = "plugin forward failed"
+	}
+	b, err := json.Marshal(map[string]any{
+		"error": map[string]string{"type": code, "message": msg},
+	})
+	if err != nil {
+		return []byte(msg)
+	}
+	return b
 }
 
 // recordAttempt writes one usage_event row for one root-target attempt and,
@@ -354,11 +426,19 @@ func (s *Server) recordAttempt(ctx context.Context, meta usageMeta, t pipeline.T
 	}
 	upstreamStatus := 0
 	upstreamMessage := ""
-	var ue *pipeline.UpstreamError
-	if errors.As(err, &ue) && ue != nil {
-		upstreamStatus = ue.Status
-		if len(ue.Body) > 0 {
-			upstreamMessage = clipRunes(strings.TrimSpace(string(ue.Body)), 400)
+	var pfe *pluginForwardError
+	if errors.As(err, &pfe) {
+		upstreamStatus = pfe.upstreamStatus
+		if msg := strings.TrimSpace(pfe.upstreamMessage); msg != "" {
+			upstreamMessage = clipRunes(msg, 400)
+		}
+	} else {
+		var ue *pipeline.UpstreamError
+		if errors.As(err, &ue) && ue != nil {
+			upstreamStatus = ue.Status
+			if len(ue.Body) > 0 {
+				upstreamMessage = clipRunes(strings.TrimSpace(string(ue.Body)), 400)
+			}
 		}
 	}
 	// client is TS kind?.label ?? route.platform: the platform row's kind

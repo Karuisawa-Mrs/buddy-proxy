@@ -1444,7 +1444,7 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 						}
 						if len(evs) > 0 {
 							events = pipeline.ApplyLabel(evs, at.Label)
-							tokens = tokensOfEventsFor(evs, isAnthropicDialect(at.Dialect))
+							tokens = tokensOfEventsFor(evs, anthropicUsage(at.PluginID, at.PlatformKind, at.Dialect))
 						}
 						if err != nil {
 							return pipeline.TagFailure(err)
@@ -1474,18 +1474,12 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			}
 			logDiags(log, clientDialect, up.Dialect, diags)
 			if ferr != nil {
-				var pfe *pluginForwardError
-				if !(errors.As(ferr, &pfe) && len(events) > 0) {
-					if me, ok := modelErrorOf(ferr); ok {
-						writeModelError(w, me)
-						return
-					}
-					s.writeForwardErr(w, ferr)
+				if me, ok := modelErrorOf(ferr); ok {
+					writeModelError(w, me)
 					return
 				}
-				// Plugin forward failed after emitting KError events: keep the
-				// pre-existing client rendering of those events; accounting and
-				// /health already recorded the failure above.
+				s.writeForwardErr(w, ferr)
+				return
 			}
 			enc := dialect.NewEncoder(clientDialect)
 			out, encDiags, err := enc.EncodeResponse(events)
@@ -1535,7 +1529,7 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 					} else if at.Group != "" {
 						lastPlatform = at.Group
 					}
-					tokens = tokenTotals{anthropic: isAnthropicDialect(at.Dialect)}
+					tokens = tokenTotals{anthropic: anthropicUsage(at.PluginID, at.PlatformKind, at.Dialect)}
 					var kerrs []ir.Event
 					runCtx := pipeline.WithTarget(ctx, at)
 					sink := func(ev ir.Event) error {

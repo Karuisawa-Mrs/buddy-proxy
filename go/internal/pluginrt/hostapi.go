@@ -112,6 +112,24 @@ func (h *Host) hostObject(c *callHolder) map[string]any {
 				}
 				return moejs.String(out), nil
 			}),
+			"sha256": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				t := moejs.Arg(args, 0)
+				if !t.IsString() {
+					return moejs.Null(), errors.New("host.crypto.sha256: text string required")
+				}
+				return moejs.String(cryptoSHA256(t.AsString().GoString())), nil
+			}),
+			"randomBytes": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				nArg := moejs.Arg(args, 0)
+				if !nArg.IsNumber() {
+					return moejs.Null(), errors.New("host.crypto.randomBytes: byte count number required")
+				}
+				out, err := cryptoRandomBytes(int(nArg.AsNumber()))
+				if err != nil {
+					return moejs.Null(), err
+				}
+				return moejs.String(out), nil
+			}),
 		},
 		"log": map[string]any{
 			"debug": c.logFn("debug"),

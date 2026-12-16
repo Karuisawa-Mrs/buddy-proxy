@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -320,6 +321,25 @@ func TestPluginForwardFailureBridge(t *testing.T) {
 	if err := pluginForwardFailure(500, nil); err == nil || usageStatusOf(err) != 500 {
 		t.Fatalf("500 plugin forward = %v (status %d), want failure at 500", err, usageStatusOf(err))
 	}
+	// KError Status=200 business envelope is a failure: attempt status is
+	// normalized to 502 while the upstream fact (200) is preserved for usage.
+	envErr := pluginForwardFailure(200, []ir.Event{{Kind: ir.KError, Code: "11128", Status: 200, Text: "upstream rejected the request"}})
+	var pfe *pluginForwardError
+	if envErr == nil || usageStatusOf(envErr) != 502 || !errors.As(envErr, &pfe) || pfe.upstreamStatus != 200 || pfe.upstreamMessage != "upstream rejected the request" {
+		t.Fatalf("200-envelope plugin failure = %v (status %d, pfe %+v), want failure 502 with upstream fact 200/message", envErr, usageStatusOf(envErr), pfe)
+	}
+	// A legal KError status wins over the transport status; a non-2xx
+	// transport status never overrides a more accurate plugin status.
+	if got := usageStatusOf(pluginForwardFailure(200, []ir.Event{{Kind: ir.KError, Code: "rate_limit_error", Status: 429, Text: "too many"}})); got != 429 {
+		t.Fatalf("KError 429 over transport 200 = %d, want 429", got)
+	}
+	if got := usageStatusOf(pluginForwardFailure(500, []ir.Event{{Kind: ir.KError, Code: "no_balance", Status: 402, Text: "no credits"}})); got != 402 {
+		t.Fatalf("KError 402 over transport 500 = %d, want 402", got)
+	}
+	// KError status missing (<=0) falls back to the transport status.
+	if got := usageStatusOf(pluginForwardFailure(403, []ir.Event{{Kind: ir.KError, Code: "permission_error", Text: "denied"}})); got != 403 {
+		t.Fatalf("KError without status + transport 403 = %d, want 403", got)
+	}
 }
 
 type captureUsage struct {
@@ -536,16 +556,23 @@ func TestQoderPluginForwardQueuedHealthAndUsage(t *testing.T) {
 	if state, _, _ := healthStateOf(t, gw.URL, "qplat"); state != "ready" {
 		t.Fatalf("baseline state = %q, want ready", state)
 	}
-	if _, _ = post(); false {
-		// first queued request: client keeps the KError-event reply (200), accounting is failure
-	}
 	status, body := post()
-	if status != http.StatusOK || !strings.Contains(body, "排队") {
-		t.Fatalf("queued request = %d (%s), want preserved KError reply 200 with queue text", status, body)
+	if status != http.StatusTooManyRequests || !strings.Contains(body, "排队") {
+		t.Fatalf("queued request = %d (%s), want 429 failure with queue text", status, body)
+	}
+	if len(usage.rows) != 1 {
+		t.Fatalf("usage rows after first queued request = %d, want 1", len(usage.rows))
+	}
+	first := usage.rows[0]
+	if first.Ok || first.Status != 429 || first.UpstreamStatus != 429 || first.Error == "" {
+		t.Fatalf("first queued usage row = %+v, want failed status 429/upstream 429/error", first)
 	}
 	status, body = post()
-	if status != http.StatusOK || !strings.Contains(body, "排队") {
-		t.Fatalf("second queued request = %d (%s), want 200 queue reply", status, body)
+	if status != http.StatusTooManyRequests || !strings.Contains(body, "排队") {
+		t.Fatalf("second queued request = %d (%s), want 429 queue reply", status, body)
+	}
+	if len(usage.rows) < 2 {
+		t.Fatalf("usage rows = %d, want >=2", len(usage.rows))
 	}
 	if len(usage.rows) < 2 {
 		t.Fatalf("usage rows = %d, want >=2", len(usage.rows))

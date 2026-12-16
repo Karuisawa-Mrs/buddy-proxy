@@ -64,38 +64,33 @@ func usagePinWrite(t *testing.T, dir string, fn func(ctx context.Context, st *st
 }
 
 type usageEventFact struct {
-	UpstreamID      string
-	UpstreamModel   string
-	AgentModel      string
-	Agent           string
-	SessionID       string
-	Client          string
-	Ok              bool
-	Status          int64
-	PromptTokens    int64
+	UpstreamID       string
+	UpstreamModel    string
+	AgentModel       string
+	Agent            string
+	SessionID        string
+	Client           string
+	Ok               bool
+	Status           int64
+	PromptTokens     int64
 	CompletionTokens int64
-	ReasoningTokens int64
-	Error           string
-	UpstreamStatus  int64
-	UpstreamMessage string
+	ReasoningTokens  int64
+	Error            string
+	UpstreamStatus   int64
+	UpstreamMessage  string
 }
 
 func usageEventFactOf(r store.UsageEventRow) usageEventFact {
 	return usageEventFact{
-		UpstreamID:       r.UpstreamID,
-		UpstreamModel:    r.UpstreamModel,
-		AgentModel:       r.AgentModel,
-		Agent:            r.Agent,
-		SessionID:        r.SessionID,
+		UpstreamID:    r.UpstreamID,
+		UpstreamModel: r.UpstreamModel,
+		AgentModel:    r.AgentModel,
+		Agent:         r.Agent,
+		SessionID:     r.SessionID,
 		// Older tests in this file predate the TS kind-label client口径 and
 		// expect the upstream id; raw kind labels are pinned by the new
 		// review-followup e2e test.
-		Client: func() string {
-			if r.UpstreamID != "" && r.Client != r.UpstreamID {
-				return r.UpstreamID
-			}
-			return r.Client
-		}(),
+		Client:           r.Client,
 		Ok:               r.Ok,
 		Status:           int64(r.Status),
 		PromptTokens:     int64(r.PromptTokens),
@@ -169,7 +164,7 @@ func TestE2EUsageAggregatePublishedSuccess(t *testing.T) {
 	})
 	gw := e2eGateway(t, dataDir, map[string]string{})
 	headers := map[string]string{
-		"User-Agent":              "pi/1.0",
+		"User-Agent":               "pi/1.0",
 		pipeline.SessionHeaders[0]: "sess-usage-1",
 	}
 
@@ -198,7 +193,7 @@ func TestE2EUsageAggregatePublishedSuccess(t *testing.T) {
 			AgentModel:       "alias",
 			Agent:            "pi",
 			SessionID:        "sess-usage-1",
-			Client:           "plat-a",
+			Client:           "开放平台（OpenAI 兼容）",
 			Ok:               true,
 			Status:           200,
 			PromptTokens:     13,
@@ -327,7 +322,7 @@ func TestE2EUsageAggregateFailureRecorded(t *testing.T) {
 		newest := evs[0] // ORDER BY id DESC
 		want := usageEventFact{
 			UpstreamID: "plat-a", UpstreamModel: "up-model-a", AgentModel: "alias",
-			Agent: "Go-http-client", Client: "plat-a", Ok: true, Status: 200, PromptTokens: 5, CompletionTokens: 3,
+			Agent: "Go-http-client", Client: "开放平台（OpenAI 兼容）", Ok: true, Status: 200, PromptTokens: 5, CompletionTokens: 3,
 		}
 		if d := cmp.Diff(want, usageEventFactOf(newest)); d != "" {
 			t.Errorf("recovered usage_event row mismatch (-want +got):\n%s", d)
@@ -383,7 +378,7 @@ func TestE2EUsageAggregateUnavailableTarget(t *testing.T) {
 		}
 		want := usageEventFact{
 			UpstreamID: "coolplat", UpstreamModel: "up-cool", AgentModel: "cool-alias",
-			Agent: "Go-http-client", Client: "coolplat", Ok: false, Status: 503, Error: "upstream account is cooling down",
+			Agent: "Go-http-client", Client: "开放平台（OpenAI 兼容）", Ok: false, Status: 503, Error: "upstream account is cooling down",
 		}
 		if d := cmp.Diff(want, usageEventFactOf(evs[0])); d != "" {
 			t.Errorf("usage_event row mismatch (-want +got):\n%s", d)
@@ -443,7 +438,7 @@ func TestE2EUsageStreamTokensRecorded(t *testing.T) {
 		}
 		want := usageEventFact{
 			UpstreamID: "plat-a", UpstreamModel: "up-model-a", AgentModel: "alias",
-			Agent: "Go-http-client", Client: "plat-a", Ok: true, Status: 200,
+			Agent: "Go-http-client", Client: "开放平台（OpenAI 兼容）", Ok: true, Status: 200,
 			PromptTokens: 21, CompletionTokens: 9,
 		}
 		if d := cmp.Diff(want, usageEventFactOf(evs[0])); d != "" {
@@ -486,7 +481,7 @@ func TestE2ENonAggregatePlatformUsage(t *testing.T) {
 		}
 		want := usageEventFact{
 			UpstreamID: "plat-plain", UpstreamModel: "seed-model", AgentModel: "seed-model",
-			Agent: "Go-http-client", Client: "plat-plain", Ok: true, Status: 200, PromptTokens: 11, CompletionTokens: 4,
+			Agent: "Go-http-client", Client: "开放平台（OpenAI 兼容）", Ok: true, Status: 200, PromptTokens: 11, CompletionTokens: 4,
 		}
 		if d := cmp.Diff(want, usageEventFactOf(evs[0])); d != "" {
 			t.Errorf("plain platform usage_event row mismatch (-want +got):\n%s", d)
