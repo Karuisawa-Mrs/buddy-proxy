@@ -167,28 +167,42 @@ function checkRevision(image: Record<string, unknown>): string {
   return "提交号一致：" + head;
 }
 
-/** 5. 版本：label、镜像里的 package.json、仓库的 package.json 三处要一样。 */
+/** 5. 版本：label、镜像里的 package.json、仓库的 package.json 三处要一样。
+ *
+ * Go 镜像里没有 /app/package.json（Dockerfile.go.local 只 COPY 二进制、插件与面板），
+ * 这种镜像只比 label 与仓库版本；读不到镜像里的 package.json 不是错。
+ */
 function checkVersion(image: Record<string, unknown>, tag: string): string {
   let repoVersion = "";
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as Record<string, unknown>;
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "ts-server", "package.json"), "utf8")) as Record<string, unknown>;
     repoVersion = String(pkg.version ?? "");
   } catch {
     throw new CheckFailure("读不到仓库的 package.json");
   }
   const label = labelOf(image, "org.opencontainers.image.version");
-  let imageVersion = "";
+  let imageVersion: string | null = null;
   try {
     const pkg = JSON.parse(readImageFile(tag, APP_DIR + "/package.json")) as Record<string, unknown>;
     imageVersion = String(pkg.version ?? "");
-  } catch (e) {
-    if (e instanceof CheckFailure) throw e;
-    imageVersion = "";
+  } catch {
+    // 镜像里没有 package.json（Go 镜像就是这样）：不比它，只比 label 与仓库。
+    imageVersion = null;
+  }
+  if (imageVersion === null) {
+    if (label !== repoVersion) {
+      throw new CheckFailure(
+        "版本对不上：镜像的 version label 是 " + (label || "（没有这个 label）") +
+          "，仓库的 package.json 是 " + repoVersion +
+          "（镜像内无 package.json，只比 label 与仓库）"
+      );
+    }
+    return "版本一致（镜像内无 package.json，只比 label 与仓库）：" + repoVersion;
   }
   if (label !== repoVersion || imageVersion !== repoVersion) {
     throw new CheckFailure(
       "版本对不上：镜像的 version label 是 " + (label || "（没有这个 label）") +
-        "，镜像里的 package.json 是 " + (imageVersion || "（读不到）") +
+        "，镜像里的 package.json 是 " + imageVersion +
         "，仓库的 package.json 是 " + repoVersion
     );
   }
@@ -237,7 +251,7 @@ function checkPanel(tag: string): string {
   return "面板产物完整：index.html 与 " + refs.size + " 个资源都在镜像里";
 }
 
-/** 7. 起容器：/health 与 /admin/ 都要答。 */
+/** 7. 起容器：/health 与 /admin/ 都要答。健康检查按镜像形状分流（见下）。 */
 async function checkRuns(tag: string): Promise<string> {
   const port = await freePort();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "agentfacade-verify-"));
@@ -260,21 +274,30 @@ async function checkRuns(tag: string): Promise<string> {
     if (health["status"] !== "ok") {
       throw new CheckFailure("/health 的 status 不是 ok，是 " + JSON.stringify(health["status"]));
     }
-    const dialects = health["dialects"];
-    if (!Array.isArray(dialects) || dialects.length === 0) {
-      throw new CheckFailure("/health 没有报出 dialects");
-    }
-    // 空库启动是合法的：平台行不再由启动时播种，面板自建。所以这里只要求
-    // 字段是数组，不要求它非空 —— 否则每次全新实例的镜像验证都会红。
-    const providers = health["providers"];
-    if (!Array.isArray(providers)) {
-      throw new CheckFailure("/health 没有报出 providers");
+    // 镜像健康检查有两种形状：TS 镜像报富快照（dialects、providers），
+    // Go 镜像只报 status（go/internal/httpapi 的 health 写死 {"status":"ok"}，
+    // 那是定版形状，它的单测就断言这个形状）。按形状分流，不在 Go 镜像上
+    // 假装富快照存在。
+    const rich = "dialects" in health;
+    if (rich) {
+      const dialects = health["dialects"];
+      if (!Array.isArray(dialects) || dialects.length === 0) {
+        throw new CheckFailure("/health 没有报出 dialects");
+      }
+      // 空库启动是合法的：平台行不再由启动时播种，面板自建。所以这里只要求
+      // 字段是数组，不要求它非空 —— 否则每次全新实例的镜像验证都会红。
+      const providers = health["providers"];
+      if (!Array.isArray(providers)) {
+        throw new CheckFailure("/health 没有报出 providers");
+      }
     }
     const panel = await get("http://127.0.0.1:" + port + "/admin/");
     if (panel.status !== 200) {
       throw new CheckFailure("镜像里的面板没有被服务起来：GET /admin/ 返回 " + panel.status);
     }
-    return "容器起来了：/health 正常，/admin/ 返回 200";
+    return "容器起来了：/health 正常" +
+      (rich ? "，dialects 与 providers 都在" : "（Go 镜像健康检查只报 status，未要求 dialects/platforms 富快照）") +
+      "，/admin/ 返回 200";
   } finally {
     // 收尾不留东西：容器与临时目录都删掉。
     tryRun(CLI, ["rm", "-f", name]);
