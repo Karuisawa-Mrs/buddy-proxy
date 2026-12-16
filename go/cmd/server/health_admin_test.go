@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,6 +46,22 @@ func TestHealthAdminAdapterProductionWiring(t *testing.T) {
 	const tok = "sk-test-adapter-not-real-0123456789abcdef" // privacy:allow — 编造的样例
 	if err := st.SetSecret(ctx, "key:provider:1:key", "api_key", fmt.Sprintf(`{"apiKey":%q}`, tok)); err != nil {
 		t.Fatalf("set secret: %v", err)
+	}
+	// override-only model + enabled declared target: production adapter counts
+	// both through dialectCatalogModels + applyCatalogOverrides + declared.
+	if err := st.UpsertOverrides(ctx, "acme", []store.OverrideRow{
+		{PlatformID: "acme", ModelID: "ov-only", Data: `{"displayName":"Override Only"}`},
+	}); err != nil {
+		t.Fatalf("upsert override: %v", err)
+	}
+	if err := st.SaveAggregateModel(ctx, store.AggregateModelRow{
+		ID: "pub", DisplayName: "pub", Enabled: true, Strategy: "single",
+		CreatedAt: now, UpdatedAt: now,
+		Targets: []store.AggregateTargetRow{
+			{Group: "acme", UpstreamModel: "m-declared", Weight: 1, Position: 0, Enabled: true},
+		},
+	}); err != nil {
+		t.Fatalf("save aggregate model: %v", err)
 	}
 	// qoder is benefits-bearing: when enabled, /health benefits.enabled is true.
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
@@ -101,8 +119,8 @@ func TestHealthAdminAdapterProductionWiring(t *testing.T) {
 	if !ok {
 		t.Fatalf("upstreams.acme missing: %s", body)
 	}
-	if acme["models"] != float64(2) {
-		t.Fatalf("acme models = %v, want 2 via production healthAdminAdapter", acme["models"])
+	if acme["models"] != float64(4) {
+		t.Fatalf("acme models = %v, want 4 via production healthAdminAdapter (2 platform + declared + override-only)", acme["models"])
 	}
 	accounts, ok := acme["accounts"].([]any)
 	if !ok || len(accounts) != 1 {
@@ -111,7 +129,7 @@ func TestHealthAdminAdapterProductionWiring(t *testing.T) {
 	acc := accounts[0].(map[string]any)
 	cred, ok := acc["credential"].(map[string]any)
 	if !ok || cred["status"] != float64(5) {
-		t.Fatalf("credential = %v, want status 5 (USABLE)", acc["credential"])
+		t.Fatalf("credential = %v, want status 5 (USABLE for api_key)", acc["credential"])
 	}
 	if acc["snapshot"] != nil {
 		t.Fatalf("snapshot = %v, want null (no health snapshot writer yet)", acc["snapshot"])
@@ -125,17 +143,82 @@ func TestHealthAdminAdapterProductionWiring(t *testing.T) {
 	}
 
 	// Runtime DB config change shows up without restarting the server.
-	if err := st.SetConfigValue(ctx, "REQUIRE_API_KEY", "true"); err != nil {
+	if err := st.SetConfigValue(ctx, "REQUIRE_API_KEY", "TRUE"); err != nil {
 		t.Fatalf("set config: %v", err)
 	}
 	_, m2, _ := get()
 	if m2["auth"] != "api-key" {
-		t.Fatalf("auth after DB config = %v, want api-key", m2["auth"])
+		t.Fatalf("auth after DB config TRUE = %v, want api-key", m2["auth"])
 	}
-	// Env wins over DB.
+	// TS parseBool words: yes/on are true, no/off are false; env wins over DB.
+	for _, raw := range []string{"yes", "ON", "1"} {
+		t.Setenv("REQUIRE_API_KEY", raw)
+		if _, mEnv, _ := get(); mEnv["auth"] != "api-key" {
+			t.Fatalf("auth with env REQUIRE_API_KEY=%q = %v, want api-key", raw, mEnv["auth"])
+		}
+	}
 	t.Setenv("REQUIRE_API_KEY", "0")
 	_, m3, _ := get()
 	if m3["auth"] != "public" {
 		t.Fatalf("auth with env REQUIRE_API_KEY=0 = %v, want public", m3["auth"])
+	}
+	t.Setenv("REQUIRE_API_KEY", "OFF")
+	if _, mOff, _ := get(); mOff["auth"] != "public" {
+		t.Fatalf("auth with env REQUIRE_API_KEY=OFF = %v, want public", mOff["auth"])
+	}
+}
+
+func TestRequireAPIKeyDBSwitchAndReadFailureWarn(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// env unset → DB row controls; TRUE/yes/on true, OFF/false/no false.
+	for _, raw := range []string{"TRUE", "yes", "on"} {
+		if err := st.SetConfigValue(ctx, "REQUIRE_API_KEY", raw); err != nil {
+			t.Fatalf("set config: %v", err)
+		}
+		if !requireAPIKeyOf(st) {
+			t.Fatalf("DB REQUIRE_API_KEY=%q should resolve true", raw)
+		}
+	}
+	for _, raw := range []string{"OFF", "false", "no"} {
+		if err := st.SetConfigValue(ctx, "REQUIRE_API_KEY", raw); err != nil {
+			t.Fatalf("set config: %v", err)
+		}
+		if requireAPIKeyOf(st) {
+			t.Fatalf("DB REQUIRE_API_KEY=%q should resolve false", raw)
+		}
+	}
+	if err := st.DeleteConfigValue(ctx, "REQUIRE_API_KEY"); err != nil {
+		t.Fatalf("delete config: %v", err)
+	}
+	if requireAPIKeyOf(st) {
+		t.Fatal("missing REQUIRE_API_KEY should resolve false")
+	}
+
+	// DB read failure is logged as WARN (not silently swallowed) and answers false.
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	closed, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("second store open: %v", err)
+	}
+	if err := closed.Migrate(ctx); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	_ = closed.Close()
+	if requireAPIKeyOf(closed) {
+		t.Fatal("DB read failure should resolve false")
+	}
+	if !strings.Contains(buf.String(), "WARN") || !strings.Contains(buf.String(), "REQUIRE_API_KEY") && !strings.Contains(buf.String(), "config rows") {
+		t.Fatalf("DB read failure did not log a WARN: %s", buf.String())
 	}
 }

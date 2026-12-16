@@ -18,6 +18,16 @@ import (
 	"agentfacade/internal/store"
 )
 
+// CredentialState enum values (proto agentfacade/admin/v1; TS /health
+// serializes the CredentialState number).
+const (
+	credentialEnumAuthenticated = 1
+	credentialEnumMissing       = 2
+	credentialEnumExpired       = 3
+	credentialEnumError         = 4
+	credentialEnumUsable        = 5
+)
+
 // HealthCredential is TS CredentialView (lib/upstream/provider-kinds.ts):
 // what /health's account row shows for one account's credential — masked
 // metadata only, never a raw value. Status carries the CredentialState enum
@@ -37,47 +47,186 @@ type HealthCredential struct {
 // missingHealthCredential is TS missingCredential() (kinds/
 // compatible-platform.ts): an account that declares no inference slot.
 func missingHealthCredential() HealthCredential {
-	return HealthCredential{Kind: "api_key", Status: 2}
+	return HealthCredential{Kind: "api_key", Status: credentialEnumMissing}
+}
+
+// credentialKindOf is the kind word the account belongs to: the row's own
+// kind, else the preset template named by its platform (TS kindOf).
+func credentialKindOf(row store.ProviderRow) string {
+	kind := strings.ToLower(strings.TrimSpace(row.Kind))
+	if kind == "" {
+		if p, ok := presetOf(row.Platform); ok {
+			kind = p.Kind
+		}
+	}
+	return kind
+}
+
+// credentialWarnMsOf is TS configNumber("MINIMAX_AUTH_WARN_MS", 10*60*1000):
+// env > DB config row > 10 minutes.
+func (s *service) credentialWarnMsOf(ctx context.Context) int64 {
+	const def = 10 * 60 * 1000
+	key := "MINIMAX_AUTH_WARN_MS"
+	parse := func(raw string) (int64, bool) {
+		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		return n, true
+	}
+	if v, ok := os.LookupEnv(key); ok && strings.TrimSpace(v) != "" {
+		if n, ok := parse(v); ok {
+			return n
+		}
+		return def
+	}
+	if rows, err := stConfigOverrides(ctx, s.benefitsStoreOf()); err == nil {
+		if raw, ok := rows[key]; ok {
+			if n, ok := parse(raw); ok {
+				return n
+			}
+		}
+	}
+	return def
+}
+
+// stConfigOverrides is a tiny wrapper so both error and map are available
+// where ListConfigRows fails (caller falls back to the default).
+func stConfigOverrides(ctx context.Context, st any) (map[string]string, error) {
+	return configOverridesOfErr(ctx, st)
+}
+
+// healthSessionDetailOf reads the error/hint words a stored session carries
+// (TS qoderStatus/workbuddyStatus error + hint). No session row is the
+// "no session" error all four session kinds report when anonymous.
+func healthSessionDetailOf(ctx context.Context, st accountStore, row store.ProviderRow) (detail string, refused bool) {
+	rec, found, err := st.GetSecret(ctx, sessionSecretID(row.ID))
+	if err != nil || !found {
+		return "no session", false
+	}
+	data := decodeJSONObject(rec.Data)
+	errText := firstString(data, "error", "lastError")
+	hint := firstString(data, "hint")
+	switch {
+	case errText != "" && hint != "":
+		detail = errText + "：" + hint
+	case errText != "":
+		detail = errText
+	default:
+		detail = hint
+	}
+	if b, ok := data["refused"].(bool); ok && b {
+		refused = true
+	} else if v, ok := data["refused"].(string); ok && strings.TrimSpace(v) != "" {
+		refused = true
+		if detail == "" {
+			detail = v
+		}
+	}
+	return detail, refused
+}
+
+// credentialStateOfRaw is TS credentialStateOf: the upstream's raw status
+// word → CredentialState enum. Session kinds answer "authenticated"
+// (AUTHENTICATED=1), the panel credential table answers "usable" (USABLE=5);
+// anonymous and missing both mean "no credential" (MISSING=2).
+func credentialStateOfRaw(status string) int32 {
+	switch status {
+	case "authenticated":
+		return credentialEnumAuthenticated
+	case "expired":
+		return credentialEnumExpired
+	case "error":
+		return credentialEnumError
+	case "usable":
+		return credentialEnumUsable
+	case "anonymous", "missing":
+		return credentialEnumMissing
+	default:
+		return credentialEnumMissing
+	}
 }
 
 // healthCredentialOfSlot maps one slot's stored facts through TS
-// fromUpstreamStatus: Go's slot status words are exactly the raw words that
-// function translates (usable → USABLE, expired → EXPIRED, error → ERROR,
-// everything else → MISSING), fingerprint is TS tokenFingerprint (maskOf),
-// and remainingSec derives from the stored expiry (the kinds' own fact).
-func healthCredentialOfSlot(v credentialView, nowMs int64) HealthCredential {
+// fromUpstreamStatus: the raw status word is the kinds' own
+// (authenticated / expired / usable / missing / error / anonymous) and is
+// then translated into the CredentialState enum. Warning follows each kind's
+// own rule — minimax warns inside MINIMAX_AUTH_WARN_MS (default 10 minutes),
+// qoder/workbuddy only when expired or refused, zcode never — and detail
+// carries the session's error/hint words (with the 凭据即将到期 default when a
+// warning has no detail, exactly TS fromUpstreamStatus).
+func healthCredentialOfSlot(v credentialView, kind string, nowMs, warnMs int64, detail string, refused bool) HealthCredential {
+	session := inferWithOf(kind) == "session"
+	rawStatus := "missing"
+	if session {
+		switch {
+		case !v.Present:
+			rawStatus = "anonymous"
+		case v.Status == statusExpired:
+			rawStatus = "expired"
+		case v.Status == statusError:
+			rawStatus = "error"
+		default:
+			rawStatus = "authenticated"
+		}
+	} else {
+		switch v.Status {
+		case statusUsable:
+			rawStatus = "usable"
+		case statusExpired:
+			rawStatus = "expired"
+		case statusError:
+			rawStatus = "error"
+		default:
+			rawStatus = "missing"
+		}
+	}
 	out := HealthCredential{
 		Kind:       v.Kind,
-		Status:     2, // fromUpstreamStatus default: MISSING
+		Status:     credentialStateOfRaw(rawStatus),
 		Generation: int32(v.Generation),
 	}
-	switch v.Status {
-	case statusUsable:
-		out.Status = 5
-	case statusExpired:
-		out.Status = 3
-	case statusError:
-		out.Status = 4
+	if session && refused {
+		// kind.credential refusal overrides: minimax/qoder/workbuddy answer
+		// ERROR, zcode answers EXPIRED, all with the relogin detail.
+		detail = "令牌被上游拒绝，需重新登录"
+		if kind == "zcode" {
+			out.Status = credentialEnumExpired
+		} else {
+			out.Status = credentialEnumError
+		}
 	}
 	if v.Present {
 		out.Fingerprint = maskOf(v.Value)
 	}
 	out.ExpiresAtMs = v.ExpiresAt
-	if v.ExpiresAt > nowMs {
+	if v.ExpiresAt > 0 {
 		out.RemainingSec = (v.ExpiresAt - nowMs) / 1000
 	}
 	if v.LastError != "" {
-		out.Detail = v.LastError
+		detail = v.LastError
 	}
-	// TS fromUpstreamStatus: session kinds set warning when the credential
-	// is near expiry and detail defaults to 凭据即将到期 when warning has no
-	// kind-supplied detail (seven-day window mirrors admin account-view).
-	const warnWindowMs = 7 * 24 * 3600 * 1000
-	if v.ExpiresAt > 0 && v.ExpiresAt-nowMs < warnWindowMs {
-		out.Warning = true
-		if out.Detail == "" {
-			out.Detail = "凭据即将到期"
-		}
+	if detail == "" && session && !v.Present {
+		detail = "no session"
+	}
+	out.Detail = detail
+	switch {
+	case session && kind == "minimax":
+		out.Warning = v.ExpiresAt > 0 && v.ExpiresAt-nowMs < warnMs
+	case session && (kind == "qoder" || kind == "workbuddy"):
+		// TS: warning means "nobody can fix this" — the token is gone and the
+		// refresh did not replace it. A token merely near expiry is normal.
+		out.Warning = v.ExpiresAt > 0 && v.ExpiresAt-nowMs <= 0
+	case kind == "zcode":
+		out.Warning = false
+	default:
+		out.Warning = false
+	}
+	if session && refused {
+		out.Warning = kind != "zcode"
+	}
+	if out.Warning && out.Detail == "" {
+		out.Detail = "凭据即将到期"
 	}
 	return out
 }
@@ -86,7 +235,8 @@ func healthCredentialOfSlot(v credentialView, nowMs int64) HealthCredential {
 // slot's sanitized view — first usable inference slot, else the first
 // inference slot (fillAccountCredentialFacts's order), missingHealthCredential()
 // when the account declares none. ok=false means the read itself failed
-// (TS credentialVerdictOf's "unknown"), never "no credential".
+// (TS credentialVerdictOf's "unknown"), never "no credential"; the detail
+// carries the read error so /health can keep it.
 func (s *service) HealthCredentialOf(ctx context.Context, row store.ProviderRow) (HealthCredential, bool) {
 	st := s.accountStoreOf()
 	if st == nil {
@@ -97,7 +247,9 @@ func (s *service) HealthCredentialOf(ctx context.Context, row store.ProviderRow)
 		// TS credentialVerdictOf: a failed read is the gateway's own failure,
 		// not "no credential" — leave a trace in auth.log.
 		s.authLog(fmt.Sprintf("读 %s 的凭据失败", row.ID), err.Error())
-		return missingHealthCredential(), false
+		c := missingHealthCredential()
+		c.Detail = err.Error()
+		return c, false
 	}
 	var pick *credentialView
 	for i := range creds {
@@ -117,12 +269,30 @@ func (s *service) HealthCredentialOf(ctx context.Context, row store.ProviderRow)
 	if pick == nil {
 		return missingHealthCredential(), true
 	}
-	return healthCredentialOfSlot(*pick, time.Now().UnixMilli()), true
+	kind := credentialKindOf(row)
+	now := time.Now().UnixMilli()
+	detail, refused := "", false
+	if inferWithOf(kind) == "session" {
+		detail, refused = healthSessionDetailOf(ctx, st, row)
+	}
+	var warnMs int64
+	if kind == "minimax" {
+		warnMs = s.credentialWarnMsOf(ctx)
+	}
+	return healthCredentialOfSlot(*pick, kind, now, warnMs, detail, refused), true
 }
 
-// authLog mirrors TS authLog (lib/account/auth-log.ts): append one line to
+// authLog is TS authLog (lib/account/auth-log.ts): append one line to
 // auth.log in the data directory and echo the event to stdout.
 func (s *service) authLog(event, detail string) {
+	s.authLogWith(event, detail, true)
+}
+
+// authLogWith is the single authLog helper (TS authLog(dir, event, detail,
+// {toStdout})): the line always lands in auth.log on the data volume; when
+// toStdout is false only the event is echoed to stdout so identifying detail
+// never reaches the container log.
+func (s *service) authLogWith(event, detail string, toStdout bool) {
 	line := time.Now().UTC().Format("2006-01-02T15:04:05.000Z") + " " + event
 	if detail != "" {
 		line += " " + detail
@@ -135,7 +305,7 @@ func (s *service) authLog(event, detail string) {
 		}
 	}
 	shown := event
-	if detail != "" {
+	if detail != "" && toStdout {
 		shown += " " + detail
 	}
 	slog.Info("[AUTH] " + shown)
@@ -170,41 +340,14 @@ func (s *service) HealthSnapshotMeta(ctx context.Context) (int64, bool) {
 // HealthPlatformModels counts each platform's models with TS
 // availability.ids.length semantics (judgment.ts platformCatalog): the
 // platform's kind catalog (simulated kinds via the plugin models hook,
-// dialect kinds from the platform row's models JSON) plus the upstream
+// dialect kinds from the platform row's models JSON, both wrapped by
+// platform_model_override like TS applyModelOverrides) plus the upstream
 // models declared by enabled aggregate targets (state.ts declaredModels),
-// deduped. Empty when the platform has no accounts — the phantom
-// upstream_model table this used to query never existed.
-func (s *service) HealthPlatformModels(ctx context.Context) (map[string]int, error) {
-	st := s.benefitsStoreOf()
-	if st == nil {
-		return map[string]int{}, nil
-	}
-	declared := map[string][]string{}
-	type aggregateReader interface {
-		ListAggregateModels(ctx context.Context) ([]store.AggregateModelRow, error)
-	}
-	if ar, ok := st.(aggregateReader); ok {
-		models, err := ar.ListAggregateModels(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range models {
-			for _, t := range m.Targets {
-				if !t.Enabled {
-					continue
-				}
-				declared[t.Group] = appendUniqueModel(declared[t.Group], t.UpstreamModel)
-			}
-		}
-	}
-	providers, err := st.ListProviders(ctx)
-	if err != nil {
-		return nil, err
-	}
-	platforms, err := st.ListPlatforms(ctx)
-	if err != nil {
-		return nil, err
-	}
+// deduped. The platforms/providers/declared tables are the ones /health
+// already read for this request; overrides are read through the models store.
+// Empty when the platform has no accounts.
+func (s *service) HealthPlatformModels(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error) {
+	st := s.modelsStoreOf()
 	byPlatform := map[string][]store.ProviderRow{}
 	for _, row := range providers {
 		byPlatform[row.Platform] = append(byPlatform[row.Platform], row)
@@ -217,21 +360,28 @@ func (s *service) HealthPlatformModels(ctx context.Context) (map[string]int, err
 		}
 		kind := strings.ToLower(strings.TrimSpace(plat.Kind))
 		if kind == "" {
-			kind = kindWordOfRow(accounts[0])
+			kind = credentialKindOf(accounts[0])
 		}
 		if kind == "" {
 			continue
 		}
-		seen := map[string]bool{}
+		var models []catalogModel
 		if isSimulatedKind(kind) {
-			for _, m := range s.pluginCatalogModels(ctx, kind, accounts[0]) {
-				if m.ID != "" {
-					seen[m.ID] = true
-				}
-			}
+			models = s.pluginCatalogModels(ctx, kind, accounts[0])
 		} else {
-			for _, id := range parsePlatformModels(plat.Models).Items {
-				seen[id] = true
+			models = dialectCatalogModels(parsePlatformModels(plat.Models))
+		}
+		if st != nil {
+			overrides, err := s.readOverrides(ctx, st, plat.ID)
+			if err != nil {
+				return nil, err
+			}
+			models = applyCatalogOverrides(models, overrides)
+		}
+		seen := map[string]bool{}
+		for _, m := range models {
+			if m.ID != "" {
+				seen[m.ID] = true
 			}
 		}
 		for _, id := range declared[plat.ID] {
@@ -322,17 +472,24 @@ type configRowsReader interface {
 // store's config rows (env still wins inside resolveSetting). Missing/unwired
 // store → empty map (fallback).
 func configOverridesOf(ctx context.Context, st any) map[string]string {
+	out, _ := configOverridesOfErr(ctx, st)
+	return out
+}
+
+// configOverridesOfErr is configOverridesOf keeping the read error for callers
+// that need to distinguish "no rows" from "could not read" (MINIMAX_AUTH_WARN_MS).
+func configOverridesOfErr(ctx context.Context, st any) (map[string]string, error) {
 	out := map[string]string{}
 	r, ok := st.(configRowsReader)
 	if !ok {
-		return out
+		return out, nil
 	}
 	rows, err := r.ListConfigRows(ctx)
 	if err != nil {
-		return out
+		return out, err
 	}
 	for _, row := range rows {
 		out[row.Key] = row.Value
 	}
-	return out
+	return out, nil
 }

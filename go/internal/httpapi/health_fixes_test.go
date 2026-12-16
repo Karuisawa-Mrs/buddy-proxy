@@ -55,8 +55,57 @@ func seedHealthFix(t *testing.T, st *store.Store, ctx context.Context, platID, k
 	}
 }
 
+// healthFixAdapter mirrors cmd/server's production healthAdminAdapter: it
+// calls the admin service's real /health read face, keeps credential detail
+// on a failed read, and exposes HealthPlatformModels so /health's model count
+// takes the production adapter path (kind catalog + overrides + declared).
+type healthFixAdapter struct {
+	svc interface {
+		HealthBenefitsStatus(ctx context.Context) admin.HealthBenefitsStatus
+		HealthCredentialOf(ctx context.Context, row store.ProviderRow) (admin.HealthCredential, bool)
+		HealthOutOfCredits(ctx context.Context, accountID string) bool
+		HealthSnapshotMeta(ctx context.Context) (atMs int64, refreshing bool)
+		HealthPlatformModels(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error)
+	}
+}
+
+func (a healthFixAdapter) HealthBenefits(ctx context.Context) (HealthBenefits, bool) {
+	b := a.svc.HealthBenefitsStatus(ctx)
+	out := HealthBenefits{Enabled: b.Enabled, IntervalMs: b.IntervalMs, LastRunAt: b.LastRunAt, Running: b.Running}
+	if b.LastOutcome != nil {
+		out.LastOutcome = []HealthBenefitOutcome{}
+		for _, o := range b.LastOutcome {
+			out.LastOutcome = append(out.LastOutcome, HealthBenefitOutcome{
+				Upstream: o.Upstream, Ok: o.Ok, Credits: o.Credits, SignedIn: o.SignedIn,
+				NoDailyCheckin: o.NoDailyCheckin, StatusUnavailable: o.StatusUnavailable,
+				Report: o.Report, At: o.At,
+			})
+		}
+	}
+	return out, true
+}
+
+func (a healthFixAdapter) HealthCredential(ctx context.Context, row store.ProviderRow) (HealthCredential, bool) {
+	c, ok := a.svc.HealthCredentialOf(ctx, row)
+	return HealthCredential{Kind: c.Kind, Status: c.Status, Fingerprint: c.Fingerprint,
+		ExpiresAt: c.ExpiresAtMs, RemainingSec: c.RemainingSec, Warning: c.Warning,
+		Detail: c.Detail, Generation: c.Generation}, ok
+}
+
+func (a healthFixAdapter) HealthOutOfCredits(ctx context.Context, accountID string) bool {
+	return a.svc.HealthOutOfCredits(ctx, accountID)
+}
+
+func (a healthFixAdapter) HealthSnapshotMeta(ctx context.Context) (int64, bool) {
+	return a.svc.HealthSnapshotMeta(ctx)
+}
+
+func (a healthFixAdapter) HealthPlatformModels(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error) {
+	return a.svc.HealthPlatformModels(ctx, platforms, providers, declared)
+}
+
 func healthFixAdmin(st *store.Store) HealthAdmin {
-	return healthTestAdapter{svc: admin.NewService(admin.Server{Providers: st})}
+	return healthFixAdapter{svc: admin.NewService(admin.Server{Providers: st})}
 }
 
 func healthFixServer(st *store.Store, adm HealthAdmin) *Server {
@@ -173,7 +222,7 @@ func TestHealthStateBranches(t *testing.T) {
 		st, ctx := newHealthFixStore(t)
 		seedHealthFix(t, st, ctx, "acme", "openai", "1", true, "")
 		svc := admin.NewService(admin.Server{Providers: healthFixFailingStore{st}})
-		_, m, _ := healthFixGet(t, healthFixServer(st, healthTestAdapter{svc: svc}))
+		_, m, _ := healthFixGet(t, healthFixServer(st, healthFixAdapter{svc: svc}))
 		up := healthFixUpstream(t, m, "acme")
 		if up["state"] != "credential_unknown" {
 			t.Fatalf("state = %v, want credential_unknown", up["state"])
@@ -182,14 +231,18 @@ func TestHealthStateBranches(t *testing.T) {
 			t.Fatalf("enabled = %v, want true (unknown credential still serving)", up["enabled"])
 		}
 		acc := healthFixAccount(t, up)
-		if acc["credential"] != nil {
-			t.Fatalf("credential = %v, want null on unknown read (TS safe(() => credential))", acc["credential"])
+		cred, ok := acc["credential"].(map[string]any)
+		if !ok {
+			t.Fatalf("credential = %v, want detail-carrying credential on unknown read", acc["credential"])
+		}
+		if cred["status"] != float64(2) || !strings.Contains(fmt.Sprint(cred["detail"]), "secret read boom") {
+			t.Fatalf("credential = %v, want status 2 with read error detail kept", cred)
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, "auth.log"))
 		if err != nil {
 			t.Fatalf("auth.log missing: %v", err)
 		}
-		if !strings.Contains(string(raw), "读 1 的凭据失败") {
+		if !strings.Contains(string(raw), "读 1 的凭据失败") || !strings.Contains(string(raw), "secret read boom") {
 			t.Fatalf("auth.log missing credential read failure: %s", raw)
 		}
 	})
@@ -235,29 +288,6 @@ func TestHealthStateBranches(t *testing.T) {
 			t.Fatalf("cooldown = %v, want untilMs+reason", healthFixAccount(t, up)["cooldown"])
 		}
 	})
-
-	t.Run("queued", func(t *testing.T) {
-		st, ctx := newHealthFixStore(t)
-		seedHealthFix(t, st, ctx, "acme", "openai", "1", true, "")
-		if err := st.SetSecret(ctx, "key:provider:1:key", "api_key", apiKeyJSON); err != nil {
-			t.Fatalf("set secret: %v", err)
-		}
-		s := healthFixServer(st, healthFixAdmin(st))
-		s.RecentUpstreamFailures = func(platformID string, windowMs, nowMs int64) []string {
-			if platformID == "acme" {
-				return []string{"queued", "queued"}
-			}
-			return nil
-		}
-		_, m, _ := healthFixGet(t, s)
-		up := healthFixUpstream(t, m, "acme")
-		if up["state"] != "queued" {
-			t.Fatalf("state = %v, want queued", up["state"])
-		}
-		if !strings.Contains(fmt.Sprint(up["reason"]), "排进队列") {
-			t.Fatalf("reason = %v, want the queued sentence", up["reason"])
-		}
-	})
 }
 
 func TestHealthModelsCountAndNoWarnPollution(t *testing.T) {
@@ -278,6 +308,12 @@ func TestHealthModelsCountAndNoWarnPollution(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save aggregate model: %v", err)
 	}
+	if err := st.UpsertOverrides(ctx, "acme", []store.OverrideRow{
+		{PlatformID: "acme", ModelID: "ov-only", Data: `{"displayName":"Override Only"}`},
+	}); err != nil {
+		t.Fatalf("upsert override: %v", err)
+	}
+	seedHealthFix(t, st, ctx, "gem", "gemini", "g1", true, `{"items":["g1","g2"]}`)
 	var logBuf bytes.Buffer
 	s := healthFixServer(st, healthFixAdmin(st))
 	s.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
@@ -286,8 +322,12 @@ func TestHealthModelsCountAndNoWarnPollution(t *testing.T) {
 		t.Fatalf("status = %d, want 200 (body %s)", status, body)
 	}
 	up := healthFixUpstream(t, m, "acme")
-	if up["models"] != float64(3) {
-		t.Fatalf("models = %v, want 3 (platform models + enabled declared target)", up["models"])
+	if up["models"] != float64(4) {
+		t.Fatalf("models = %v, want 4 (2 platform models + enabled declared target + override-only)", up["models"])
+	}
+	gem := healthFixUpstream(t, m, "gem")
+	if gem["models"] != float64(2) {
+		t.Fatalf("gemini models = %v, want 2 via production adapter", gem["models"])
 	}
 	logs := logBuf.String()
 	if strings.Contains(logs, "WARN") || strings.Contains(logs, "upstream_model") {
@@ -298,30 +338,60 @@ func TestHealthModelsCountAndNoWarnPollution(t *testing.T) {
 	}
 }
 
-func TestHealthSnapshotShapeAndCacheSource(t *testing.T) {
+// TestHealthModelsFallbackKinds exercises the httpapi fallback counter (Admin
+// without HealthPlatformModels): gemini and simulated kinds are recognized
+// and counted from the stored platform models JSON (object or legacy array).
+func TestHealthModelsFallbackKinds(t *testing.T) {
+	st, ctx := newHealthFixStore(t)
+	seedHealthFix(t, st, ctx, "gem", "gemini", "g1", true, `{"items":["g1","g2"]}`)
+	seedHealthFix(t, st, ctx, "mm", "minimax", "m1", true, `{"items":["mm1","mm2"]}`)
+	seedHealthFix(t, st, ctx, "legacy", "responses", "r1", true, `["r1","r2","r3"]`)
+	_, m, body := healthFixGet(t, healthFixServer(st, nil))
+	if status, ok := m["status"]; !ok || status != "ok" {
+		t.Fatalf("health body malformed: %s", body)
+	}
+	if got := healthFixUpstream(t, m, "gem")["models"]; got != float64(2) {
+		t.Fatalf("gemini fallback models = %v, want 2", got)
+	}
+	if got := healthFixUpstream(t, m, "mm")["models"]; got != float64(2) {
+		t.Fatalf("simulated minimax fallback models = %v, want 2", got)
+	}
+	if got := healthFixUpstream(t, m, "legacy")["models"]; got != float64(3) {
+		t.Fatalf("legacy array responses fallback models = %v, want 3", got)
+	}
+}
+
+func TestHealthSnapshotHonestNull(t *testing.T) {
 	st, ctx := newHealthFixStore(t)
 	seedHealthFix(t, st, ctx, "acme", "openai", "1", true, "")
 	if err := st.SetSecret(ctx, "key:provider:1:key", "api_key", `{"apiKey":"sk-test-snapshot-not-real-0123456789"}`); err != nil { // privacy:allow — 编造的样例
 		t.Fatalf("set secret: %v", err)
 	}
+	// A quota probe row is a different shape from the vendor health snapshot:
+	// it must never be substituted into the account's snapshot cell.
 	if err := st.SetCache(ctx, "quota:1", `{"state":"blocked","message":"probe-row"}`); err != nil {
 		t.Fatalf("set quota cache: %v", err)
 	}
-	_, m1, _ := healthFixGet(t, healthFixServer(st, healthFixAdmin(st)))
-	acc1 := healthFixAccount(t, healthFixUpstream(t, m1, "acme"))
-	if acc1["snapshot"] != nil {
-		t.Fatalf("snapshot = %v, want null (quota probe row must not stand in for the health snapshot)", acc1["snapshot"])
+	_, m, body := healthFixGet(t, healthFixServer(st, healthFixAdmin(st)))
+	acc := healthFixAccount(t, healthFixUpstream(t, m, "acme"))
+	if acc["snapshot"] != nil {
+		t.Fatalf("snapshot = %v, want null (no vendor health snapshot writer in Go yet)", acc["snapshot"])
 	}
-	if err := st.SetCache(ctx, "health_snapshot",
-		`{"platforms":{"openai":{"1":{"state":"ok","marker":7}}}}`); err != nil {
-		t.Fatalf("set health snapshot cache: %v", err)
+	snap, ok := m["snapshot"].(map[string]any)
+	if !ok {
+		t.Fatalf("top-level snapshot missing: %s", body)
 	}
-	_, m2, _ := healthFixGet(t, healthFixServer(st, healthFixAdmin(st)))
-	acc2 := healthFixAccount(t, healthFixUpstream(t, m2, "acme"))
-	snap, ok := acc2["snapshot"].(map[string]any)
-	if !ok || snap["marker"] != float64(7) || snap["state"] != "ok" {
-		t.Fatalf("snapshot = %v, want platforms[openai][1] row from health_snapshot", acc2["snapshot"])
+	if snap["at"] != nil || snap["refreshing"] != false || snap["stale"] != true {
+		t.Fatalf("snapshot meta = %v, want at=null refreshing=false stale=true before any round", snap)
 	}
+}
+
+func healthFixBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func TestHealthAuthResolvedPerRequest(t *testing.T) {
@@ -335,8 +405,7 @@ func TestHealthAuthResolvedPerRequest(t *testing.T) {
 		}
 		for _, r := range rows {
 			if r.Key == "REQUIRE_API_KEY" {
-				v := strings.TrimSpace(r.Value)
-				return v == "true" || v == "1"
+				return healthFixBool(r.Value)
 			}
 		}
 		return false
@@ -351,6 +420,13 @@ func TestHealthAuthResolvedPerRequest(t *testing.T) {
 	_, m2, _ := healthFixGet(t, s)
 	if m2["auth"] != "api-key" {
 		t.Fatalf("auth after DB config set = %v, want api-key", m2["auth"])
+	}
+	if err := st.SetConfigValue(ctx, "REQUIRE_API_KEY", "YES"); err != nil {
+		t.Fatalf("set config yes: %v", err)
+	}
+	_, mYes, _ := healthFixGet(t, s)
+	if mYes["auth"] != "api-key" {
+		t.Fatalf("auth after DB config YES = %v, want api-key", mYes["auth"])
 	}
 	if err := st.DeleteConfigValue(ctx, "REQUIRE_API_KEY"); err != nil {
 		t.Fatalf("delete config: %v", err)

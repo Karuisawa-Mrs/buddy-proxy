@@ -89,7 +89,7 @@ func TestHealthBenefitsStatusShapeAndDBConfig(t *testing.T) {
 	}
 }
 
-func TestHealthPlatformModelsCountsCatalogPlusDeclared(t *testing.T) {
+func TestHealthPlatformModelsCountsCatalogOverridesAndDeclared(t *testing.T) {
 	st, ctx := openHealthTestStore(t)
 	seedHealthPlatform(t, st, ctx, "acme", "openai", "a1", true, `{"items":["m1","m2"]}`)
 	now := time.Now()
@@ -103,19 +103,35 @@ func TestHealthPlatformModelsCountsCatalogPlusDeclared(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save aggregate model: %v", err)
 	}
+	// platform_model_override-only model: TS applyModelOverrides adds it to
+	// the platform catalogue, so /health's availability.ids.length counts it.
+	if err := st.UpsertOverrides(ctx, "acme", []store.OverrideRow{
+		{PlatformID: "acme", ModelID: "ov-only", Data: `{"displayName":"Override Only"}`},
+	}); err != nil {
+		t.Fatalf("upsert override: %v", err)
+	}
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
 		ID: "empty", Label: "empty", Kind: "openai", Models: `{"items":["x"]}`,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("insert empty platform: %v", err)
 	}
+	plats, err := st.ListPlatforms(ctx)
+	if err != nil {
+		t.Fatalf("list platforms: %v", err)
+	}
+	provs, err := st.ListProviders(ctx)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	declared := map[string][]string{"acme": {"m3"}}
 	svc := NewService(Server{Providers: st})
-	got, err := svc.HealthPlatformModels(ctx)
+	got, err := svc.HealthPlatformModels(ctx, plats, provs, declared)
 	if err != nil {
 		t.Fatalf("HealthPlatformModels: %v", err)
 	}
-	if got["acme"] != 3 {
-		t.Fatalf("acme models = %d, want 3 (2 platform models + 1 enabled declared target)", got["acme"])
+	if got["acme"] != 4 {
+		t.Fatalf("acme models = %d, want 4 (2 platform models + 1 enabled declared target + 1 override-only)", got["acme"])
 	}
 	if _, ok := got["empty"]; ok {
 		t.Fatalf("platform without accounts must not count models (got %d)", got["empty"])
@@ -135,8 +151,12 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	st, ctx := openHealthTestStore(t)
 	seedHealthPlatform(t, st, ctx, "acme", "openai", "a1", true, "")
 	svc := NewService(Server{Providers: failingSecretStore{st}})
-	if _, ok := svc.HealthCredentialOf(ctx, store.ProviderRow{ID: "a1", Platform: "acme", Kind: "openai"}); ok {
+	cFail, ok := svc.HealthCredentialOf(ctx, store.ProviderRow{ID: "a1", Platform: "acme", Kind: "openai"})
+	if ok {
 		t.Fatal("failed credential read must be ok=false (TS credentialVerdictOf unknown)")
+	}
+	if !strings.Contains(cFail.Detail, "secret read boom") {
+		t.Fatalf("failed read detail = %q, want the read error kept", cFail.Detail)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "auth.log"))
 	if err != nil {
@@ -146,7 +166,8 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 		t.Fatalf("auth.log missing failure trace: %s", raw)
 	}
 
-	// Session credential near expiry: warning + default detail (TS fromUpstreamStatus).
+	// Session credential: TS raw status is authenticated (enum 1), warning
+	// only inside the minimax window (MINIMAX_AUTH_WARN_MS default 10 min).
 	st2, ctx2 := openHealthTestStore(t)
 	seedHealthPlatform(t, st2, ctx2, "minimax", "minimax", "m1", true, "")
 	exp := time.Now().Add(48 * time.Hour).UnixMilli()
@@ -160,13 +181,77 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	if !ok {
 		t.Fatal("wanted a readable credential")
 	}
-	if c.Status != 5 {
-		t.Fatalf("credential status = %d, want 5 (USABLE)", c.Status)
+	if c.Status != 1 {
+		t.Fatalf("credential status = %d, want 1 (AUTHENTICATED for session kinds)", c.Status)
 	}
-	if !c.Warning || c.Detail != "凭据即将到期" {
-		t.Fatalf("warning/detail = %v/%q, want true/凭据即将到期 (TS fromUpstreamStatus)", c.Warning, c.Detail)
+	if c.Warning || c.Detail != "" {
+		t.Fatalf("48h minimax session warning/detail = %v/%q, want false/empty (TS MINIMAX_AUTH_WARN_MS default 10m)", c.Warning, c.Detail)
 	}
 	if c.Fingerprint == "" || strings.Contains(c.Fingerprint, "tok-test-not-real") {
 		t.Fatalf("fingerprint must be masked, never the raw token: %q", c.Fingerprint)
+	}
+
+	// MINIMAX_AUTH_WARN_MS is configurable (env > DB): widen the window to
+	// 3 days and the same 48h token warns.
+	t.Setenv("MINIMAX_AUTH_WARN_MS", "259200000")
+	if c2, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"}); !c2.Warning || c2.Detail != "凭据即将到期" {
+		t.Fatalf("with MINIMAX_AUTH_WARN_MS=3d: warning/detail = %v/%q, want true/凭据即将到期", c2.Warning, c2.Detail)
+	}
+	// Narrow it back to 10 minutes: 48h is normal again, 5 minutes warns.
+	t.Setenv("MINIMAX_AUTH_WARN_MS", "600000")
+	if c3, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"}); c3.Warning {
+		t.Fatalf("with MINIMAX_AUTH_WARN_MS=10m: 48h token warning = %v, want false", c3.Warning)
+	}
+	soon := time.Now().Add(5 * time.Minute).UnixMilli()
+	if err := st2.SetSecret(ctx2, "session:provider:m1", "session",
+		fmt.Sprintf(`{"accessToken":"tok-test-not-real-0123456789abcdef","expiresAtMs":%d}`, soon)); err != nil {
+		t.Fatalf("update session secret: %v", err)
+	}
+	if c4, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"}); !c4.Warning || c4.Detail != "凭据即将到期" || c4.Status != 1 {
+		t.Fatalf("5m expiry: warning/detail/status = %v/%q/%d, want true/凭据即将到期/1", c4.Warning, c4.Detail, c4.Status)
+	}
+
+	// qoder: warning only when expired (remainingMs <= 0).
+	stQ, ctxQ := openHealthTestStore(t)
+	seedHealthPlatform(t, stQ, ctxQ, "qoder", "qoder", "q1", true, "")
+	past := time.Now().Add(-time.Hour).UnixMilli()
+	if err := stQ.SetSecret(ctxQ, "session:provider:q1", "session",
+		fmt.Sprintf(`{"accessToken":"tok-test-not-real-qoder-0123456789","expiresAtMs":%d}`, past)); err != nil {
+		t.Fatalf("set qoder session: %v", err)
+	}
+	cQ, _ := NewService(Server{Providers: stQ}).HealthCredentialOf(ctxQ, store.ProviderRow{ID: "q1", Platform: "qoder"})
+	if cQ.Status != 3 || !cQ.Warning {
+		t.Fatalf("qoder expired: status/warning = %d/%v, want 3/true", cQ.Status, cQ.Warning)
+	}
+
+	// qoder with no session row: anonymous → MISSING(2), error detail "no session".
+	stQ2, ctxQ2 := openHealthTestStore(t)
+	seedHealthPlatform(t, stQ2, ctxQ2, "qoder", "qoder", "q2", true, "")
+	cQ2, okQ2 := NewService(Server{Providers: stQ2}).HealthCredentialOf(ctxQ2, store.ProviderRow{ID: "q2", Platform: "qoder"})
+	if !okQ2 || cQ2.Status != 2 || cQ2.Detail != "no session" {
+		t.Fatalf("qoder anonymous: ok/status/detail = %v/%d/%q, want true/2/no session", okQ2, cQ2.Status, cQ2.Detail)
+	}
+
+	// zcode never warns, and a session with no expiry is authenticated.
+	stZ, ctxZ := openHealthTestStore(t)
+	seedHealthPlatform(t, stZ, ctxZ, "zcode", "zcode", "z1", true, "")
+	if err := stZ.SetSecret(ctxZ, "session:provider:z1", "session",
+		`{"accessToken":"tok-test-not-real-zcode-0123456789"}`); err != nil {
+		t.Fatalf("set zcode session: %v", err)
+	}
+	cZ, _ := NewService(Server{Providers: stZ}).HealthCredentialOf(ctxZ, store.ProviderRow{ID: "z1", Platform: "zcode"})
+	if cZ.Status != 1 || cZ.Warning {
+		t.Fatalf("zcode: status/warning = %d/%v, want 1/false", cZ.Status, cZ.Warning)
+	}
+
+	// Open-platform api_key: raw status usable → USABLE(5), no warning.
+	stA, ctxA := openHealthTestStore(t)
+	seedHealthPlatform(t, stA, ctxA, "open", "openai", "o1", true, "")
+	if err := stA.SetSecret(ctxA, "key:provider:o1:key", "api_key", `{"apiKey":"sk-test-not-real-open-0123456789"}`); err != nil { // privacy:allow — 编造的样例
+		t.Fatalf("set api key: %v", err)
+	}
+	cA, _ := NewService(Server{Providers: stA}).HealthCredentialOf(ctxA, store.ProviderRow{ID: "o1", Platform: "open", Kind: "openai"})
+	if cA.Status != 5 || cA.Warning {
+		t.Fatalf("api_key: status/warning = %d/%v, want 5/false", cA.Status, cA.Warning)
 	}
 }

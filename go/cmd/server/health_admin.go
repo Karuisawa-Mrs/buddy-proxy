@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -23,7 +24,7 @@ type healthRuntime interface {
 	HealthCredentialOf(ctx context.Context, row store.ProviderRow) (admin.HealthCredential, bool)
 	HealthOutOfCredits(ctx context.Context, accountID string) bool
 	HealthSnapshotMeta(ctx context.Context) (atMs int64, refreshing bool)
-	HealthPlatformModels(ctx context.Context) (map[string]int, error)
+	HealthPlatformModels(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error)
 }
 
 // healthAdminAdapter copies admin's /health read face onto
@@ -61,14 +62,13 @@ func (a healthAdminAdapter) HealthBenefits(ctx context.Context) (httpapi.HealthB
 
 func (a healthAdminAdapter) HealthCredential(ctx context.Context, row store.ProviderRow) (httpapi.HealthCredential, bool) {
 	c, ok := a.svc.HealthCredentialOf(ctx, row)
-	if !ok {
-		return httpapi.HealthCredential{}, false
-	}
+	// Keep Detail even when ok=false: the failed read carries the error
+	// message /health shows under credential_unknown.
 	return httpapi.HealthCredential{
 		Kind: c.Kind, Status: c.Status, Fingerprint: c.Fingerprint,
 		ExpiresAt: c.ExpiresAtMs, RemainingSec: c.RemainingSec,
 		Warning: c.Warning, Detail: c.Detail, Generation: c.Generation,
-	}, true
+	}, ok
 }
 
 func (a healthAdminAdapter) HealthOutOfCredits(ctx context.Context, accountID string) bool {
@@ -79,26 +79,44 @@ func (a healthAdminAdapter) HealthSnapshotMeta(ctx context.Context) (int64, bool
 	return a.svc.HealthSnapshotMeta(ctx)
 }
 
-func (a healthAdminAdapter) HealthPlatformModels(ctx context.Context) (map[string]int, error) {
-	return a.svc.HealthPlatformModels(ctx)
+func (a healthAdminAdapter) HealthPlatformModels(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error) {
+	return a.svc.HealthPlatformModels(ctx, platforms, providers, declared)
+}
+
+// parseBoolSetting is TS parseBool (lib/core/env.ts): trim + lowercase,
+// 1/true/yes/on true, 0/false/no/off false, anything else unrecognized.
+func parseBoolSetting(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	}
+	return false, false
 }
 
 // requireAPIKeyOf resolves REQUIRE_API_KEY (TS requireApiKey, api-keys.ts
 // configFlag("REQUIRE_API_KEY", false)): env > DB config row > false — the
 // same order the panel's system settings use for the same key. Called per
-// request so runtime DB config changes show up in /health auth.
+// request so runtime DB config changes show up in /health auth. A DB read
+// failure logs a WARN instead of silently looking like "off".
 func requireAPIKeyOf(st *store.Store) bool {
-	if v := strings.TrimSpace(os.Getenv("REQUIRE_API_KEY")); v != "" {
-		return v == "true" || v == "1"
+	if raw := strings.TrimSpace(os.Getenv("REQUIRE_API_KEY")); raw != "" {
+		v, _ := parseBoolSetting(raw)
+		return v
 	}
-	if st != nil {
-		if rows, err := st.ListConfigRows(context.Background()); err == nil {
-			for _, r := range rows {
-				if r.Key == "REQUIRE_API_KEY" {
-					v := strings.TrimSpace(r.Value)
-					return v == "true" || v == "1"
-				}
-			}
+	if st == nil {
+		return false
+	}
+	rows, err := st.ListConfigRows(context.Background())
+	if err != nil {
+		slog.Warn("require api key: read config rows failed; answering false", "err", err)
+		return false
+	}
+	for _, r := range rows {
+		if r.Key == "REQUIRE_API_KEY" {
+			v, _ := parseBoolSetting(r.Value)
+			return v
 		}
 	}
 	return false

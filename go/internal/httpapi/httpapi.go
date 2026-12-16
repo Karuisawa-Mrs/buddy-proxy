@@ -103,7 +103,6 @@ type HealthStore interface {
 	ListPlatformPolicies(ctx context.Context) (map[string]string, error)
 	ListCooldowns(ctx context.Context) ([]store.CooldownRow, error)
 	ListAggregateModels(ctx context.Context) ([]store.AggregateModelRow, error)
-	GetCache(ctx context.Context, key string) (store.CacheRow, bool, error)
 }
 
 // HealthAdmin is the admin-side read face /health consumes for the parts
@@ -150,11 +149,6 @@ type HealthCredential struct {
 	Generation   int32  `json:"generation"`
 }
 
-// missingCredential is TS missingCredential() (kinds/compatible-platform.ts):
-// an account that declares no inference slot shows the missing view.
-func missingCredential() HealthCredential {
-	return HealthCredential{Kind: "api_key", Status: credentialStateMissing}
-}
 
 // HealthBenefitOutcome is TS BenefitOutcome (provider-kinds.ts). The optional
 // flags ride omitempty like TS's undefined; report/at are the plugin reply
@@ -228,10 +222,6 @@ type Server struct {
 	// changes show up in /health auth.
 	RequireAPIKey   bool
 	RequireAPIKeyOf func(ctx context.Context) bool
-	// RecentUpstreamFailures, when set, returns the recent request outcome
-	// kinds for a platform (TS recentUpstreamFailures). Nil → queued is not
-	// judged (Go has no recorder wired yet; never fabricated).
-	RecentUpstreamFailures func(platformID string, windowMs, nowMs int64) []string
 
 	// HealthCacheMaxAgeMs is the freshness window for snapshot.stale, in
 	// milliseconds. Zero falls back to 300000ms (TS HEALTH_CACHE_MS
@@ -512,9 +502,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 		// One credential read per account per request: the credential field
 		// (every row, TS kind.credential) and the verdict (enabled rows,
-		// TS credentialVerdictOf) share it. A failed/unwired read renders
-		// credential null (TS safe(() => kind.credential(row))) and leaves the
-		// verdict unknown — TS never fabricates a missing view here.
+		// TS credentialVerdictOf) share it. A failed read leaves the verdict
+		// unknown and keeps its detail so credential_unknown is not silent.
 		credOf := map[string]HealthCredential{}
 		credOK := map[string]bool{}
 		for _, row := range rows {
@@ -524,7 +513,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			}
 			c, ok := s.Admin.HealthCredential(ctx, row)
 			credOK[row.ID] = ok
-			if ok {
+			if ok || c.Detail != "" || c.Kind != "" {
 				credOf[row.ID] = c
 			}
 		}
@@ -558,7 +547,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 		// judge (TS platform-state/judgment.ts), in its declared order:
 		// no_account → accounts_off → (no_credential | credential_expired)
-		// → credential_unknown → out_of_credits → cooling → queued → ready.
+		// → credential_unknown → out_of_credits → cooling → ready.
 		on := 0
 		ready, serving, expired, unknown := 0, 0, 0, 0
 		for _, row := range rows {
@@ -624,8 +613,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			state = "out_of_credits"
 		case blockedByCooling:
 			state = "cooling"
-		case s.queuedEveryTime(plat.ID, nowMs):
-			state = "queued"
 		default:
 			state = "ready"
 		}
@@ -636,6 +623,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			var cred any
 			if credOK[row.ID] {
 				cred = credOf[row.ID]
+			} else if c, ok := credOf[row.ID]; ok && c.Detail != "" {
+				cred = c
 			}
 			var cd any
 			if v, ok := cooldowns[row.ID]; ok {
@@ -648,7 +637,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 				"credential":   cred,
 				"outOfCredits": spentOf(row),
 				"cooldown":     cd,
-				"snapshot":     s.accountSnapshot(ctx, plat, row),
+				"snapshot":     nil,
 			})
 		}
 
@@ -773,29 +762,6 @@ func (s *Server) requireAPIKey(ctx context.Context) bool {
 	return s.RequireAPIKey
 }
 
-const (
-	queueWindowMs    = 10 * 60_000
-	queueMinAttempts = 2
-)
-
-// queuedEveryTime is TS queuedEveryTime (platform-state/judgment.ts): at
-// least two requests in the last ten minutes and every one of them queued.
-// Go has no recent-request recorder wired yet; without one it answers false.
-func (s *Server) queuedEveryTime(platformID string, nowMs int64) bool {
-	if s.RecentUpstreamFailures == nil {
-		return false
-	}
-	recent := s.RecentUpstreamFailures(platformID, queueWindowMs, nowMs)
-	if len(recent) < queueMinAttempts {
-		return false
-	}
-	for _, kind := range recent {
-		if kind != "queued" {
-			return false
-		}
-	}
-	return true
-}
 
 // healthReason is TS reasonOf (lib/platform/platform-state/judgment.ts),
 // same words: the panel shows these strings as-is.
@@ -816,8 +782,6 @@ func healthReason(state, platformID string, accounts, on, usable, unreadable, no
 		base = fmt.Sprintf("平台 %s 的额度用尽", platformID)
 	case "cooling":
 		base = fmt.Sprintf("平台 %s 当前没有可用的账号（有账号处于冷却）", platformID)
-	case "queued":
-		base = fmt.Sprintf("平台 %s 最近每次请求都被上游排进队列（排队不冷却账号）", platformID)
 	case "ready":
 		base = fmt.Sprintf("平台 %s 有 %d 个账号能接请求", platformID, usable)
 	}
@@ -944,9 +908,9 @@ func (s *Server) declaredModelsByPlatform(ctx context.Context) (map[string][]str
 func (s *Server) platformModelCounts(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error) {
 	if s.Admin != nil {
 		if counter, ok := s.Admin.(interface {
-			HealthPlatformModels(ctx context.Context) (map[string]int, error)
+			HealthPlatformModels(ctx context.Context, platforms []store.PlatformRow, providers []store.ProviderRow, declared map[string][]string) (map[string]int, error)
 		}); ok {
-			return counter.HealthPlatformModels(ctx)
+			return counter.HealthPlatformModels(ctx, platforms, providers, declared)
 		}
 	}
 	accountsByPlatform := map[string]int{}
@@ -964,7 +928,7 @@ func (s *Server) platformModelCounts(ctx context.Context, platforms []store.Plat
 }
 
 var knownPlatformKinds = map[string]bool{
-	"openai": true, "anthropic": true, "responses": true,
+	"openai": true, "anthropic": true, "responses": true, "gemini": true,
 	"minimax": true, "qoder": true, "workbuddy": true, "zcode": true,
 	"sensenova": true, "intern-ai": true, "tokenrhythm": true, "qiniu": true, "xinghuo": true,
 }
@@ -1013,43 +977,6 @@ func appendUniqueString(list []string, v string) []string {
 	return append(list, v)
 }
 
-// accountSnapshot is TS snapshotOf(snapshot.data, kind, id): the account's row
-// at platforms[kind][id] from the health snapshot. Go has no vendor health
-// snapshot writer yet (only the quota sweeper's per-account quota:<id> rows,
-// which are a different shape), so the cache row "health_snapshot" is the
-// source when present and the answer is null otherwise — the quota probe row
-// is never substituted here.
-func (s *Server) accountSnapshot(ctx context.Context, plat store.PlatformRow, row store.ProviderRow) any {
-	if s.Store == nil {
-		return nil
-	}
-	cache, ok, err := s.Store.GetCache(ctx, "health_snapshot")
-	if err != nil || !ok || strings.TrimSpace(cache.Data) == "" {
-		return nil
-	}
-	var data map[string]any
-	if err := json.Unmarshal([]byte(cache.Data), &data); err != nil {
-		return nil
-	}
-	platforms, ok := data["platforms"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	kind := strings.ToLower(strings.TrimSpace(plat.Kind))
-	if kind == "" {
-		kind = strings.ToLower(strings.TrimSpace(row.Kind))
-	}
-	table, ok := platforms[kind].(map[string]any)
-	if !ok {
-		return nil
-	}
-	v, ok := table[row.ID]
-	if !ok {
-		return nil
-	}
-	sanitizeSnapshot(v)
-	return v
-}
 
 func sanitizeSnapshot(v any) {
 	switch t := v.(type) {
