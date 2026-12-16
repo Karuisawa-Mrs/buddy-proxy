@@ -1,11 +1,12 @@
 // dialect_test.go — A 档模块级契约测试（本包内，表驱动 t.Run）。
 //
 // 契约源（回指行号，以 TS 测试文件为准）:
-//   ts-server/test/dialect/hosted.ts          托管工具声明+结果两向、诊断纪律
-//   ts-server/test/dialect/custom-namespace.ts namespace 摊平、custom 自由文本、
-//                                              tool_search_call、defer_loading
-//   ts-server/lib/dialect/cache.ts            usage 三格口径（anthropic 算法侧）
-//   ts-server/lib/dialect/responses-response.ts usage details、stop 归一
+//
+//	ts-server/test/dialect/hosted.ts          托管工具声明+结果两向、诊断纪律
+//	ts-server/test/dialect/custom-namespace.ts namespace 摊平、custom 自由文本、
+//	                                           tool_search_call、defer_loading
+//	ts-server/lib/dialect/cache.ts            usage 三格口径（anthropic 算法侧）
+//	ts-server/lib/dialect/responses-response.ts usage details、stop 归一
 //
 // 断言纪律（派单）：断言「应该发生什么」——上游收到的 wire body 形状、
 // 客户端收到的响应帧形状、解码出的 ir 形状与诊断——不断言内部函数返回值当契约。
@@ -1220,7 +1221,7 @@ func TestSealedAndSignatureFidelity(t *testing.T) {
 				req := &ir.Request{Model: "m", Messages: []ir.Message{
 					{Role: "assistant", Parts: []ir.Part{{
 						Kind: ir.ToolCall, ID: "c1", Name: "shell",
-						Args: json.RawMessage(`{"cmd":"ls"}`),
+						Args:      json.RawMessage(`{"cmd":"ls"}`),
 						Signature: "THOUGHTSIG1", SignedBy: SignatureDialectGemini,
 					}}},
 					{Role: "user", Parts: []ir.Part{{Kind: ir.Text, Text: "继续"}}},
@@ -1789,6 +1790,343 @@ func TestStreamingMergingAndUsageOnce(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "responses_stream_no_duplicate_reasoning",
+			run: func(t *testing.T) {
+				// 派单用例 1（askbo/djiff 两处重复源）：deltas 已携带全文时，
+				// summary done 帧、item done 帧、completed.output 重放都不得再发
+				// KThink/KText——KThink 恰两条且拼接无损，KSealed/KUsage 各恰一条，
+				// 不得出现流中从未流式过的 KText。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"m\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}}\n\n" +
+					"event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"AL\"}\n\n" +
+					"event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"PHA\"}\n\n" +
+					"event: response.reasoning_summary_text.done\ndata: {\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs_1\",\"text\":\"ALPHA\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"ALPHA\"}],\"encrypted_content\":\"ENC123\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":5},\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"ALPHA\"}],\"encrypted_content\":\"ENC123\"},{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("err: %v", err)
+				}
+				think, sealed, usage, texts := 0, 0, 0, 0
+				text := ""
+				for _, e := range events {
+					switch e.Kind {
+					case ir.KThink:
+						think++
+						text += e.Text
+					case ir.KSealed:
+						sealed++
+					case ir.KUsage:
+						usage++
+					case ir.KText:
+						texts++
+					}
+				}
+				if think != 2 || text != "ALPHA" {
+					t.Fatalf("reasoning 应只有 deltas 的两条且拼接无损: count=%d text=%q events=%+v", think, text, events)
+				}
+				if texts != 0 {
+					t.Fatalf("delta 流上 completed.output 不得重放: KText=%d events=%+v", texts, events)
+				}
+				if sealed != 1 || usage != 1 {
+					t.Fatalf("KSealed/KUsage 各恰一条: sealed=%d usage=%d events=%+v", sealed, usage, events)
+				}
+			},
+		},
+		{
+			name: "responses_encode_sealed_folds_into_open_reasoning_item",
+			run: func(t *testing.T) {
+				// 派单用例 2：KSealed 到达时 reasoning item 已打开——编码面应把它
+				// 折进该 item 的唯一 done 帧（summary done 恰一次收束），不得为同一
+				// 条 reasoning 发第二个 item，id 须与 added 帧一致，加密内容保留。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"m\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}}\n\n" +
+					"event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"AL\"}\n\n" +
+					"event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"PHA\"}\n\n" +
+					"event: response.reasoning_summary_text.done\ndata: {\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs_1\",\"text\":\"ALPHA\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"ALPHA\"}],\"encrypted_content\":\"ENC123\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":5},\"output\":[]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				var buf bytes.Buffer
+				i := 0
+				err = newResponsesEncoder().EncodeStream(&buf, func() (ir.Event, bool) {
+					if i >= len(events) {
+						return ir.Event{}, false
+					}
+					e := events[i]
+					i++
+					return e, true
+				})
+				if err != nil {
+					t.Fatalf("encode: %v", err)
+				}
+				out := buf.String()
+				reasoningDones := 0
+				doneBlock := ""
+				for _, block := range strings.Split(out, "\n\n") {
+					if strings.Contains(block, "event: response.output_item.done") && strings.Contains(block, "\"type\":\"reasoning\"") {
+						reasoningDones++
+						doneBlock = block
+					}
+				}
+				if reasoningDones != 1 {
+					t.Fatalf("同一条 reasoning 只应有一个 item done 帧: got=%d\n%s", reasoningDones, out)
+				}
+				if !strings.Contains(doneBlock, "ENC123") || !strings.Contains(doneBlock, "\"id\":\"rs_1\"") {
+					t.Fatalf("折叠后的 item 应保留加密内容且 id 对齐 added 帧: %s", doneBlock)
+				}
+				if strings.Count(out, "event: response.reasoning_summary_text.done") != 1 {
+					t.Fatalf("summary done 帧应恰一次收束: %s", out)
+				}
+			},
+		},
+		{
+			name: "responses_stream_no_duplicate_tool_args",
+			run: func(t *testing.T) {
+				// 派单用例 3（uxber）：custom_tool_call 的 done 帧会重发完整 input，
+				// input deltas 已逐段携带过——KToolArgs 恰一条，KToolStart 恰一条。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"model\":\"m\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ctc_1\",\"call_id\":\"call_1\",\"name\":\"run\",\"status\":\"in_progress\",\"input\":\"\"}}\n\n" +
+					"event: response.custom_tool_call_input.delta\ndata: {\"type\":\"response.custom_tool_call_input.delta\",\"item_id\":\"ctc_1\",\"delta\":\"{\\\"x\\\":1}\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ctc_1\",\"call_id\":\"call_1\",\"name\":\"run\",\"input\":\"{\\\"x\\\":1}\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\",\"model\":\"m\",\"output\":[]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("err: %v", err)
+				}
+				starts, args := 0, 0
+				for _, e := range events {
+					if e.Kind == ir.KToolStart {
+						starts++
+					}
+					if e.Kind == ir.KToolArgs {
+						args++
+					}
+				}
+				if starts != 1 || args != 1 {
+					t.Fatalf("KToolStart/KToolArgs 各恰一条: starts=%d args=%d events=%+v", starts, args, events)
+				}
+			},
+		},
+		{
+			name: "responses_stream_stop_word_tool_on_delta_tool_call",
+			run: func(t *testing.T) {
+				// delta 流出现工具调用时收尾停词应为 tool（completed.output 为空
+				// 不得把 tool 误判成 stop）。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_3\",\"model\":\"m\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"ls\",\"status\":\"in_progress\",\"arguments\":\"\"}}\n\n" +
+					"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{}\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_3\",\"status\":\"completed\",\"model\":\"m\",\"output\":[]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("err: %v", err)
+				}
+				stop := ""
+				for _, e := range events {
+					if e.Kind == ir.KStop {
+						stop = e.Stop
+					}
+				}
+				if stop != "tool" {
+					t.Fatalf("停词应为 tool: %q events=%+v", stop, events)
+				}
+			},
+		},
+		{
+			name: "responses_stream_response_only_completed_fallback",
+			run: func(t *testing.T) {
+				// 无 item 帧的 response-only 流：全文只在 completed.output 里，
+				// 兜底应发 KText(\"hello\") 与 KUsage 各恰一条。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_4\",\"model\":\"m\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_4\",\"status\":\"completed\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2},\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("err: %v", err)
+				}
+				text, usage := 0, 0
+				body := ""
+				for _, e := range events {
+					if e.Kind == ir.KText {
+						text++
+						body += e.Text
+					}
+					if e.Kind == ir.KUsage {
+						usage++
+					}
+				}
+				if text != 1 || body != "hello" || usage != 1 {
+					t.Fatalf("兜底应发 KText(\"hello\") 与 KUsage 各恰一条: text=%d body=%q usage=%d events=%+v", text, body, usage, events)
+				}
+			},
+		},
+		{
+			name: "responses_stream_stop_word_tool_on_added_only_tool_call",
+			run: func(t *testing.T) {
+				// added 帧即携带完整 arguments（后续不再 delta）：
+				// KToolStart/KToolArgs 各恰一条，收尾停词应为 tool——
+				// 钉住 added 帧上的 sawToolCall 标记路径。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_5\",\"model\":\"m\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"ls\",\"status\":\"in_progress\",\"arguments\":\"{\\\"a\\\":1}\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_5\",\"status\":\"completed\",\"model\":\"m\",\"output\":[]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("err: %v", err)
+				}
+				starts, args := 0, 0
+				stop := ""
+				for _, e := range events {
+					if e.Kind == ir.KToolStart {
+						starts++
+					}
+					if e.Kind == ir.KToolArgs {
+						args++
+					}
+					if e.Kind == ir.KStop {
+						stop = e.Stop
+					}
+				}
+				if starts != 1 || args != 1 {
+					t.Fatalf("KToolStart/KToolArgs 各恰一条: starts=%d args=%d events=%+v", starts, args, events)
+				}
+				if stop != "tool" {
+					t.Fatalf("停词应为 tool: %q events=%+v", stop, events)
+				}
+			},
+		},
+		{
+			name: "responses_stream_stop_word_tool_on_done_only_custom_tool_call",
+			run: func(t *testing.T) {
+				// 重放式流：custom_tool_call 只出现在 done 帧（无 added、无
+				// input delta）——done 帧上的 sawToolCall 标记应把停词定为
+				// tool；无 delta 时 KToolArgs 恰一条，无重复源。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_6\",\"model\":\"m\"}}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ctc_1\",\"call_id\":\"call_1\",\"name\":\"run\",\"input\":\"{\\\"x\\\":1}\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_6\",\"status\":\"completed\",\"model\":\"m\",\"output\":[]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("err: %v", err)
+				}
+				args := 0
+				stop := ""
+				for _, e := range events {
+					if e.Kind == ir.KToolArgs {
+						args++
+					}
+					if e.Kind == ir.KStop {
+						stop = e.Stop
+					}
+				}
+				if args != 1 {
+					t.Fatalf("KToolArgs 恰一条: args=%d events=%+v", args, events)
+				}
+				if stop != "tool" {
+					t.Fatalf("停词应为 tool: %q events=%+v", stop, events)
+				}
+			},
+		},
+		{
+			name: "responses_encode_sealed_without_open_reasoning_standalone_item",
+			run: func(t *testing.T) {
+				// KSealed 到达时 reasoning item 未打开（done 帧直达、无
+				// added/delta）：编码面应先收束已打开的 text item，再把
+				// sealed 原样重发为独立 item——reasoning done 恰一条，
+				// output_index 排在 message 之后，不得折进 message item。
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_7\",\"model\":\"m\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"hi\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"ALPHA\"}],\"encrypted_content\":\"ENC123\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_7\",\"status\":\"completed\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2},\"output\":[]}}\n\ndata: [DONE]\n\n"
+				var events []ir.Event
+				err := newResponsesDecoder().DecodeStream(strings.NewReader(sse), func(e ir.Event) error {
+					events = append(events, e)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				var buf bytes.Buffer
+				i := 0
+				err = newResponsesEncoder().EncodeStream(&buf, func() (ir.Event, bool) {
+					if i >= len(events) {
+						return ir.Event{}, false
+					}
+					e := events[i]
+					i++
+					return e, true
+				})
+				if err != nil {
+					t.Fatalf("encode: %v", err)
+				}
+				out := buf.String()
+				if strings.Count(out, "event: response.reasoning_summary_text.done") != 0 {
+					t.Fatalf("未打开的 reasoning 不得发 summary done 帧\n%s", out)
+				}
+				var doneFrames []map[string]any
+				for _, block := range strings.Split(out, "\n\n") {
+					if !strings.Contains(block, "event: response.output_item.done") {
+						continue
+					}
+					line := ""
+					for _, ln := range strings.Split(block, "\n") {
+						if strings.HasPrefix(ln, "data: ") {
+							line = strings.TrimPrefix(ln, "data: ")
+						}
+					}
+					doneFrames = append(doneFrames, parseJSON(t, line))
+				}
+				if len(doneFrames) != 2 {
+					t.Fatalf("应恰好收束 message 与 reasoning 两个 item: %d\n%s", len(doneFrames), out)
+				}
+				m0, ok := doneFrames[0]["item"].(map[string]any)
+				if !ok || m0["type"] != "message" {
+					t.Fatalf("第一个 item done 应是 message（先收束已打开的 text）: %+v\n%s", doneFrames[0], out)
+				}
+				if doneFrames[0]["output_index"] != float64(0) {
+					t.Fatalf("message done 的 output_index 应为 0: %+v", doneFrames[0])
+				}
+				m1, ok := doneFrames[1]["item"].(map[string]any)
+				if !ok || m1["type"] != "reasoning" {
+					t.Fatalf("第二个 item done 应是 reasoning（sealed 原样重发）: %+v\n%s", doneFrames[1], out)
+				}
+				if doneFrames[1]["output_index"] != float64(1) {
+					t.Fatalf("reasoning done 的 output_index 应为 1: %+v", doneFrames[1])
+				}
+				if m1["id"] != "rs_1" || m1["encrypted_content"] != "ENC123" {
+					t.Fatalf("sealed item 应原样保留 id 与加密内容: %+v", m1)
+				}
+			},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, c.run)
@@ -1909,11 +2247,11 @@ func TestDialectMiscContract(t *testing.T) {
 // 在实现未到时，这八个桩都指向 Stub*——全部子测应红在 ErrNotImplemented，
 // 与「行为不符」红分开计数（见交付报告）。
 
-func newResponsesDecoder() Decoder  { return StubDecoder{D: DialectResponses} }
-func newChatDecoder() Decoder       { return StubDecoder{D: DialectChat} }
-func newAnthropicDecoder() Decoder  { return StubDecoder{D: DialectAnthropic} }
-func newGeminiDecoder() Decoder     { return StubDecoder{D: DialectGemini} }
-func newResponsesEncoder() Encoder  { return StubEncoder{D: DialectResponses} }
-func newChatEncoder() Encoder       { return StubEncoder{D: DialectChat} }
-func newAnthropicEncoder() Encoder  { return StubEncoder{D: DialectAnthropic} }
-func newGeminiEncoder() Encoder     { return StubEncoder{D: DialectGemini} }
+func newResponsesDecoder() Decoder { return StubDecoder{D: DialectResponses} }
+func newChatDecoder() Decoder      { return StubDecoder{D: DialectChat} }
+func newAnthropicDecoder() Decoder { return StubDecoder{D: DialectAnthropic} }
+func newGeminiDecoder() Decoder    { return StubDecoder{D: DialectGemini} }
+func newResponsesEncoder() Encoder { return StubEncoder{D: DialectResponses} }
+func newChatEncoder() Encoder      { return StubEncoder{D: DialectChat} }
+func newAnthropicEncoder() Encoder { return StubEncoder{D: DialectAnthropic} }
+func newGeminiEncoder() Encoder    { return StubEncoder{D: DialectGemini} }

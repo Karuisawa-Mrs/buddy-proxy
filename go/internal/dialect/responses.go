@@ -1339,6 +1339,10 @@ func nonNilArr(a []any) []any {
 func (c responsesCodec) DecodeStream(r io.Reader, sink func(ir.Event) error) error {
 	started := false
 	usageSent := false
+	sawStreamItems := false
+	thinkDeltaSeen := false
+	customArgsSeen := false
+	sawToolCall := false
 	return scanSSE(r, func(event string, data []byte) error {
 		payload := strings.TrimSpace(string(data))
 		if payload == "" {
@@ -1369,50 +1373,82 @@ func (c responsesCodec) DecodeStream(r io.Reader, sink func(ir.Event) error) err
 			}
 		case "response.output_text.delta":
 			emit = append(emit, ir.Event{Kind: ir.KText, Text: strField(m, "delta")})
+			sawStreamItems = true
 		case "response.reasoning.delta", "response.reasoning_summary_text.delta":
 			emit = append(emit, ir.Event{Kind: ir.KThink, Text: strField(m, "delta")})
+			thinkDeltaSeen = true
+			sawStreamItems = true
 		case "response.reasoning_summary_text.done":
-			emit = append(emit, ir.Event{Kind: ir.KThink, Text: strField(m, "text")})
+			// deltas already carried this summary; a done frame repeating it would duplicate reasoning
+			if !thinkDeltaSeen {
+				emit = append(emit, ir.Event{Kind: ir.KThink, Text: strField(m, "text")})
+				thinkDeltaSeen = true
+			}
+		case "response.reasoning_summary_part.added":
+			// a new summary part starts; its done frame may be the only carrier of its text
+			thinkDeltaSeen = false
 		case "response.output_item.added":
 			item := mapField(m, "item")
 			if item != nil {
+				if strField(item, "type") == "reasoning" {
+					thinkDeltaSeen = false
+				}
+				if t := strField(item, "type"); t == "function_call" || t == "custom_tool_call" {
+					sawToolCall = true
+				}
 				events := responsesStreamItemAdded(item)
 				emit = append(emit, events...)
+				if len(events) > 0 {
+					sawStreamItems = true
+				}
 			}
 		case "response.function_call_arguments.delta":
 			emit = append(emit, ir.Event{Kind: ir.KToolArgs, ID: strField(m, "call_id"), Text: strField(m, "delta")})
+			sawStreamItems = true
+			sawToolCall = true
 		case "response.custom_tool_call_input.delta":
 			emit = append(emit, ir.Event{Kind: ir.KToolArgs, Text: strField(m, "delta")})
+			customArgsSeen = true
+			sawStreamItems = true
+			sawToolCall = true
 		case "response.output_item.done":
 			item := mapField(m, "item")
 			if item != nil {
+				if t := strField(item, "type"); t == "function_call" || t == "custom_tool_call" {
+					sawToolCall = true
+				}
 				events := responsesStreamItemDone(item)
+				// custom_tool_call done re-sends the full input; input deltas already carried it
+				if strField(item, "type") == "custom_tool_call" && customArgsSeen {
+					events = nil
+				}
 				emit = append(emit, events...)
+				if len(events) > 0 {
+					sawStreamItems = true
+				}
 			}
 		case "response.completed", "response.incomplete":
 			resp := mapField(m, "response")
 			if resp != nil {
-				for _, ev := range responsesOutputEvents(resp, &[]ir.ConversionDiagnostic{}) {
-					// text already streamed via deltas; suppress duplicate KText
-					if ev.Kind == ir.KText {
-						continue
-					}
-					emit = append(emit, ev)
+				if !sawStreamItems {
+					// response-only stream: the full payload lives in completed.output
+					emit = append(emit, responsesOutputEvents(resp, &[]ir.ConversionDiagnostic{})...)
 				}
+				// delta stream: items already streamed; completed only adds usage + stop (TS responses-stream.ts 口径)
 				if u, ok := resp["usage"].(map[string]any); ok && !usageSent {
 					emit = append(emit, ir.Event{Kind: ir.KUsage, Usage: decodeResponsesUsage(u)})
 					usageSent = true
 				}
-				stop := responsesStopWord(resp, strField(resp, "status"), emit)
-				if typ == "response.completed" {
-					// incomplete_details respected above
+				stopEvents := emit
+				if sawToolCall {
+					stopEvents = append(stopEvents, ir.Event{Kind: ir.KToolStart})
 				}
+				stop := responsesStopWord(resp, strField(resp, "status"), stopEvents)
 				emit = append(emit, responsesStopEvent(stop, ""))
 			}
 		case "response.error", "error":
 			emit = append(emit, ir.Event{Kind: ir.KError, Text: responsesErrorText(m["error"]), Code: responsesErrorCode(m["error"])})
 		}
-		_ = started
 		for _, e := range emit {
 			if err := sink(e); err != nil {
 				return err
@@ -1549,10 +1585,10 @@ func (c responsesCodec) EncodeStream(w io.Writer, next func() (ir.Event, bool)) 
 			return nil
 		}
 		if err := emit("response.reasoning_summary_text.done", map[string]any{
-			"item_id":      reasoningItemID,
-			"output_index": reasoningIndex,
+			"item_id":       reasoningItemID,
+			"output_index":  reasoningIndex,
 			"summary_index": 0,
-			"text":         reasoningBuf,
+			"text":          reasoningBuf,
 		}); err != nil {
 			return err
 		}
@@ -1650,9 +1686,9 @@ func (c responsesCodec) EncodeStream(w io.Writer, next func() (ir.Event, bool)) 
 			return nil
 		}
 		if err := emit("response.function_call_arguments.done", map[string]any{
-			"item_id":       toolItemID,
-			"output_index":  toolIndex,
-			"arguments":     args,
+			"item_id":      toolItemID,
+			"output_index": toolIndex,
+			"arguments":    args,
 		}); err != nil {
 			return err
 		}
@@ -1861,37 +1897,87 @@ func (c responsesCodec) EncodeStream(w io.Writer, next func() (ir.Event, bool)) 
 			if err := ensureStarted(); err != nil {
 				return err
 			}
-			// close any open items before emitting a standalone done item
-			if toolOpen {
-				if err := closeTool(); err != nil {
-					return err
-				}
-			}
-			if reasoningOpen {
-				if err := closeReasoning(); err != nil {
-					return err
-				}
-			}
-			if textOpen {
-				if err := closeText(); err != nil {
-					return err
-				}
-			}
 			var v any
-			if err := json.Unmarshal([]byte(ev.Text), &v); err == nil {
-				itemMap, _ := v.(map[string]any)
+			parseErr := json.Unmarshal([]byte(ev.Text), &v)
+			itemMap, _ := v.(map[string]any)
+			sealedType := ""
+			if itemMap != nil {
+				sealedType = strField(itemMap, "type")
+			}
+			// A reasoning item that streamed its summary deltas must fold the sealed cell
+			// into that one item; emitting a second done item duplicates the reasoning.
+			isReasoningSealed := parseErr != nil || itemMap == nil || sealedType == "" || sealedType == "reasoning"
+			if reasoningOpen && isReasoningSealed {
+				if toolOpen {
+					if err := closeTool(); err != nil {
+						return err
+					}
+				}
+				if reasoningBuf != "" {
+					if err := emit("response.reasoning_summary_text.done", map[string]any{
+						"item_id":       reasoningItemID,
+						"output_index":  reasoningIndex,
+						"summary_index": 0,
+						"text":          reasoningBuf,
+					}); err != nil {
+						return err
+					}
+				}
+				item := itemMap
+				if item == nil {
+					item = map[string]any{"type": "reasoning", "id": reasoningItemID}
+				}
+				if reasoningItemID != "" {
+					item["id"] = reasoningItemID
+				}
+				if reasoningBuf != "" {
+					if s, ok := item["summary"].([]any); !ok || len(s) == 0 {
+						item["summary"] = []any{map[string]any{"type": "summary_text", "text": reasoningBuf}}
+					}
+				}
+				if parseErr != nil || itemMap == nil {
+					item["encrypted_content"] = ev.Text
+				}
 				if err := emit("response.output_item.done", map[string]any{
-					"output_index": outputIndex,
-					"item":         v,
+					"output_index": reasoningIndex,
+					"item":         item,
 				}); err != nil {
 					return err
 				}
-				if itemMap != nil {
-					outputItems = append(outputItems, itemMap)
-				} else {
-					outputItems = append(outputItems, v)
-				}
+				outputItems = append(outputItems, item)
+				reasoningOpen = false
 				outputIndex++
+			} else {
+				// standalone sealed cell (no matching open reasoning item)
+				if toolOpen {
+					if err := closeTool(); err != nil {
+						return err
+					}
+				}
+				if reasoningOpen {
+					if err := closeReasoning(); err != nil {
+						return err
+					}
+				}
+				if textOpen {
+					if err := closeText(); err != nil {
+						return err
+					}
+				}
+				if parseErr == nil {
+					if err := emit("response.output_item.done", map[string]any{
+						"output_index": outputIndex,
+						"item":         v,
+					}); err != nil {
+						return err
+					}
+					if itemMap != nil {
+						outputItems = append(outputItems, itemMap)
+					} else {
+						outputItems = append(outputItems, v)
+					}
+					outputIndex++
+				}
 			}
 		case ir.KToolStart:
 			if err := openTool(ev.ID, ev.Name, "function_call"); err != nil {
