@@ -5,6 +5,9 @@
 用插件自己的 Node 测试编排和断言，本地假上游接住真实 `host.http.fetch` /
 转发链路请求。
 
+插件契约（manifest、宿主原语、`loginFlow`/`quotaProbe` ctx 形状与额度视图）见
+[plugin-development.md](./plugin-development.md)。
+
 对应方案：`docs/references/designs/2026-12-17-1925-plugin-runtime-verification-plan.md`
 §3.2 / §3.3 / §4 P1。
 
