@@ -383,7 +383,7 @@ func TestGetLoginStatusQoderDeviceFlowApproved(t *testing.T) {
 	}
 }
 
-func TestSensenovaAdminLoginUnsupportedAndClosesPending(t *testing.T) {
+func TestSensenovaPluginLoginPasswordFlowClosesPending(t *testing.T) {
 	st, ctx := openHealthTestStore(t)
 	seedLoginTestAccount(t, st, ctx, "sn-login-1", "sensenova", "sensenova", "sn-alias")
 	host := newLoginTestHost(t, "sensenova", pluginrt.HostOptions{
@@ -392,46 +392,243 @@ func TestSensenovaAdminLoginUnsupportedAndClosesPending(t *testing.T) {
 	})
 	svc := NewService(Server{Providers: st, Plugins: host})
 
-	// TS beginLogin switch registers minimax/qoder/zcode/workbuddy only:
-	// sensenova answers the no-login sentence (plugins platform, not a flow).
+	// Design §3.1 plugin-login layer: manifest.login=password + loginFlow
+	// registers sensenova; BeginLogin must not keep a per-kind whitelist.
 	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
 		UpstreamId: "sensenova", AccountId: "sn-login-1",
 	}))
 	if err != nil {
 		t.Fatalf("BeginLogin sensenova: %v", err)
 	}
-	if begin.Msg.GetOk() {
-		t.Fatalf("sensenova BeginLogin ok=true, want TS refusal")
+	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil {
+		t.Fatalf("sensenova BeginLogin = ok:%v msg:%q, want pending password session", begin.Msg.GetOk(), begin.Msg.GetMessage())
 	}
-	if msg := begin.Msg.GetMessage(); !strings.HasPrefix(msg, "这个上游没有登录方式：sensenova。") {
-		t.Fatalf("sensenova begin message = %q, want no-login sentence", msg)
+	if got := begin.Msg.GetSession().GetMethod(); got != "password" {
+		t.Fatalf("sensenova begin method = %q, want password", got)
 	}
+	loginID := begin.Msg.GetSession().GetLoginId()
 
-	// Seed a pending login window; password login closes it (closePendingLogins).
-	if err := saveLogin(ctx, st, &storedLogin{
-		LoginID: "sn-pending-1", UpstreamID: "sensenova", AccountID: "sn-login-1",
-		Status: "pending", Method: "password", ExpiresAt: time.Now().Add(time.Minute).UnixMilli(),
-		Message: "等待中。",
-	}); err != nil {
-		t.Fatalf("seed pending login: %v", err)
-	}
+	// Empty credentials make the real plugin stop before network with its
+	// config sentence; the admin face must close the pending window failed.
 	resp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
 		UpstreamId: "sensenova", AccountId: "sn-login-1",
-		Username: "sn-user@example.test", Password: "sn-pass-not-real", // privacy:allow — 编造的样例
 	}))
 	if err != nil {
 		t.Fatalf("LoginWithPassword: %v", err)
 	}
-	want := "这个账号不支持账号密码登录：sn-alias"
-	if resp.Msg.GetOk() || resp.Msg.GetMessage() != want {
-		t.Fatalf("LoginWithPassword = ok:%v msg:%q, want ok:false %q", resp.Msg.GetOk(), resp.Msg.GetMessage(), want)
+	if resp.Msg.GetOk() || !strings.Contains(resp.Msg.GetMessage(), "没有配置 SenseNova 的账号密码") {
+		t.Fatalf("LoginWithPassword = ok:%v msg:%q, want plugin config failure", resp.Msg.GetOk(), resp.Msg.GetMessage())
 	}
-	closed, err := loadLogin(ctx, st, "sn-pending-1")
+	closed, err := loadLogin(ctx, st, loginID)
 	if err != nil || closed == nil {
 		t.Fatalf("load closed pending login: %v", err)
 	}
-	if closed.Status != "failed" || closed.Message != want {
-		t.Fatalf("pending login after password refusal = status:%q msg:%q, want failed/%q", closed.Status, closed.Message, want)
+	if closed.Status != "failed" || !strings.Contains(closed.Message, "没有配置 SenseNova 的账号密码") {
+		t.Fatalf("pending login after failed submit = status:%q msg:%q", closed.Status, closed.Message)
+	}
+}
+
+func TestOpencodeGoAdminLoginDeviceFlowThroughPlatformPlugin(t *testing.T) {
+	var approved atomic.Int32
+	fake := newLoginTestFake(func(r loginTestReq) (int, string) {
+		switch r.Path {
+		case "/console/auth/device/code":
+			return 200, `{"device_code":"og-dev-1","user_code":"OG-CODE-1","verification_uri":"https://opencode.ai/device","verification_uri_complete":"https://opencode.ai/device?code=OG-CODE-1","expires_in":300,"interval":5}`
+		case "/console/auth/device/token":
+			if approved.Load() == 1 {
+				return 200, `{"access_token":"og-at-not-real","refresh_token":"og-rt-not-real","expires_in":3600,"org_id":"org-not-real"}` // privacy:allow — 编造的样例
+			}
+			return 400, `{"error":"authorization_pending"}`
+		}
+		return 404, `{"error":"unexpected_path"}`
+	})
+	defer fake.close()
+	target, err := url.Parse(fake.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, ctx := openHealthTestStore(t)
+	now := time.Now()
+	// Custom platform id with plugin_ids carrying opencode-go: login
+	// dispatch must follow the platform's plugin, not hardcoded platform ids.
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "my-go", Label: "My Go", BaseURL: "https://opencode.ai/inference/go/openai/v1",
+		Kind: "responses", Models: "[]", PluginIDs: []string{"opencode-go"},
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert platform: %v", err)
+	}
+	if err := st.UpsertProvider(ctx, store.ProviderRow{
+		ID: "og-acct", Platform: "my-go", Kind: "responses", Alias: "og", Enabled: true, Weight: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	hostStore := newLoginFlowMemStore()
+	host := newLoginTestHost(t, "opencode-go", pluginrt.HostOptions{
+		AllowInternal: true,
+		Fetch:         &http.Client{Transport: loginTestRewriteTransport{target: target}},
+		Store:         hostStore,
+	})
+	svc := NewService(Server{Providers: st, Plugins: host})
+
+	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
+		UpstreamId: "my-go", AccountId: "og-acct",
+	}))
+	if err != nil {
+		t.Fatalf("BeginLogin opencode-go: %v", err)
+	}
+	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil {
+		t.Fatalf("opencode-go BeginLogin = ok:%v msg:%q, want device session", begin.Msg.GetOk(), begin.Msg.GetMessage())
+	}
+	sess := begin.Msg.GetSession()
+	if sess.GetMethod() != "device" || sess.GetStatus() != "pending" || sess.GetUserCode() != "OG-CODE-1" {
+		t.Fatalf("opencode-go begin session = %+v, want pending device OG-CODE-1", sess)
+	}
+	pending, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
+	if err != nil {
+		t.Fatalf("GetLoginStatus pending: %v", err)
+	}
+	if got := pending.Msg.GetSession().GetStatus(); got != "pending" {
+		t.Fatalf("opencode-go pending status = %q, want pending", got)
+	}
+	approved.Store(1)
+	done, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
+	if err != nil {
+		t.Fatalf("GetLoginStatus approved: %v", err)
+	}
+	if got := done.Msg.GetSession().GetStatus(); got != "approved" {
+		t.Fatalf("opencode-go approved status = %q (%s), want approved", got, done.Msg.GetSession().GetMessage())
+	}
+	hostSess := hostStore.get("og-acct", "session:provider:og-acct")
+	if !strings.Contains(string(hostSess), "og-at-not-real") { // privacy:allow — 编造的样例
+		t.Fatalf("opencode-go plugin host.store session = %s, want access token", hostSess)
+	}
+	sec, found, err := st.GetSecret(ctx, "session:provider:og-acct")
+	if err != nil || !found {
+		t.Fatalf("opencode-go session secret missing: found=%v err=%v", found, err)
+	}
+	if !strings.Contains(sec.Data, "og-at-not-real") { // privacy:allow — 编造的样例
+		t.Fatalf("opencode-go session secret = %s, want access token", sec.Data)
+	}
+}
+
+func TestTokenrhythmAdminPasswordLoginFlow(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/auth/login" {
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte(`{"error":"unexpected_path"}`))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Add("Set-Cookie", "tr_session=not-real-session; Path=/; HttpOnly")
+		_, _ = w.Write([]byte(`{"data":{"user":{"id":"u-1","name":"Tester"}}}`))
+	}))
+	defer fake.Close()
+	target, err := url.Parse(fake.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, ctx := openHealthTestStore(t)
+	now := time.Now()
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "tr-platform", Label: "TR", BaseURL: "https://tokenrhythm.studio/v1",
+		Kind: "openai", Models: "[]", PluginIDs: []string{"tokenrhythm"},
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert platform: %v", err)
+	}
+	if err := st.UpsertProvider(ctx, store.ProviderRow{
+		ID: "tr-acct", Platform: "tr-platform", Kind: "openai", Alias: "tr", Enabled: true, Weight: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	hostStore := newLoginFlowMemStore()
+	host := newLoginTestHost(t, "tokenrhythm", pluginrt.HostOptions{
+		AllowInternal: true,
+		Fetch:         &http.Client{Transport: loginTestRewriteTransport{target: target}},
+		Store:         hostStore,
+	})
+	svc := NewService(Server{Providers: st, Plugins: host})
+
+	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
+		UpstreamId: "tr-platform", AccountId: "tr-acct",
+	}))
+	if err != nil {
+		t.Fatalf("BeginLogin tokenrhythm: %v", err)
+	}
+	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil || begin.Msg.GetSession().GetMethod() != "password" {
+		t.Fatalf("tokenrhythm BeginLogin = ok:%v msg:%q session=%+v, want password session", begin.Msg.GetOk(), begin.Msg.GetMessage(), begin.Msg.GetSession())
+	}
+	loginID := begin.Msg.GetSession().GetLoginId()
+	resp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
+		UpstreamId: "tr-platform", AccountId: "tr-acct",
+		Username: "tr-account", Password: "tr-pass-not-real", Remember: true, // privacy:allow — 编造的样例
+	}))
+	if err != nil {
+		t.Fatalf("LoginWithPassword: %v", err)
+	}
+	if !resp.Msg.GetOk() || resp.Msg.GetMessage() != "登录完成。" {
+		t.Fatalf("tokenrhythm LoginWithPassword = ok:%v msg:%q, want ok 登录完成。", resp.Msg.GetOk(), resp.Msg.GetMessage())
+	}
+	mu.Lock()
+	gotBodies := append([]string(nil), bodies...)
+	mu.Unlock()
+	if len(gotBodies) != 1 || !strings.Contains(gotBodies[0], `"account":"tr-account"`) || !strings.Contains(gotBodies[0], `"password":"tr-pass-not-real"`) { // privacy:allow — 编造的样例
+		t.Fatalf("tokenrhythm login requests = %q, want one credential POST", gotBodies)
+	}
+	hostSess := hostStore.get("tr-acct", "session:provider:tr-acct")
+	if !strings.Contains(string(hostSess), "tr_session=not-real-session") { // privacy:allow — 编造的样例
+		t.Fatalf("tokenrhythm host.store session = %s, want login cookie", hostSess)
+	}
+	closed, err := loadLogin(ctx, st, loginID)
+	if err != nil || closed == nil {
+		t.Fatalf("load closed pending login: %v", err)
+	}
+	if closed.Status != "approved" || closed.CredentialID != "session:provider:tr-acct" {
+		t.Fatalf("pending login after password success = status:%q credential:%q", closed.Status, closed.CredentialID)
+	}
+}
+
+func TestBeginLoginWithoutLoginPluginKeepsNoLoginSentence(t *testing.T) {
+	st, ctx := openHealthTestStore(t)
+	seedLoginTestAccount(t, st, ctx, "qi-acct", "qiniu", "openai", "qi-alias")
+	host := newLoginTestHost(t, "qiniu", pluginrt.HostOptions{
+		AllowInternal: true,
+		Store:         newLoginFlowMemStore(),
+	})
+	svc := NewService(Server{Providers: st, Plugins: host})
+
+	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
+		UpstreamId: "qiniu", AccountId: "qi-acct",
+	}))
+	if err != nil {
+		t.Fatalf("BeginLogin qiniu: %v", err)
+	}
+	if begin.Msg.GetOk() {
+		t.Fatalf("qiniu BeginLogin ok=true, want no-login refusal")
+	}
+	if msg := begin.Msg.GetMessage(); !strings.HasPrefix(msg, "这个上游没有登录方式：qiniu。") {
+		t.Fatalf("qiniu begin message = %q, want no-login sentence", msg)
+	}
+	resp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
+		UpstreamId: "qiniu", AccountId: "qi-acct",
+		Username: "qi-user", Password: "qi-pass", // privacy:allow — 编造的样例
+	}))
+	if err != nil {
+		t.Fatalf("qiniu LoginWithPassword: %v", err)
+	}
+	if want := "这个账号不支持账号密码登录：qi-alias"; resp.Msg.GetOk() || resp.Msg.GetMessage() != want {
+		t.Fatalf("qiniu LoginWithPassword = ok:%v msg:%q, want ok:false %q", resp.Msg.GetOk(), resp.Msg.GetMessage(), want)
 	}
 }
 
