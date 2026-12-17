@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"agentfacade/internal/pluginrt"
@@ -139,8 +140,16 @@ func backfillPlatformPluginIDs(ctx context.Context, st pluginStore, lister Plugi
 	for _, row := range rows {
 		matched := matchPlatformPlugins(lister, row)
 		if pluginOwnsPlatformID(lister, row.ID) {
-			if !sameStringList(row.PluginIDs, matched) {
-				if err := st.SetPlatformPluginIDs(ctx, row.ID, matched); err != nil {
+			// A plugin-owned row belongs to that plugin structurally, even when
+			// the plugin is OFF. Keep its owner id attached so plugin_ids never
+			// collapses to [] (which the panel reads as a user-created row and
+			// never hides); the OFF plugin's state hides the row instead.
+			ids := matched
+			if !slices.Contains(ids, row.ID) {
+				ids = append(append([]string{}, ids...), row.ID)
+			}
+			if !sameStringList(row.PluginIDs, ids) {
+				if err := st.SetPlatformPluginIDs(ctx, row.ID, ids); err != nil {
 					return fmt.Errorf("admin: reconcile platform %s plugins: %w", row.ID, err)
 				}
 			}
