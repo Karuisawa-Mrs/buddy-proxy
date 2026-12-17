@@ -520,7 +520,7 @@ func (s *service) BeginLogin(
 			Ok: false, Message: loginErrorTextOf(fmt.Errorf("unknown upstream: 这个上游还没有登录的办法：%s", row.Platform)),
 		}), nil
 	}
-	loginCtx := loginContextOf(row.ID, row.Platform, kindWordOfRow(row), "")
+	loginCtx := loginContextOf(row.ID, row.Platform, s.kindWordOfRow(row), "")
 	var raw json.RawMessage
 	var callErr error
 	if multi := s.loginMultiCaller(); multi != nil {
@@ -844,7 +844,7 @@ func (s *service) LoginWithPassword(
 	if !hasLogin || multi == nil || !hasManifest || manifest.Login != "password" {
 		return fail(fmt.Sprintf("这个账号不支持账号密码登录：%s", name))
 	}
-	loginCtx := loginContextOf(row.ID, row.Platform, kindWordOfRow(row), "")
+	loginCtx := loginContextOf(row.ID, row.Platform, s.kindWordOfRow(row), "")
 	extra := map[string]string{"remember": fmt.Sprintf("%t", req.Msg.GetRemember())}
 	if v := strings.TrimSpace(req.Msg.GetCaptchaVerifyParam()); v != "" {
 		extra["captchaVerifyParam"] = v
@@ -970,7 +970,7 @@ func (s *service) ExchangeLoginCode(
 	ctxKind := pluginID
 	if rowFound {
 		acctID = row.ID
-		ctxKind = kindWordOfRow(row)
+		ctxKind = s.kindWordOfRow(row)
 	}
 	raw, err := multi.CallMulti(ctx, pluginID, acctID, "loginFlow.exchangeCode",
 		nil, loginContextOf(acctID, upstreamID, ctxKind, ""), code)
@@ -1025,7 +1025,7 @@ func (s *service) ImportLoginToken(
 	ctxKind := pluginID
 	if rowFound {
 		acctID = row.ID
-		ctxKind = kindWordOfRow(row)
+		ctxKind = s.kindWordOfRow(row)
 	}
 	raw, err := multi.CallMulti(ctx, pluginID, acctID, "loginFlow.importToken",
 		nil, loginContextOf(acctID, upstreamID, ctxKind, ""), token)
@@ -1055,9 +1055,9 @@ func (s *service) ImportLoginToken(
 // ── ZCode claim ──
 
 // zcodeAccountOf is TS isZcodeAccount: the row's kind is zcode.
-func zcodeAccountOf(row store.ProviderRow) bool {
+func (s *service) zcodeAccountOf(row store.ProviderRow) bool {
 	return strings.EqualFold(strings.TrimSpace(row.Kind), "zcode") ||
-		kindWordOfRow(row) == "zcode"
+		s.kindWordOfRow(row) == "zcode"
 }
 
 // GetZcodeClaimStatus answers captcha config + offers. The offer
@@ -1081,7 +1081,7 @@ func (s *service) GetZcodeClaimStatus(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	emptyCaptcha := &adminv1.ZcodeCaptchaConfig{Present: false, Enabled: false}
-	if !found || !zcodeAccountOf(row) {
+	if !found || !s.zcodeAccountOf(row) {
 		return connect.NewResponse(&adminv1.GetZcodeClaimStatusResponse{
 			Ok: false, Message: "这个账号不是 zcode 账号，没有活动额度可领",
 			Captcha: emptyCaptcha, Offers: []*adminv1.ZcodeClaimOffer{}, CaptchaAvailable: false,
@@ -1158,7 +1158,7 @@ func (s *service) ClaimZcodePlan(
 			PlanId: req.Msg.GetPlanId(), CampaignId: req.Msg.GetCampaignId(),
 		})
 	}
-	if !found || !zcodeAccountOf(row) {
+	if !found || !s.zcodeAccountOf(row) {
 		return connect.NewResponse(&adminv1.ClaimZcodePlanResponse{
 			Ok: false, Message: "这个账号不是 zcode 账号，没有活动额度可领",
 			Outcome: adminv1.ZcodeClaimOutcome_ZCODE_CLAIM_OUTCOME_FAILED,

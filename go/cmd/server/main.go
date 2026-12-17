@@ -48,6 +48,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -138,26 +139,25 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	// 按表分好，面板在 ①落库之前看到的也只有表里的行——顺序语义不变。
 	// Scan failure never refuses serving: the static path keeps working
 	// without plugins.
+	var host *pluginrt.Host
 	hostOpts := pluginrt.HostOptions{
 		Logger:        log,
 		AllowInternal: true, // local upstreams in dev/smoke; prod allowlist tightens later
 	}
-	hostOpts.ConfigGet = pluginConfigGet(st)
+	hostOpts.ConfigGet = pluginConfigGet(st, func() *pluginrt.Host { return host })
 	var tableStates map[string]pluginrt.State
 	if st != nil {
 		// GAP-3: plugins read their account-scoped state through
 		// host.store host.store; without a store every read misses and the
 		// quota faces collapse to unknown.
 		hostOpts.Store = pluginStoreOf(st)
-		if err := admin.MigrateSplitPluginRows(context.Background(), st); err != nil {
-			log.Warn("plugin split row migration failed", "error", err.Error())
-		}
 		tableStates = pluginTableStates(context.Background(), st)
 		hostOpts.PluginStates = tableStates
 	}
-	host := pluginrt.NewHost(pluginsDirs(cfg.dataDir), hostOpts)
+	host = pluginrt.NewHost(pluginsDirs(cfg.dataDir), hostOpts)
 	pipe := &pipeline.Pipe{Upstream: up, Host: host}
-	if serr := host.Scan(context.Background()); serr != nil {
+	extraPluginPaths := pluginSourcePaths(context.Background(), cfg.dataDir, st, log)
+	if serr := host.ScanWithPaths(context.Background(), extraPluginPaths); serr != nil {
 		log.Warn("plugin scan failed; static forwarding only", "error", serr.Error())
 	} else {
 		log.Info("plugins scanned", "count", len(host.List()))
@@ -174,7 +174,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		catalog.Config = st
 	}
 	if st != nil {
-		registerScannedPlugins(context.Background(), st, host, pluginsDirs(cfg.dataDir), log)
+		registerScannedPlugins(context.Background(), st, host, pluginsDirs(cfg.dataDir), cfg.dataDir, log)
 		seedActiveSimulatedPlugins(context.Background(), st, host, log)
 		if err := admin.BackfillPlatformPluginIDs(context.Background(), st, host); err != nil {
 			log.Warn("platform plugin backfill failed", "error", err.Error())
@@ -808,29 +808,59 @@ func pluginTableStates(ctx context.Context, st *store.Store) map[string]pluginrt
 // registerScannedPlugins writes one plugin row per scanned plugin
 // (step \u2460): new rows land state=off with the manifest JSON; existing
 // rows refresh source/manifest only (UpsertPluginRow never touches the
-// state column, so a user-enabled plugin survives restarts).
-func registerScannedPlugins(ctx context.Context, st *store.Store, host *pluginrt.Host, dirs []string, log *slog.Logger) {
+// state column, so a user-enabled plugin survives restarts). Source is
+// preserved for plugins loaded from a github checkout; stale local-dir
+// rows whose directory is gone are pruned generically (no hardcoded
+// plugin ids).
+func registerScannedPlugins(ctx context.Context, st *store.Store, host *pluginrt.Host, dirs []string, dataDir string, log *slog.Logger) {
 	now := time.Now()
+	priorRows, err := st.ListPlugins(ctx)
+	if err != nil {
+		log.Warn("plugin rows read failed", "error", err.Error())
+	}
+	existing := make(map[string]store.PluginRow, len(priorRows))
+	for _, r := range priorRows {
+		existing[r.ID] = r
+	}
+	loaded := map[string]bool{}
 	for _, pl := range host.List() {
 		id := pl.Manifest.ID
 		if id == "" {
 			continue
 		}
+		loaded[id] = true
 		manifestJSON, err := json.Marshal(pl.Manifest)
 		if err != nil {
 			log.Warn("plugin manifest marshal failed", "plugin", id, "error", err.Error())
 			continue
 		}
+		source := pluginSourceOf(pl.Path)
+		if ex, ok := existing[id]; ok && strings.HasPrefix(ex.Source, "github:") {
+			if dir, ok := githubCheckoutDir(dataDir, ex.Source); ok && filepath.Clean(dir) == filepath.Clean(pl.Path) {
+				source = ex.Source
+			}
+		}
 		if err := st.UpsertPluginRow(ctx, store.PluginRow{
-			ID: id, Source: pluginSourceOf(pl.Path), State: "off",
+			ID: id, Source: source, State: "off",
 			Manifest: string(manifestJSON), UpdatedAt: now,
 		}); err != nil {
 			log.Warn("plugin registringy write failed", "plugin", id, "error", err.Error())
 		}
 	}
+	for _, row := range priorRows {
+		if loaded[row.ID] || !strings.HasPrefix(row.Source, "dir:") {
+			continue
+		}
+		name := strings.TrimPrefix(row.Source, "dir:")
+		if _, ok := resolveDirSource(name, dirs, dataDir); !ok {
+			if err := st.DeletePluginRow(ctx, row.ID); err != nil {
+				log.Warn("plugin stale row delete failed", "plugin", row.ID, "error", err.Error())
+			}
+		}
+	}
 }
 
-// pluginSourceOf renders the plugin row source for a scanned plugin:
+// pluginSourceOf renders the plugin row source for a locally scanned plugin:
 // dir:<directory name> for directory plugins (the local-scan shape).
 func pluginSourceOf(path string) string {
 	base := filepath.Base(path)
@@ -840,8 +870,142 @@ func pluginSourceOf(path string) string {
 	return "dir:" + base
 }
 
-// seedActiveSimulatedPlugins plants preset platform rows for every
-// FORWARD plugin the table currently enables (step \u2463).
+// resolveDirSource resolves a dir:<name> plugin source against the local
+// plugin roots and the data dir's plugins directory.
+func resolveDirSource(name string, roots []string, dataDir string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false
+	}
+	var candidates []string
+	if filepath.IsAbs(name) {
+		candidates = append(candidates, name)
+	} else {
+		candidates = append(candidates, filepath.Join(dataDir, "plugins", name))
+		for _, root := range roots {
+			candidates = append(candidates, filepath.Join(root, name))
+		}
+		candidates = append(candidates, filepath.Join("plugins", name))
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && st.IsDir() {
+			if abs, err := filepath.Abs(c); err == nil {
+				return abs, true
+			}
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// githubCheckoutDir maps github:<owner>/<repo> to the local checkout path.
+func githubCheckoutDir(dataDir, source string) (string, bool) {
+	repo := strings.TrimPrefix(strings.TrimSpace(source), "github:")
+	repo = strings.TrimSuffix(repo, ".git")
+	parts := strings.Split(repo, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.Contains(repo, "..") {
+		return "", false
+	}
+	return filepath.Join(dataDir, "plugins", "github", parts[0], parts[1]), true
+}
+
+// ensureGithubPluginCheckout clones/reuses the checkout for a github:<owner>/<repo>
+// plugin source. FACADE_GIT_BASE_URL overrides https://github.com/ for tests
+// and mirrors.
+func ensureGithubPluginCheckout(ctx context.Context, dataDir, source string) (string, error) {
+	dest, ok := githubCheckoutDir(dataDir, source)
+	if !ok {
+		return "", fmt.Errorf("invalid github plugin source %q", source)
+	}
+	if st, err := os.Stat(filepath.Join(dest, ".git")); err == nil && st.IsDir() {
+		return dest, nil
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return "", err
+	}
+	base := strings.TrimSpace(os.Getenv("FACADE_GIT_BASE_URL"))
+	if base == "" {
+		base = "https://github.com/"
+	}
+	if !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	repo := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(source), "github:"), ".git")
+	url := base + repo + ".git"
+	cloneCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", url, dest)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = os.RemoveAll(dest)
+		return "", fmt.Errorf("git clone %s: %w: %s", url, err, strings.TrimSpace(string(out)))
+	}
+	return dest, nil
+}
+
+// pluginSourcePaths resolves the plugin table's dir:/github: sources into
+// paths the host can scan. This is the second loading face besides the local
+// plugin roots: plugins installed from a git download come from their
+// checkout, local-dir rows come from their directory. Duplicate paths already
+// covered by a scan root are skipped.
+func pluginSourcePaths(ctx context.Context, dataDir string, st *store.Store, log *slog.Logger) []string {
+	if st == nil {
+		return nil
+	}
+	rows, err := st.ListPlugins(ctx)
+	if err != nil {
+		log.Warn("plugin source rows read failed", "error", err.Error())
+		return nil
+	}
+	roots := pluginsDirs(dataDir)
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	for _, row := range rows {
+		src := strings.TrimSpace(row.Source)
+		switch {
+		case strings.HasPrefix(src, "github:"):
+			p, err := ensureGithubPluginCheckout(ctx, dataDir, src)
+			if err != nil {
+				log.Warn("github plugin checkout failed", "plugin", row.ID, "source", src, "error", err.Error())
+				continue
+			}
+			add(p)
+		case strings.HasPrefix(src, "dir:"):
+			name := strings.TrimPrefix(src, "dir:")
+			p, ok := resolveDirSource(name, roots, dataDir)
+			if !ok {
+				continue
+			}
+			// Skip if its parent is already scanned as a root.
+			parent := filepath.Clean(filepath.Dir(p))
+			covered := false
+			for _, root := range roots {
+				if absRoot, err := filepath.Abs(root); err == nil && parent == filepath.Clean(absRoot) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				add(p)
+			}
+		}
+	}
+	return paths
+}
+
+// seedActiveSimulatedPlugins plants platform rows for every FORWARD plugin
+// the table currently enables (step \u2463), using each plugin's manifest.
 func seedActiveSimulatedPlugins(ctx context.Context, st *store.Store, host *pluginrt.Host, log *slog.Logger) {
 	for _, pl := range host.List() {
 		if pl.State != pluginrt.StateActive {
@@ -857,7 +1021,7 @@ func seedActiveSimulatedPlugins(ctx context.Context, st *store.Store, host *plug
 		if !hasForward {
 			continue
 		}
-		if err := admin.SeedPluginPlatforms(ctx, st, pl.Manifest.ID, pl.Manifest.Kind); err != nil {
+		if err := admin.SeedPluginPlatforms(ctx, st, pl.Manifest); err != nil {
 			log.Warn("plugin seed failed", "plugin", pl.Manifest.ID, "error", err.Error())
 		}
 	}
@@ -867,13 +1031,13 @@ func seedActiveSimulatedPlugins(ctx context.Context, st *store.Store, host *plug
 // config table > unset (nil), matching TS readEnvValue/config resolve order
 // (empty env counts as unset; a DB row wins over nothing). Keys are scoped
 // to the plugin's own vendor section, mirroring each plugin manifest's
-// configGroups declaration (admin/system.go pluginConfigRules): a plugin
-// never reads another vendor's settings. Values are returned JSON-encoded
-// strings (hostapi rt.ParseJSON expects a JSON value) and resolved on each
-// call, so env and DB changes are visible to the next request.
-func pluginConfigGet(st *store.Store) func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
+// configGroups declaration: a plugin never reads another vendor's settings.
+// Values are returned JSON-encoded strings (hostapi rt.ParseJSON expects a
+// JSON value) and resolved on each call, so env and DB changes are visible to
+// the next request.
+func pluginConfigGet(st *store.Store, hostOf func() *pluginrt.Host) func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
 	return func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
-		if !pluginConfigKeyAllowed(pluginID, key) {
+		if !pluginConfigKeyAllowed(manifestOfHost(hostOf(), pluginID), key) {
 			return nil, nil
 		}
 		if v, ok := os.LookupEnv(key); ok && v != "" {
@@ -900,36 +1064,39 @@ func pluginConfigGet(st *store.Store) func(ctx context.Context, pluginID, key st
 	}
 }
 
-// pluginConfigPrefixes mirrors the prefix rules each plugin manifest
-// declares in configGroups (TS ConfigGroupRule). Plugins absent from this
-// table declare no configGroups (or read no settings) and stay unrestricted.
-var pluginConfigPrefixes = map[string][]string{
-	"minimax":          {"MINIMAX_"},
-	"qoder":            {"QODER_"},
-	"qoder-cn":         {"QODER_"},
-	"workbuddy-cn":     {"WORKBUDDY_"},
-	"workbuddy-global": {"WORKBUDDY_"},
-	"zcode":            {"ZCODE_"},
-	"sensenova":        {"SENSENOVA_"},
-	"intern-ai":        {"INTERN_AI_"},
-	"tokenrhythm":      {"TOKENRHYTHM_", "TOKEN_RHYTHM_"},
+func manifestOfHost(host *pluginrt.Host, pluginID string) pluginrt.Manifest {
+	if host == nil {
+		return pluginrt.Manifest{}
+	}
+	for _, p := range host.List() {
+		if p.Manifest.ID == pluginID {
+			return p.Manifest
+		}
+	}
+	return pluginrt.Manifest{}
 }
 
-// pluginConfigExactKeys mirrors the exact-key configGroups declarations
-// (tokenrhythm's TOKENRHYTHM).
-var pluginConfigExactKeys = map[string]map[string]bool{
-	"tokenrhythm": {"TOKENRHYTHM": true},
-}
-
-func pluginConfigKeyAllowed(pluginID, key string) bool {
-	prefixes, scoped := pluginConfigPrefixes[pluginID]
-	if !scoped {
+// pluginConfigKeyAllowed applies one plugin manifest's configGroups
+// declaration. A plugin that declares no configGroups stays unrestricted
+// (matching the old “no vendor section” default).
+func pluginConfigKeyAllowed(manifest pluginrt.Manifest, key string) bool {
+	if len(manifest.ConfigGroups) == 0 {
 		return true
 	}
-	for _, p := range prefixes {
-		if strings.HasPrefix(key, p) {
+	for _, raw := range manifest.ConfigGroups {
+		var rule struct {
+			Prefix string `json:"prefix"`
+			Key    string `json:"key"`
+		}
+		if json.Unmarshal(raw, &rule) != nil {
+			continue
+		}
+		if rule.Prefix != "" && strings.HasPrefix(key, rule.Prefix) {
+			return true
+		}
+		if rule.Key != "" && key == rule.Key {
 			return true
 		}
 	}
-	return pluginConfigExactKeys[pluginID][key]
+	return false
 }

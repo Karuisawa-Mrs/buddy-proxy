@@ -51,15 +51,9 @@ func missingHealthCredential() HealthCredential {
 }
 
 // credentialKindOf is the kind word the account belongs to: the row's own
-// kind, else the preset template named by its platform (TS kindOf).
-func credentialKindOf(row store.ProviderRow) string {
-	kind := strings.ToLower(strings.TrimSpace(row.Kind))
-	if kind == "" {
-		if p, ok := presetOf(row.Platform); ok {
-			kind = p.Kind
-		}
-	}
-	return kind
+// kind, else the loaded plugin manifest that owns its platform.
+func (s *service) credentialKindOf(row store.ProviderRow) string {
+	return s.kindOfMergedRow(row.Platform, row.Kind)
 }
 
 // credentialWarnMsOf is TS configNumber("MINIMAX_AUTH_WARN_MS", 10*60*1000):
@@ -269,7 +263,7 @@ func (s *service) HealthCredentialOf(ctx context.Context, row store.ProviderRow)
 	if pick == nil {
 		return missingHealthCredential(), true
 	}
-	kind := credentialKindOf(row)
+	kind := s.credentialKindOf(row)
 	now := time.Now().UnixMilli()
 	detail, refused := "", false
 	if inferWithOf(kind) == "session" {
@@ -372,13 +366,13 @@ func (s *service) HealthPlatformModels(ctx context.Context, platforms []store.Pl
 		}
 		kind := strings.ToLower(strings.TrimSpace(plat.Kind))
 		if kind == "" {
-			kind = credentialKindOf(accounts[0])
+			kind = s.credentialKindOf(accounts[0])
 		}
 		if kind == "" {
 			continue
 		}
 		var models []catalogModel
-		if isSimulatedKind(kind) {
+		if s.isPluginKind(kind) {
 			models = s.pluginCatalogModels(ctx, kind, accounts[0])
 		} else {
 			models = dialectCatalogModels(parsePlatformModels(plat.Models))
@@ -467,7 +461,7 @@ func (s *service) HealthBenefitsStatus(ctx context.Context) HealthBenefitsStatus
 		return out
 	}
 	for _, row := range rows {
-		if row.Enabled && platformHasBenefits(row) {
+		if row.Enabled && s.platformHasBenefits(row) {
 			out.Enabled = true
 			break
 		}

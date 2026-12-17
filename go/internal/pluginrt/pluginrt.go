@@ -306,8 +306,27 @@ func (h *Host) callTimeout() time.Duration {
 // manifest is recorded as StateFailed — it never fails the scan itself.
 // Scan fails only when a plugins directory cannot be read at all.
 func (h *Host) Scan(ctx context.Context) error {
+	return h.ScanWithPaths(ctx, nil)
+}
+
+// ScanWithPaths is Scan plus explicit plugin paths (a plugin directory or
+// single JS entry file) resolved from plugin-table sources. Explicit paths
+// are loaded after the host roots; duplicate ids keep the first entry.
+func (h *Host) ScanWithPaths(ctx context.Context, extraPaths []string) error {
 	found := map[string]*entry{}
 	var errs []error
+	add := func(e *entry) {
+		if e == nil {
+			return
+		}
+		id := e.plugin.Manifest.ID
+		if _, dup := found[id]; dup {
+			h.logger.WarnContext(ctx, "pluginrt: duplicate plugin id, keeping first",
+				"plugin", id, "path", e.plugin.Path)
+			return
+		}
+		found[id] = e
+	}
 	for _, dir := range h.dirs {
 		ents, err := os.ReadDir(dir)
 		if err != nil {
@@ -316,22 +335,23 @@ func (h *Host) Scan(ctx context.Context) error {
 		}
 		for _, ent := range ents {
 			path := filepath.Join(dir, ent.Name())
-			var e *entry
 			if ent.IsDir() {
-				e = h.loadDirPlugin(ctx, path)
+				add(h.loadDirPlugin(ctx, path))
 			} else if isJSFile(ent.Name()) {
-				e = h.loadFilePlugin(ctx, path)
+				add(h.loadFilePlugin(ctx, path))
 			}
-			if e == nil {
-				continue
-			}
-			id := e.plugin.Manifest.ID
-			if _, dup := found[id]; dup {
-				h.logger.WarnContext(ctx, "pluginrt: duplicate plugin id, keeping first",
-					"plugin", id, "path", e.plugin.Path)
-				continue
-			}
-			found[id] = e
+		}
+	}
+	for _, path := range extraPaths {
+		st, err := os.Stat(path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pluginrt: scan %s: %w", path, err))
+			continue
+		}
+		if st.IsDir() {
+			add(h.loadDirPlugin(ctx, path))
+		} else if isJSFile(path) {
+			add(h.loadFilePlugin(ctx, path))
 		}
 	}
 	h.mu.Lock()

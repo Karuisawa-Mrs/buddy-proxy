@@ -17,6 +17,7 @@ import (
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/httpapi"
 	"agentfacade/internal/pipeline"
+	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/store"
 )
 
@@ -76,7 +77,11 @@ func TestHealthAdminAdapterProductionWiring(t *testing.T) {
 		t.Fatalf("upsert qoder provider: %v", err)
 	}
 
-	svc := admin.NewService(admin.Server{Providers: st})
+	host := pluginrt.NewHost([]string{"../../../plugins"}, pluginrt.HostOptions{})
+	if err := host.Scan(ctx); err != nil {
+		t.Fatalf("scan plugins: %v", err)
+	}
+	svc := admin.NewService(admin.Server{Providers: st, Plugins: host})
 	srv := &httpapi.Server{
 		Upstream:            pipeline.Upstream{Base: "https://upstream.example", Dialect: dialect.DialectChat},
 		Store:               st,

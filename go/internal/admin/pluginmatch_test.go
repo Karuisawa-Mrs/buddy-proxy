@@ -198,7 +198,7 @@ func TestPlatformRowCanHoldDialectAndQuotaPlugins(t *testing.T) {
 	ctx := context.Background()
 	insertOpenRow(t, st, "dual-row", "https://tokenrhythm.studio/v1")
 
-	setPluginActive(t, svc, "minimax")      // dialect 面：播种预置行 minimax
+	setPluginActive(t, svc, "minimax")     // dialect 面：播种预置行 minimax
 	setPluginActive(t, svc, "tokenrhythm") // quota 面：倒挂命中 dual-row
 
 	dual, found, err := st.GetPlatformFull(ctx, "dual-row")
@@ -321,8 +321,8 @@ func TestMatchPlatformPluginsBothFaces(t *testing.T) {
 			}},
 		},
 		caps: map[string][]pluginrt.Capability{
-			"tokenrhythm":   {pluginrt.CapQuota},
-			"fake-dialect":  {pluginrt.CapForward},
+			"tokenrhythm":  {pluginrt.CapQuota},
+			"fake-dialect": {pluginrt.CapForward},
 		},
 		active: map[string]bool{"tokenrhythm": true, "fake-dialect": true},
 	}

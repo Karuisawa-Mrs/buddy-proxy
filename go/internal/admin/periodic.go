@@ -324,7 +324,7 @@ func (p *periodicRunner) refreshStep(ctx context.Context) {
 		if !row.Enabled {
 			continue
 		}
-		kind := kindWordOfRow(row)
+		kind := p.svc.kindWordOfRow(row)
 		buffer, ok := refreshBufferOf(kind)
 		if !ok {
 			continue // kind carries no refresh capability
@@ -478,7 +478,7 @@ func (p *periodicRunner) claimStep(ctx context.Context) error {
 	}
 	for _, job := range jobs {
 		for _, row := range rows {
-			if !row.Enabled || kindWordOfRow(row) != job.pluginID {
+			if !row.Enabled || p.svc.kindWordOfRow(row) != job.pluginID {
 				continue
 			}
 			if _, err := caller.CallForAccount(ctx, job.pluginID, row.ID, job.hook, map[string]any{

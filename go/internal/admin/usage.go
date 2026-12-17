@@ -370,15 +370,15 @@ func (s *service) GetUsageSummary(
 		return byParent[i].Key < byParent[j].Key
 	})
 	return connect.NewResponse(&adminv1.GetUsageSummaryResponse{
-		Total: total.toProto(),
-		ByUpstream: bucketsOf(upstreams, true),
-		ByModel: bucketsOf(models, true),
-		ByDay: bucketsOf(days, false),
-		ByAgent: bucketsOf(agents, true),
-		BySession: bySession,
+		Total:           total.toProto(),
+		ByUpstream:      bucketsOf(upstreams, true),
+		ByModel:         bucketsOf(models, true),
+		ByDay:           bucketsOf(days, false),
+		ByAgent:         bucketsOf(agents, true),
+		BySession:       bySession,
 		ByParentSession: byParent,
-		ByAgentName: bucketsOf(agentNames, true),
-		BySubagent: bucketsOf(subagents, true),
+		ByAgentName:     bucketsOf(agentNames, true),
+		BySubagent:      bucketsOf(subagents, true),
 	}), nil
 }
 

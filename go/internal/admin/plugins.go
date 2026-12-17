@@ -175,39 +175,44 @@ func (s *service) ListPlugins(
 	return connect.NewResponse(out), nil
 }
 
-// SeedPluginPlatforms plants a FORWARD plugin's preset platform rows
-// (design §2.3): presets whose Kind matches the plugin manifest's kind
-// become platform rows owned by the plugin (plugin_ids 含 plugin id);
-// rows that already exist are claimed, never duplicated. Pure-quota
-// plugins own no rows and seed nothing.
-func SeedPluginPlatforms(ctx context.Context, st PluginStore, pluginID, kind string) error {
-	if kind == "" {
+// SeedPluginPlatforms plants a FORWARD plugin's platform row from its
+// manifest (design §2.3): id/label/kind/region come from the plugin itself,
+// so a plugin loaded from any source (local directory or git) seeds its own
+// platform without a host-side preset/kind table. A row that already exists
+// is claimed, never duplicated. Pure-quota plugins own no rows and callers
+// do not invoke this.
+func SeedPluginPlatforms(ctx context.Context, st PluginStore, m pluginrt.Manifest) error {
+	pluginID := strings.TrimSpace(m.ID)
+	if pluginID == "" {
 		return nil
 	}
-	now := time.Now()
-	for _, p := range simulatedPresetsOfKind(kind) {
-		if p.ID != pluginID {
-			continue
-		}
-		row, found, err := st.GetPlatformFull(ctx, p.ID)
-		if err != nil {
-			return fmt.Errorf("admin: seed platform %s: %w", p.ID, err)
-		}
-		if found {
-			if !slices.Contains(row.PluginIDs, pluginID) {
-				if err := st.ClaimPlatformPlugin(ctx, p.ID, pluginID); err != nil {
-					return err
-				}
+	row, found, err := st.GetPlatformFull(ctx, pluginID)
+	if err != nil {
+		return fmt.Errorf("admin: seed platform %s: %w", pluginID, err)
+	}
+	if found {
+		if !slices.Contains(row.PluginIDs, pluginID) {
+			if err := st.ClaimPlatformPlugin(ctx, pluginID, pluginID); err != nil {
+				return err
 			}
-			continue
 		}
-		if err := st.InsertPlatform(ctx, store.PlatformRow{
-			ID: p.ID, Label: p.Label, BaseURL: "", Models: emptyModelsJSON(),
-			TraitsFromCommon: true, Kind: p.Kind, Region: presetRegion(p.ID),
-			Headers: "[]", CreatedAt: now, UpdatedAt: now, PluginIDs: []string{pluginID},
-		}); err != nil {
-			return fmt.Errorf("admin: seed platform %s: %w", p.ID, err)
-		}
+		return nil
+	}
+	label := strings.TrimSpace(m.Label)
+	if label == "" {
+		label = pluginID
+	}
+	region := ""
+	if len(m.Regions) > 0 {
+		region = strings.TrimSpace(m.Regions[0])
+	}
+	now := time.Now()
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: pluginID, Label: label, BaseURL: "", Models: emptyModelsJSON(),
+		TraitsFromCommon: true, Kind: strings.TrimSpace(m.Kind), Region: region,
+		Headers: "[]", CreatedAt: now, UpdatedAt: now, PluginIDs: []string{pluginID},
+	}); err != nil {
+		return fmt.Errorf("admin: seed platform %s: %w", pluginID, err)
 	}
 	return nil
 }
@@ -243,22 +248,20 @@ func (s *service) SetPluginState(
 	switch target {
 	case adminv1.PluginState_PLUGIN_STATE_ACTIVE:
 		// Seed first (cheap, idempotent), then compile+flip, then write.
-		var kind string
+		// The manifest is the truth for the seeded row: no host-side preset
+		// table (a git or locally loaded plugin seeds by its own manifest).
+		var manifest pluginrt.Manifest
 		if s.deps.Plugins != nil {
 			for _, cand := range s.deps.Plugins.List() {
 				if cand.Manifest.ID == id {
-					kind = cand.Manifest.Kind
+					manifest = cand.Manifest
 					break
 				}
 			}
 		}
-		if kind == "" {
+		if manifest.ID == "" {
 			// Fall back to the stored manifest (Host entry may be failed).
-			var m struct {
-				Kind string `json:"kind"`
-			}
-			_ = json.Unmarshal([]byte(row.Manifest), &m)
-			kind = m.Kind
+			_ = json.Unmarshal([]byte(row.Manifest), &manifest)
 		}
 		hasForward := false
 		if s.deps.Plugins != nil {
@@ -270,7 +273,10 @@ func (s *service) SetPluginState(
 			}
 		}
 		if hasForward {
-			if err := SeedPluginPlatforms(ctx, st, id, kind); err != nil {
+			if manifest.ID == "" {
+				manifest.ID = id
+			}
+			if err := SeedPluginPlatforms(ctx, st, manifest); err != nil {
 				return connect.NewResponse(&adminv1.SetPluginStateResponse{
 					Ok:      false,
 					Message: err.Error(),

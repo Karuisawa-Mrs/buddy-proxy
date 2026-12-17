@@ -51,7 +51,7 @@ func seedModelsURLService(t *testing.T) (*service, *store.Store) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	svc := &service{deps: Server{Token: "test", Providers: st}}
+	svc := &service{deps: Server{Token: "test", Providers: st, Plugins: realPluginLister(t)}}
 	return svc, st
 }
 

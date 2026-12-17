@@ -38,7 +38,7 @@ import (
 	"connectrpc.com/connect"
 
 	adminv1 "agentfacade/gen/agentfacade/admin/v1"
-	"agentfacade/internal/kinds"
+	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/store"
 )
 
@@ -113,40 +113,6 @@ var creatableKinds = []string{"openai", "anthropic", "responses"}
 
 var reservedPlatformIDs = map[string]bool{
 	"v1": true, "admin": true, "health": true, "healthz": true, "metrics": true,
-}
-
-func isSimulatedKind(kind string) bool {
-	return kinds.IsSimulated(kind)
-}
-
-func simulatedPresetsOfKind(kind string) []presetPlatform {
-	var out []presetPlatform
-	for _, p := range presetPlatforms {
-		if p.Kind == kind {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// presetRegion mirrors SIMULATED_CLIENTS regions (TS). The Go preset
-// catalog in accounts.go carries id/label/kind only; region words here
-// are the TS table verbatim.
-func presetRegion(id string) string {
-	switch id {
-	case "minimax":
-		return "cn"
-	case "qoder":
-		return "global"
-	case "qoder-cn":
-		return "cn"
-	case "workbuddy-cn":
-		return "cn"
-	case "workbuddy-global":
-		return "global"
-	default:
-		return ""
-	}
 }
 
 // ── header templates (header-templates.ts) ──
@@ -456,27 +422,29 @@ func (s *service) AddPlatform(
 	baseURL := strings.TrimSpace(req.Msg.GetBaseUrl())
 	modelsURLVal := strings.TrimSpace(req.Msg.GetModelsUrl())
 	region := ""
-	if isSimulatedKind(kind) {
-		presets := simulatedPresetsOfKind(kind)
-		if len(presets) == 0 {
-			return nil, platErr(codePlatformKindNotCreatable, connect.CodeFailedPrecondition,
-				fmt.Sprintf("kind %s is created by the internal preset only", kind))
-		}
-		found := false
-		for _, p := range presets {
-			if p.ID == id {
-				found = true
-				region = presetRegion(id)
+	if s.isPluginKind(kind) {
+		ps := s.pluginsOfKind(kind)
+		var chosen *pluginrt.Manifest
+		for i := range ps {
+			if ps[i].ID == id {
+				chosen = &ps[i]
 				break
 			}
 		}
-		if !found {
-			ids := make([]string, 0, len(presets))
-			for _, p := range presets {
+		if chosen == nil {
+			ids := make([]string, 0, len(ps))
+			for _, p := range ps {
 				ids = append(ids, p.ID)
+			}
+			if len(ids) == 0 {
+				return nil, platErr(codePlatformKindNotCreatable, connect.CodeFailedPrecondition,
+					fmt.Sprintf("kind %s is created by the internal preset only", kind))
 			}
 			return nil, platErr(codePlatformIDNotPreset, connect.CodeInvalidArgument,
 				fmt.Sprintf("kind %s wants one of %s, got %s", kind, strings.Join(ids, ", "), id))
+		}
+		if len(chosen.Regions) > 0 {
+			region = strings.TrimSpace(chosen.Regions[0])
 		}
 		baseURL = ""
 		modelsURLVal = ""
@@ -544,7 +512,7 @@ func (s *service) UpdatePlatform(
 	if t := strings.TrimSpace(req.Msg.GetLabel()); t != "" {
 		label = t
 	}
-	simulated := isSimulatedKind(row.Kind)
+	simulated := s.isPluginKind(row.Kind)
 	baseURL := row.BaseURL
 	if !simulated && req.Msg.BaseUrl != nil {
 		baseURL = strings.TrimSpace(*req.Msg.BaseUrl)
@@ -652,7 +620,7 @@ func (s *service) DeletePlatform(
 // first enabled account's inference key, GET <base>/models. Returns
 // ids + reported traits; any failure is an error the caller phrases.
 func (s *service) fetchPlatformModels(ctx context.Context, st platformStore, row store.PlatformRow) (ids []string, traits map[string]modelTraits, msg string, ok bool) {
-	if isSimulatedKind(row.Kind) {
+	if s.isPluginKind(row.Kind) {
 		return nil, nil, "这个平台不需要从上游获取目录", false
 	}
 	providers, err := st.ListProviders(ctx)
@@ -792,10 +760,6 @@ type providerKindMeta struct {
 }
 
 var providerKindCatalog = []providerKindMeta{
-	{Kind: "minimax", Label: "MiniMax Code", Login: "device", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
-	{Kind: "qoder", Label: "Qoder", Login: "device", NeedsRegion: true, Regions: []string{"global", "cn"}, Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
-	{Kind: "workbuddy", Label: "WorkBuddy", Login: "browser", NeedsRegion: true, Regions: []string{"cn", "global"}, Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
-	{Kind: "zcode", Label: "ZCode", Login: "browser", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "登录会话"},
 	{Kind: "openai", Label: "OpenAI 兼容", Login: "key", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "凭据", CredentialFields: []*adminv1.CredentialField{{Name: "key", Label: "推理 Key", Hint: "API Key"}}},
 	{Kind: "anthropic", Label: "Anthropic 兼容", Login: "key", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "凭据", CredentialFields: []*adminv1.CredentialField{{Name: "key", Label: "推理 Key", Hint: "API Key"}}},
 	{Kind: "responses", Label: "Responses 兼容", Login: "key", Policies: []adminv1.ProviderPolicy{adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE, adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK}, CredentialTitle: "凭据", CredentialFields: []*adminv1.CredentialField{{Name: "key", Label: "推理 Key", Hint: "API Key"}}},
@@ -808,7 +772,7 @@ func (s *service) ListProviderKinds(
 	req *connect.Request[adminv1.ListProviderKindsRequest],
 ) (*connect.Response[adminv1.ListProviderKindsResponse], error) {
 	out := &adminv1.ListProviderKindsResponse{Kinds: []*adminv1.ProviderKind{}}
-	for _, k := range providerKindCatalog {
+	for _, k := range append(append([]providerKindMeta(nil), providerKindCatalog...), s.pluginProviderKinds()...) {
 		out.Kinds = append(out.Kinds, &adminv1.ProviderKind{
 			Kind: k.Kind, Label: k.Label, Login: k.Login, NeedsRegion: k.NeedsRegion,
 			Regions:         append([]string(nil), k.Regions...),
@@ -817,6 +781,89 @@ func (s *service) ListProviderKinds(
 		})
 	}
 	return connect.NewResponse(out), nil
+}
+
+// pluginProviderKinds builds the plugin-kinds rows from loaded manifests
+// (any source). Regions/policies/login come from the manifest; plugins
+// sharing a kind merge their regions/policies (e.g. split regional plugins).
+func (s *service) pluginProviderKinds() []providerKindMeta {
+	byKind := map[string]*providerKindMeta{}
+	var order []string
+	for _, m := range s.pluginManifests() {
+		kind := strings.ToLower(strings.TrimSpace(m.Kind))
+		if kind == "" {
+			continue
+		}
+		meta, ok := byKind[kind]
+		if !ok {
+			label := strings.TrimSpace(m.Label)
+			if idx := strings.Index(label, "（"); idx > 0 {
+				label = strings.TrimSpace(label[:idx])
+			}
+			if label == "" {
+				label = kind
+			}
+			title := "凭据"
+			if strings.EqualFold(strings.TrimSpace(m.InferWith), "session") {
+				title = "登录会话"
+			}
+			meta = &providerKindMeta{Kind: kind, Label: label, Login: m.Login, CredentialTitle: title}
+			byKind[kind] = meta
+			order = append(order, kind)
+		}
+		if meta.Login == "" {
+			meta.Login = m.Login
+		}
+		for _, r := range m.Regions {
+			r = strings.TrimSpace(r)
+			if r == "" {
+				continue
+			}
+			found := false
+			for _, existing := range meta.Regions {
+				if existing == r {
+					found = true
+					break
+				}
+			}
+			if !found {
+				meta.Regions = append(meta.Regions, r)
+			}
+		}
+		for _, p := range m.Policies {
+			var pol adminv1.ProviderPolicy
+			switch strings.ToLower(strings.TrimSpace(p)) {
+			case "single":
+				pol = adminv1.ProviderPolicy_PROVIDER_POLICY_SINGLE
+			case "fallback":
+				pol = adminv1.ProviderPolicy_PROVIDER_POLICY_FALLBACK
+			case "expiry_first":
+				pol = adminv1.ProviderPolicy_PROVIDER_POLICY_EXPIRY_FIRST
+			default:
+				continue
+			}
+			found := false
+			for _, existing := range meta.Policies {
+				if existing == pol {
+					found = true
+					break
+				}
+			}
+			if !found {
+				meta.Policies = append(meta.Policies, pol)
+			}
+		}
+	}
+	out := make([]providerKindMeta, 0, len(order))
+	for _, kind := range order {
+		meta := byKind[kind]
+		meta.NeedsRegion = len(meta.Regions) > 1
+		if meta.CredentialTitle != "登录会话" && len(meta.CredentialFields) == 0 {
+			meta.CredentialFields = []*adminv1.CredentialField{{Name: "key", Label: "推理 Key"}}
+		}
+		out = append(out, *meta)
+	}
+	return out
 }
 
 // ListPlatformKinds answers the create-platform choices (TS
@@ -833,10 +880,17 @@ func (s *service) ListPlatformKinds(
 			Kind: k, Label: labels[k], Category: "dialect",
 		})
 	}
-	for _, p := range presetPlatforms {
+	for _, m := range s.pluginManifests() {
+		if strings.TrimSpace(m.Kind) == "" {
+			continue
+		}
+		region := ""
+		if len(m.Regions) > 0 {
+			region = strings.TrimSpace(m.Regions[0])
+		}
 		out.Kinds = append(out.Kinds, &adminv1.PlatformKind{
-			Kind: p.Kind, Label: p.Label, Category: "simulated",
-			PresetId: p.ID, Region: presetRegion(p.ID),
+			Kind: m.Kind, Label: m.Label, Category: "simulated",
+			PresetId: m.ID, Region: region,
 		})
 	}
 	return connect.NewResponse(out), nil

@@ -161,14 +161,9 @@ func (s *service) catalogGroupsOf(ctx context.Context, st modelsStore) (map[stri
 	out := map[string][]catalogModel{}
 	for _, platform := range order {
 		row := firstAccount[platform]
-		kind := strings.ToLower(strings.TrimSpace(row.Kind))
-		if kind == "" {
-			if p, ok := presetOf(platform); ok {
-				kind = p.Kind
-			}
-		}
+		kind := s.kindOfMergedRow(platform, row.Kind)
 		var models []catalogModel
-		if isSimulatedKind(kind) {
+		if s.isPluginKind(kind) {
 			models = s.pluginCatalogModels(ctx, kind, row)
 		} else {
 			prow := byID[platform]
@@ -852,15 +847,13 @@ func (g groupAvailability) usable() bool {
 	return g.Exists && g.HasEnabled && g.HasCred && !g.OutOfCredits
 }
 
-func availabilityOf(platform string, providers []store.ProviderRow, platforms map[string]store.PlatformRow, cooldowns map[string]store.CooldownRow, credOf func(string) bool, exhaustedOf func(string) bool) groupAvailability {
+func (s *service) availabilityOf(platform string, providers []store.ProviderRow, platforms map[string]store.PlatformRow, cooldowns map[string]store.CooldownRow, credOf func(string) bool, exhaustedOf func(string) bool) groupAvailability {
 	_, exists := platforms[platform]
-	// Preset platforms exist as code even without a row (TS allPlatforms
-	// includes template platforms). A group is a platform when its row
-	// exists OR it is a preset id.
-	if !exists {
-		if _, ok := presetOf(platform); ok {
-			exists = true
-		}
+	// Plugin-declared platforms exist as code even without a row (their
+	// manifest is loaded from any source). A group is a platform when its
+	// row exists OR a loaded plugin manifest owns the id.
+	if !exists && pluginOwnsPlatformID(s.deps.Plugins, platform) {
+		exists = true
 	}
 	g := groupAvailability{Exists: exists, Cooling: cooldowns}
 	for _, r := range providers {
@@ -1215,7 +1208,7 @@ func (s *service) availabilityResolver(ctx context.Context, st modelsStore) (fun
 		if g, ok := cache[platform]; ok {
 			return g
 		}
-		g := availabilityOf(platform, providers, byID, cooldowns, credOf, exhaustedOf)
+		g := s.availabilityOf(platform, providers, byID, cooldowns, credOf, exhaustedOf)
 		cache[platform] = g
 		return g
 	}, nil
@@ -1516,7 +1509,7 @@ func (s *service) SetModelOverrides(
 	if _, found, err := st.GetPlatformFull(ctx, platformID); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	} else if !found {
-		if _, isPreset := presetOf(platformID); !isPreset {
+		if _, ok := s.manifestForPlatform(platformID); !ok {
 			return nil, modelErr(codePlatformNotFound, connect.CodeNotFound,
 				fmt.Sprintf("no platform %s", platformID))
 		}
@@ -1557,7 +1550,7 @@ func (s *service) DeleteModelOverride(
 	if _, found, err := st.GetPlatformFull(ctx, platformID); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	} else if !found {
-		if _, isPreset := presetOf(platformID); !isPreset {
+		if _, ok := s.manifestForPlatform(platformID); !ok {
 			return nil, modelErr(codePlatformNotFound, connect.CodeNotFound,
 				fmt.Sprintf("no platform %s", platformID))
 		}

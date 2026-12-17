@@ -178,7 +178,7 @@ func (s *service) RefreshStaleCatalogs(ctx context.Context) {
 	}
 	now := time.Now()
 	for _, row := range rows {
-		if isSimulatedKind(row.Kind) {
+		if s.isPluginKind(row.Kind) {
 			continue
 		}
 		if !catalogStaleOf(row, now) {

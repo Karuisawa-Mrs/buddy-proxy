@@ -84,13 +84,15 @@ func platformMatchesPlugin(row store.PlatformRow, m pluginrt.Manifest, caps []pl
 			}
 		}
 	}
-	// FORWARD 面：kind 命中插件 kind ∧ 地址命中（defaultBaseUrl 族，
-	// 或行是该插件的预置行 id——预置行 base_url 为空，kind 即地址声明）。
-	if hasForward && m.Kind != "" && row.Kind == m.Kind {
-		if pr, ok := presetOf(row.ID); ok && pr.ID == m.ID && pr.Kind == m.Kind {
+	// FORWARD 面：行 id 就是插件 id（插件按 manifest 播种的行），或地址命中插件
+	// 声明的 defaultBaseUrl（地址族匹配时仍要求 kind 与 manifest.kind 一致，
+	// manifest 是动态来源，不查宿主写死的 kind 表）。
+	if hasForward {
+		if row.ID == m.ID {
 			return true
 		}
-		if m.DefaultBaseURL != "" && baseURLMatches(row.BaseURL, m.DefaultBaseURL) {
+		if m.Kind != "" && row.Kind == m.Kind &&
+			m.DefaultBaseURL != "" && baseURLMatches(row.BaseURL, m.DefaultBaseURL) {
 			return true
 		}
 	}
@@ -136,7 +138,7 @@ func backfillPlatformPluginIDs(ctx context.Context, st pluginStore, lister Plugi
 	}
 	for _, row := range rows {
 		matched := matchPlatformPlugins(lister, row)
-		if _, isPreset := presetOf(row.ID); isPreset {
+		if pluginOwnsPlatformID(lister, row.ID) {
 			if !sameStringList(row.PluginIDs, matched) {
 				if err := st.SetPlatformPluginIDs(ctx, row.ID, matched); err != nil {
 					return fmt.Errorf("admin: reconcile platform %s plugins: %w", row.ID, err)
@@ -151,6 +153,22 @@ func backfillPlatformPluginIDs(ctx context.Context, st pluginStore, lister Plugi
 		}
 	}
 	return nil
+}
+
+// pluginOwnsPlatformID reports whether a platform id is a plugin-declared
+// platform (any loaded manifest id owns the row id). This replaces the old
+// hardcoded preset-id table: a plugin from git or a local directory owns the
+// platform row named after its manifest id.
+func pluginOwnsPlatformID(lister PluginLister, id string) bool {
+	if lister == nil || id == "" {
+		return false
+	}
+	for _, p := range lister.List() {
+		if p.Manifest.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func sameStringList(a, b []string) bool {

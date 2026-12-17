@@ -60,27 +60,28 @@ func (s *service) benefitsStoreOf() benefitsStore {
 	return st
 }
 
-// benefitKinds are the kinds whose registry row carries benefits
-// (TS kind.benefits — MiniMax check-in). Dialog kinds (open platforms)
-// never register it.
-var benefitKinds = map[string]bool{
-	"minimax":   true,
-	"qoder":     true,
-	"workbuddy": true,
+// kindWordOfRow resolves the kind word from the row or its owning plugin
+// manifest (no hardcoded preset table).
+func (s *service) kindWordOfRow(row store.ProviderRow) string {
+	return s.kindOfMergedRow(row.Platform, row.Kind)
 }
 
-func kindWordOfRow(row store.ProviderRow) string {
-	kind := strings.ToLower(strings.TrimSpace(row.Kind))
-	if kind == "" {
-		if p, ok := presetOf(row.Platform); ok {
-			kind = p.Kind
+// platformHasBenefits asks the resolved plugin's capabilities rather than a
+// static kind map: any plugin exporting benefits participates.
+func (s *service) platformHasBenefits(row store.ProviderRow) bool {
+	if s.deps.Plugins == nil {
+		return false
+	}
+	id := resolvePluginID(s.deps.Plugins, row, s.kindWordOfRow(row))
+	if id == "" {
+		return false
+	}
+	for _, c := range s.deps.Plugins.CapabilitiesOf(id) {
+		if string(c) == "benefits" {
+			return true
 		}
 	}
-	return kind
-}
-
-func platformHasBenefits(row store.ProviderRow) bool {
-	return benefitKinds[kindWordOfRow(row)]
+	return false
 }
 
 // ── benefit lastRun (in-memory, TS benefits.lastRun) ──
@@ -134,7 +135,7 @@ func (s *service) GetBenefitStatus(
 	}
 	out := &adminv1.GetBenefitStatusResponse{Benefits: []*adminv1.BenefitStatus{}}
 	for _, row := range rows {
-		if !platformHasBenefits(row) {
+		if !s.platformHasBenefits(row) {
 			continue
 		}
 		outcome, ok := byUpstream[row.ID]
@@ -230,7 +231,7 @@ func (s *service) runOneBenefit(ctx context.Context, row store.ProviderRow) bene
 		Report: []string{"未找到登录态"}, At: time.Now().UTC().Format(time.RFC3339),
 	}
 	caller, ok := s.deps.Plugins.(pluginCaller)
-	pluginID := resolvePluginID(s.deps.Plugins, row, kindWordOfRow(row))
+	pluginID := resolvePluginID(s.deps.Plugins, row, s.kindWordOfRow(row))
 	if !ok || caller == nil || pluginID == "" {
 		return loadErr
 	}
@@ -280,7 +281,7 @@ func (s *service) runBenefitsRound(ctx context.Context) error {
 	}
 	outcomes := []benefitOutcome{}
 	for _, row := range rows {
-		if !row.Enabled || !platformHasBenefits(row) {
+		if !row.Enabled || !s.platformHasBenefits(row) {
 			continue
 		}
 		outcomes = append(outcomes, s.runOneBenefit(ctx, row))

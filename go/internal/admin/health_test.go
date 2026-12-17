@@ -56,7 +56,7 @@ func TestHealthBenefitsStatusShapeAndDBConfig(t *testing.T) {
 	if err := st.SetConfigValue(ctx, "BENEFITS_INTERVAL_MS", "1234"); err != nil {
 		t.Fatalf("set config: %v", err)
 	}
-	svc := NewService(Server{Providers: st})
+	svc := NewService(Server{Providers: st, Plugins: realPluginLister(t)})
 	got := svc.HealthBenefitsStatus(ctx)
 	if got.IntervalMs != 1234 {
 		t.Fatalf("intervalMs = %d, want 1234 from DB config", got.IntervalMs)
@@ -71,7 +71,7 @@ func TestHealthBenefitsStatusShapeAndDBConfig(t *testing.T) {
 	// workbuddy also registers benefits in the TS kind registry.
 	st2, ctx2 := openHealthTestStore(t)
 	seedHealthPlatform(t, st2, ctx2, "workbuddy-cn", "workbuddy", "w1", true, "")
-	svc2 := NewService(Server{Providers: st2})
+	svc2 := NewService(Server{Providers: st2, Plugins: realPluginLister(t)})
 	if !svc2.HealthBenefitsStatus(ctx2).Enabled {
 		t.Fatal("workbuddy should be benefits-bearing (enabled = true)")
 	}
@@ -125,7 +125,7 @@ func TestHealthPlatformModelsCountsCatalogOverridesAndDeclared(t *testing.T) {
 		t.Fatalf("list providers: %v", err)
 	}
 	declared := map[string][]string{"acme": {"m3"}}
-	svc := NewService(Server{Providers: st})
+	svc := NewService(Server{Providers: st, Plugins: realPluginLister(t)})
 	got, err := svc.HealthPlatformModels(ctx, plats, provs, declared)
 	if err != nil {
 		t.Fatalf("HealthPlatformModels: %v", err)
@@ -150,7 +150,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 
 	st, ctx := openHealthTestStore(t)
 	seedHealthPlatform(t, st, ctx, "acme", "openai", "a1", true, "")
-	svc := NewService(Server{Providers: failingSecretStore{st}})
+	svc := NewService(Server{Providers: failingSecretStore{st}, Plugins: realPluginLister(t)})
 	cFail, ok := svc.HealthCredentialOf(ctx, store.ProviderRow{ID: "a1", Platform: "acme", Kind: "openai"})
 	if ok {
 		t.Fatal("failed credential read must be ok=false (TS credentialVerdictOf unknown)")
@@ -176,7 +176,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	if err := st2.SetSecret(ctx2, "session:provider:m1", "session", secretJSON); err != nil {
 		t.Fatalf("set session secret: %v", err)
 	}
-	svc2 := NewService(Server{Providers: st2})
+	svc2 := NewService(Server{Providers: st2, Plugins: realPluginLister(t)})
 	c, ok := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"})
 	if !ok {
 		t.Fatal("wanted a readable credential")
@@ -219,7 +219,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 		fmt.Sprintf(`{"accessToken":"tok-test-not-real-qoder-0123456789","expiresAtMs":%d}`, past)); err != nil {
 		t.Fatalf("set qoder session: %v", err)
 	}
-	cQ, _ := NewService(Server{Providers: stQ}).HealthCredentialOf(ctxQ, store.ProviderRow{ID: "q1", Platform: "qoder"})
+	cQ, _ := NewService(Server{Providers: stQ, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxQ, store.ProviderRow{ID: "q1", Platform: "qoder"})
 	if cQ.Status != 3 || !cQ.Warning {
 		t.Fatalf("qoder expired: status/warning = %d/%v, want 3/true", cQ.Status, cQ.Warning)
 	}
@@ -227,7 +227,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	// qoder with no session row: anonymous → MISSING(2), error detail "no session".
 	stQ2, ctxQ2 := openHealthTestStore(t)
 	seedHealthPlatform(t, stQ2, ctxQ2, "qoder", "qoder", "q2", true, "")
-	cQ2, okQ2 := NewService(Server{Providers: stQ2}).HealthCredentialOf(ctxQ2, store.ProviderRow{ID: "q2", Platform: "qoder"})
+	cQ2, okQ2 := NewService(Server{Providers: stQ2, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxQ2, store.ProviderRow{ID: "q2", Platform: "qoder"})
 	if !okQ2 || cQ2.Status != 2 || cQ2.Detail != "no session" {
 		t.Fatalf("qoder anonymous: ok/status/detail = %v/%d/%q, want true/2/no session", okQ2, cQ2.Status, cQ2.Detail)
 	}
@@ -239,7 +239,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 		`{"accessToken":"tok-test-not-real-zcode-0123456789"}`); err != nil {
 		t.Fatalf("set zcode session: %v", err)
 	}
-	cZ, _ := NewService(Server{Providers: stZ}).HealthCredentialOf(ctxZ, store.ProviderRow{ID: "z1", Platform: "zcode"})
+	cZ, _ := NewService(Server{Providers: stZ, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxZ, store.ProviderRow{ID: "z1", Platform: "zcode"})
 	if cZ.Status != 1 || cZ.Warning {
 		t.Fatalf("zcode: status/warning = %d/%v, want 1/false", cZ.Status, cZ.Warning)
 	}
@@ -250,7 +250,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	if err := stA.SetSecret(ctxA, "key:provider:o1:key", "api_key", `{"apiKey":"sk-test-not-real-open-0123456789"}`); err != nil { // privacy:allow — 编造的样例
 		t.Fatalf("set api key: %v", err)
 	}
-	cA, _ := NewService(Server{Providers: stA}).HealthCredentialOf(ctxA, store.ProviderRow{ID: "o1", Platform: "open", Kind: "openai"})
+	cA, _ := NewService(Server{Providers: stA, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxA, store.ProviderRow{ID: "o1", Platform: "open", Kind: "openai"})
 	if cA.Status != 5 || cA.Warning {
 		t.Fatalf("api_key: status/warning = %d/%v, want 5/false", cA.Status, cA.Warning)
 	}

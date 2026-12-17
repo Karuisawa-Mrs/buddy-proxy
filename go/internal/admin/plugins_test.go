@@ -3,8 +3,8 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +27,20 @@ func realPluginsDir(t *testing.T) string {
 		t.Fatalf("abs plugins dir: %v", err)
 	}
 	return abs
+}
+
+// realPluginLister scans the repo's real plugins for tests that need the
+// manifest truth (kinds, inferWith, capabilities) without wiring a full
+// plugin table.
+func realPluginLister(t *testing.T) *pluginrt.Host {
+	t.Helper()
+	host := pluginrt.NewHost([]string{realPluginsDir(t)}, pluginrt.HostOptions{
+		PluginStates: map[string]pluginrt.State{},
+	})
+	if err := host.Scan(context.Background()); err != nil {
+		t.Fatalf("scan real plugins: %v", err)
+	}
+	return host
 }
 
 // seedPluginTable 装配步骤①②③的本地复刻：开库、Host 扫真实插件、登记行、

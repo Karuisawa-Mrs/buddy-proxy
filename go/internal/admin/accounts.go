@@ -120,38 +120,6 @@ func notFoundErr(codeName, detail string) error {
 	return adminErr(codeName, connect.CodeNotFound, detail)
 }
 
-// ── preset platforms (template platforms live in code, not rows) ──────────
-
-// presetPlatform mirrors one entry of TS's simulated-client preset catalog
-// (lib/upstream/platform-catalog.ts:57-62): the template platforms a new
-// account can be added under. Open-platform rows (platform table) are the
-// other half of "known platforms" and are read from the store.
-type presetPlatform struct {
-	ID    string
-	Label string
-	Kind  string
-}
-
-// presetPlatforms is the full preset list. The id is also the request path
-// segment, so these ids are load-bearing strings, not display copy.
-var presetPlatforms = []presetPlatform{
-	{ID: "minimax", Label: "MiniMax Code", Kind: "minimax"},
-	{ID: "qoder", Label: "Qoder（全球区）", Kind: "qoder"},
-	{ID: "qoder-cn", Label: "Qoder（中国区）", Kind: "qoder"},
-	{ID: "workbuddy-cn", Label: "WorkBuddy（中国区）", Kind: "workbuddy"},
-	{ID: "workbuddy-global", Label: "WorkBuddy（国际区）", Kind: "workbuddy"},
-	{ID: "zcode", Label: "ZCode", Kind: "zcode"},
-}
-
-func presetOf(id string) (presetPlatform, bool) {
-	for _, p := range presetPlatforms {
-		if p.ID == id {
-			return p, true
-		}
-	}
-	return presetPlatform{}, false
-}
-
 // ── AddAccount ────────────────────────────────────────────────────────────
 
 // AddAccount creates one account row under a platform (TS addAccount,
@@ -170,17 +138,17 @@ func (s *service) AddAccount(
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: account write face not wired"))
 	}
 	platform := strings.TrimSpace(req.Msg.GetPlatform())
-	_, isPreset := presetOf(platform)
+	_, isPlugin := s.manifestForPlatform(platform)
 	var isOpen bool
-	if !isPreset {
+	if !isPlugin {
 		_, found, err := st.GetPlatform(ctx, platform)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 		isOpen = found
 	}
-	if !isPreset && !isOpen {
-		known, err := knownPlatformIDs(ctx, st)
+	if !isPlugin && !isOpen {
+		known, err := s.knownPlatformIDs(ctx, st)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
@@ -222,18 +190,29 @@ func (s *service) AddAccount(
 	return connect.NewResponse(&adminv1.AddAccountResponse{Id: id}), nil
 }
 
-// knownPlatformIDs is every platform id AddAccount accepts: preset
-// templates plus open-platform rows (TS allPlatforms()).
-func knownPlatformIDs(ctx context.Context, st accountStore) ([]string, error) {
-	ids := make([]string, 0, len(presetPlatforms))
-	for _, p := range presetPlatforms {
-		ids = append(ids, p.ID)
+// knownPlatformIDs is every platform id AddAccount accepts: loaded plugin
+// manifest ids plus open-platform rows (TS allPlatforms()). No hardcoded
+// preset table: a plugin loaded from any source contributes its manifest id.
+func (s *service) knownPlatformIDs(ctx context.Context, st accountStore) ([]string, error) {
+	var ids []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for _, m := range s.pluginManifests() {
+		add(m.ID)
 	}
 	openIDs, err := st.ListPlatformIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return append(ids, openIDs...), nil
+	for _, id := range openIDs {
+		add(id)
+	}
+	return ids, nil
 }
 
 func emptyOr(s, alt string) string {
@@ -515,7 +494,7 @@ func (s *service) ListAccounts(
 			// panel sees a real error over an empty-looking account.
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
-		fillAccountCredentialFacts(acc, creds)
+		s.fillAccountCredentialFacts(acc, creds)
 		if bst := s.benefitsStoreOf(); bst != nil {
 			acc.Quota = s.accountQuotaView(ctx, bst, r)
 		}
@@ -600,15 +579,11 @@ type credentialView struct {
 // write path this RPC face owns; per-kind readers land with the
 // credential-view order.
 func (s *service) accountCredentials(ctx context.Context, st accountStore, row store.ProviderRow) ([]credentialView, error) {
-	kind := strings.ToLower(strings.TrimSpace(row.Kind))
-	if kind == "" {
-		// No platform row joined (preset template without a platform row
-		// yet): derive the kind from the preset catalog by platform id.
-		if p, ok := presetOf(row.Platform); ok {
-			kind = p.Kind
-		}
+	kind := s.kindOfMergedRow(row.Platform, row.Kind)
+	infer := s.inferWithForRow(row)
+	if infer == "" {
+		infer = inferWithOf(kind)
 	}
-	infer := inferWithOf(kind)
 	var slots []credentialSlot
 	switch infer {
 	case "session":
@@ -707,7 +682,7 @@ const (
 // credential (first usable, else first inference row, else missing),
 // credential_count counts every present row, detail is the
 // accountDetail sentence shape.
-func fillAccountCredentialFacts(acc *adminv1.Account, creds []credentialView) {
+func (s *service) fillAccountCredentialFacts(acc *adminv1.Account, creds []credentialView) {
 	var inference []credentialView
 	var usable *credentialView
 	for i := range creds {
@@ -727,13 +702,13 @@ func fillAccountCredentialFacts(acc *adminv1.Account, creds []credentialView) {
 		acc.Status = statusMissing
 	}
 	acc.CredentialCount = int32(len(creds))
-	acc.Detail = accountDetail(acc, creds, inference, usable)
+	acc.Detail = s.accountDetail(acc, creds, inference, usable)
 }
 
 // accountDetail is TS accountDetail (views.ts:57-84) reduced to the slots
 // this face reads: usable inference first, then a named unusable
 // inference row, then the cookie-only and session-kind fallbacks.
-func accountDetail(acc *adminv1.Account, creds, inference []credentialView, usable *credentialView) string {
+func (s *service) accountDetail(acc *adminv1.Account, creds, inference []credentialView, usable *credentialView) string {
 	if usable != nil {
 		if usable.Kind == "session" {
 			return "会话 " + usable.Status
@@ -748,22 +723,16 @@ func accountDetail(acc *adminv1.Account, creds, inference []credentialView, usab
 			return "没有推理用的凭据（只有额度 Cookie）"
 		}
 	}
-	if inferWithOf(kindOfAccount(acc)) == "session" {
+	if inferWithOf(s.kindOfAccount(acc)) == "session" {
 		return "还没登录"
 	}
 	return "还没配推理 Key"
 }
 
 // kindOfAccount recovers the kind word for accountDetail's session-kind
-// fallback. Account proto cells carry no kind; the platform id maps
-// through the preset catalog, and open-platform rows were resolved into
-// the credential views already (their inference slot exists iff the kind
-// is inference-shaped, which the len(inference)==0 branch excludes).
-func kindOfAccount(acc *adminv1.Account) string {
-	if p, ok := presetOf(acc.GetPlatform()); ok {
-		return p.Kind
-	}
-	return ""
+// fallback from the loaded plugin manifest that owns the platform id.
+func (s *service) kindOfAccount(acc *adminv1.Account) string {
+	return s.kindOfMergedRow(acc.GetPlatform(), "")
 }
 
 // ── SetProviderKeys ───────────────────────────────────────────────────────
@@ -850,18 +819,14 @@ func (s *service) SetProviderKeys(
 	ownerID := upstreamID
 	platformID := upstreamID
 	if found {
-		kind = strings.ToLower(strings.TrimSpace(row.Kind))
-		if kind == "" {
-			if p, ok := presetOf(row.Platform); ok {
-				kind = p.Kind
-			}
-		}
+		kind = s.kindOfMergedRow(row.Platform, row.Kind)
 		platformID = row.Platform
 	} else {
 		// Panel handed back a platform id (its first account's id
-		// convention): resolve the kind through the platform itself.
-		if p, ok := presetOf(upstreamID); ok {
-			kind, platformID = p.Kind, p.ID
+		// convention): resolve the kind through the loaded plugin manifest
+		// or the platform row itself.
+		if m, ok := s.manifestForPlatform(upstreamID); ok {
+			kind, platformID = strings.ToLower(strings.TrimSpace(m.Kind)), m.ID
 		} else if prow, ok2, err2 := st.GetPlatform(ctx, upstreamID); err2 != nil {
 			return nil, connect.NewError(connect.CodeInternal, err2)
 		} else if ok2 {
@@ -1127,9 +1092,7 @@ func (s *service) credentialTarget(
 		return credentialTarget{}, fmt.Sprintf("没有这个账号：%s", ref.AccountID), false
 	}
 	if row.Kind == "" {
-		if p, ok := presetOf(row.Platform); ok {
-			row.Kind = p.Kind
-		}
+		row.Kind = s.kindOfMergedRow(row.Platform, "")
 	}
 	form := ref.Form
 	if ref.Derived != "" {

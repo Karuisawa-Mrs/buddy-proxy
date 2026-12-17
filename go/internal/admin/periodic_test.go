@@ -49,6 +49,9 @@ func (f *fakePeriodicPlugins) List() []pluginrt.Plugin {
 	}}
 }
 func (f *fakePeriodicPlugins) CapabilitiesOf(id string) []pluginrt.Capability {
+	if id == "minimax" || id == "qoder" || id == "workbuddy" {
+		return []pluginrt.Capability{pluginrt.CapBenefits}
+	}
 	return nil
 }
 func (f *fakePeriodicPlugins) PluginStateOf(id string) (pluginrt.State, bool) {

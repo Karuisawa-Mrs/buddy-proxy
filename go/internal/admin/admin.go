@@ -233,7 +233,7 @@ func (s *service) ListUpstreams(
 					TraitsFromCommon:  p.TraitsFromCommon,
 					PluginIds:         p.PluginIDs,
 				}
-				if !isSimulatedKind(p.Kind) {
+				if !s.isPluginKind(p.Kind) {
 					for _, t := range parseStoredHeaders(p.Headers) {
 						up.Headers = append(up.Headers, &adminv1.HeaderTemplate{Name: t.Name, Value: t.Value})
 					}
@@ -261,7 +261,7 @@ func (s *service) ListUpstreams(
 				PluginIds:        r.PluginIDs,
 				TraitsFromCommon: r.TraitsFromCommon,
 			}
-			if !isSimulatedKind(r.Kind) {
+			if !s.isPluginKind(r.Kind) {
 				for _, t := range parseStoredHeaders(r.Headers) {
 					up.Headers = append(up.Headers, &adminv1.HeaderTemplate{Name: t.Name, Value: t.Value})
 				}
@@ -281,7 +281,7 @@ func (s *service) ListUpstreams(
 			if err != nil {
 				return nil, connect.NewError(connect.CodeInternal, err)
 			}
-			fillAccountCredentialFacts(acc, creds)
+			s.fillAccountCredentialFacts(acc, creds)
 			credsByID[r.ID] = creds
 			if bst != nil {
 				acc.Quota = s.accountQuotaView(ctx, bst, r)
@@ -302,7 +302,7 @@ func (s *service) ListUpstreams(
 		}
 	}
 	for _, up := range out.Upstreams {
-		if !isSimulatedKind(up.Kind) {
+		if !s.isPluginKind(up.Kind) {
 			if bst != nil {
 				up.Quota = s.platformQuotaOf(ctx, bst, up.Id, accountsByPlatform[up.Id])
 			}
