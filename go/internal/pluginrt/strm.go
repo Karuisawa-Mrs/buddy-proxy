@@ -84,7 +84,7 @@ const maxStreamFrame = 8 << 20 // 8 MiB per frame line
 // The account for host.store comes from WithAccount(ctx), as with Call. Each
 // frame runs under a fresh CallTimeout bound: a frame whose hook invocation
 // overruns is interrupted, its runtime discarded, and CallStream returns the
-// deadline error; there is no whole-<MASKED_USER_ID_001>eam window, so a long generation
+// deadline error; there is no whole-stream window, so a long generation
 // spanning many frames is not killed by one timer. Caveat: a body whose Read
 // error. Caveat: a body whose Read blocks forever despite ctx expiry cannot
 // be interrupted from here — callers pass bodies that honor ctx (http
@@ -116,8 +116,8 @@ func (h *Host) CallStream(ctx context.Context, pluginID string, reqJSON []byte, 
 		return fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "forwardStream", err)
 	}
 
-	// No whole-<MASKED_USER_ID_001>eam callCtx: the CallTimeout bound is per frame (see
-	// <MASKED_USER_ID_001>eamFrame), so a long generation spanning many frames is not
+	// No whole-stream callCtx: the CallTimeout bound is per frame (see
+	// streamFrame), so a long generation spanning many frames is not
 	// killed by one window. The holder carries only the caller's ctx,
 	// which host.store/host.config read during a frame.
 	pr, err := h.checkout(ctx, e)

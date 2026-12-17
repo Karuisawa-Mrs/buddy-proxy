@@ -162,7 +162,7 @@ function headerGet(headers, name) {
   return key ? String(headers[key]) : null;
 }
 
-// TS up<MASKED_USER_ID_001>eam/status.ts retryAfterMs 的插件面简化（同 minimax 先例）：头优先
+// TS upstream/status.ts retryAfterMs 的插件面简化（同 minimax 先例）：头优先
 // （秒数或 HTTP 日期），正文宽松兜底（数字+单位，≤60s 上限）。完整分句边界口径归
 // tokenrhythm 插件的完整平移；本插件只报限流恢复时刻的估算，宿主侧的口径收口另议。
 function retryAfterMsOf(host, headers, bodyText) {

@@ -44,7 +44,7 @@ QuickJS 沙箱能表达「一次带自定义请求头的 GET + 解析 JSON 响�
 
 ## 本项目的脚本
 
-文件：[docs/up<MASKED_USER_ID_001>eam/token-rhythm-cc-switch-proxy-health.js](docs/up<MASKED_USER_ID_001>eam/token-rhythm-cc-switch-proxy-health.js)。
+文件：[docs/upstream/token-rhythm-cc-switch-proxy-health.js](docs/upstream/token-rhythm-cc-switch-proxy-health.js)。
 
 代理是多租户轮转的——一次请求挑一个上游账号消费——所以**一张 cc-switch 卡片对应的是账户池**，卡片上的余额取池子合计：
 
@@ -71,7 +71,7 @@ QuickJS 沙箱能表达「一次带自定义请求头的 GET + 解析 JSON 响�
 
 1. 供应商卡片 →「更多」→「配置用量查询」→ 打开「启用用量查询」
 2. **模板选「自定义」**（必须）
-3. 粘贴 [docs/up<MASKED_USER_ID_001>eam/token-rhythm-cc-switch-proxy-health.js](docs/up<MASKED_USER_ID_001>eam/token-rhythm-cc-switch-proxy-health.js) 的内容
+3. 粘贴 [docs/upstream/token-rhythm-cc-switch-proxy-health.js](docs/upstream/token-rhythm-cc-switch-proxy-health.js) 的内容
 4. 点「测试脚本」
 
 脚本里没有占位符：`/health` 不校验 `Authorization`（实测带一个无关的 Bearer 头也是 200）。

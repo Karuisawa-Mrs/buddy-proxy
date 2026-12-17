@@ -960,7 +960,7 @@ export async function quotaProbe(accountRef) {
       { views: creditsViews(upstreamId, accountId, credits) },
     );
   } catch (e) {
-    // 不许 reject：翻不动的都归 unknown（TS quota-plugin-regi<MASKED_USER_ID_001>y.ts probe 注释）。
+    // 不许 reject：翻不动的都归 unknown（TS quota-plugin-registry.ts probe 注释）。
     const message = `查询额度时抛出异常：${describeThrow(e)}`;
     try {
       host.log?.warn?.(`[intern-ai] quotaProbe ${accountId}: ${message}`);

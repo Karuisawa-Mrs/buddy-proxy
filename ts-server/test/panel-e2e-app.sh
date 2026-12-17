@@ -155,7 +155,7 @@ if [ "$PANEL_E2E_TARGET" = "go" ]; then
   export FACADE_PLUGINS_DIR="${FACADE_PLUGINS_DIR:-$REPO_ROOT/plugins}"
   "$GO_BIN" &
 else
-  node --experimental-<MASKED_USER_ID_001>ip-types router-proxy.ts &
+  node --experimental-strip-types router-proxy.ts &
 fi
 APP_PID=$!
 # 看门狗：e2e 中途被硬杀（SIGKILL 掉整个 worker，来不及给任何信号）时，网关会
