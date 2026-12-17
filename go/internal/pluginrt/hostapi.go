@@ -198,6 +198,9 @@ type fetchOpts struct {
 	method  string
 	headers map[string]string
 	body    []byte
+	// manualRedirect stops doFetch at the first 3xx and returns that
+	// response (status/headers/body) instead of following Location.
+	manualRedirect bool
 }
 
 func readFetchOpts(rt *moejs.Runtime, o moejs.Value) fetchOpts {
@@ -220,6 +223,9 @@ func readFetchOpts(rt *moejs.Runtime, o moejs.Value) fetchOpts {
 				opts.body = b
 			}
 		}
+	}
+	if v, err := rt.Get(o, "redirect"); err == nil && v.IsString() && v.AsString().GoString() == "manual" {
+		opts.manualRedirect = true
 	}
 	return opts
 }
@@ -272,7 +278,7 @@ func (c *callHolder) doFetch(ctx context.Context, m Manifest, rawURL string, opt
 		if err != nil {
 			return moejs.Null(), c.fetchErr(err)
 		}
-		if isRedirect(resp.StatusCode) {
+		if isRedirect(resp.StatusCode) && !opts.manualRedirect {
 			loc := resp.Header.Get("Location")
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			resp.Body.Close()

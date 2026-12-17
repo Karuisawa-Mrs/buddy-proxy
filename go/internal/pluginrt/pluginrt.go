@@ -688,11 +688,14 @@ func discardAfter(err error) bool {
 	return errors.As(err, &ie) || errors.As(err, &internal) || errors.Is(err, moejs.ErrMemoryLimit)
 }
 
-// rtArgs converts args to one JS value (or none for nil).
+// rtArgs converts args to one JS value (or none for nil). MultiArgs expands
+// to a positional argument list for multi-argument hooks (CallMulti).
 func (pr *pooledRuntime) rtArgs(args any) ([]moejs.Value, error) {
 	switch a := args.(type) {
 	case nil:
 		return nil, nil
+	case MultiArgs:
+		return pr.multiArgValues(a)
 	case json.RawMessage:
 		v, err := pr.rt.ParseJSON(a)
 		if err != nil {
@@ -1002,6 +1005,9 @@ func (h *Host) newRuntime(ctx context.Context, e *entry) (*pooledRuntime, error)
 	rt := moejs.NewRuntime(moejs.Options{MemoryLimit: h.opts.MemLimit})
 	holder := &callHolder{host: h, entry: e, rt: rt}
 	if err := rt.SetGlobal("host", h.hostObject(holder)); err != nil {
+		return nil, err
+	}
+	if err := installWebGlobals(rt); err != nil {
 		return nil, err
 	}
 	loadCtx, cancel := context.WithTimeout(ctx, h.callTimeout())
