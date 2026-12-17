@@ -1,0 +1,10 @@
+{
+  "ResponseMetadata": { "RequestId": "r2" },
+  "Result": {
+    "Tier": "Lite",
+    "AFPFiveHour": { "Quota": 100, "Used": 42, "ResetTime": 1790000000000 },
+    "AFPDaily": { "Quota": 500, "Used": 400 },
+    "AFPWeekly": { "Used": "30", "Total": "120", "ResetTimestamp": 1790086400 },
+    "AFPMonthly": { "Quota": 0, "Used": 0 }
+  }
+}

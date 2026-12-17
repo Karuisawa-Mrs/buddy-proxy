@@ -1,0 +1,17 @@
+{
+  "id": "chatcmpl-fake-1",
+  "object": "chat.completion",
+  "model": "doubao-seed-2.1-pro",
+  "choices": [
+    {
+      "index": 0,
+      "message": { "role": "assistant", "content": "你好，我是方舟。" },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 8,
+    "total_tokens": 20
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "ResponseMetadata": { "RequestId": "r1" },
+  "Result": {
+    "Status": "ok",
+    "UpdateTimestamp": 1758000000,
+    "QuotaUsage": [
+      { "Level": "session", "Percent": 10.5, "ResetTimestamp": 1758100000 },
+      { "Level": "weekly", "Percent": 20.25, "ResetTimestamp": 1758200000 },
+      { "Level": "monthly", "Percent": "30.75", "ResetTimestamp": 1758300000 },
+      { "Level": "daily", "Percent": 1, "ResetTimestamp": 1758400000 }
+    ]
+  }
+}

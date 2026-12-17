@@ -1,0 +1,8 @@
+{
+  "access_token": "ark-at-refreshed",
+  "refresh_token": "ark-rt-refreshed",
+  "id_token": "ark-id-refreshed",
+  "expires_in": 7200,
+  "token_type": "Bearer",
+  "scope": "Console:All:All"
+}
