@@ -256,6 +256,7 @@ export function QuotaPluginsPage() {
                                 }
                                 access={accessOf(upstream)}
                                 platform={upstream.id}
+                                platformState={upstream.state}
                                 accounts={upstream.accounts}
                                 loggingIn={login.pending}
                                 busyAccountId={

@@ -6,10 +6,10 @@ import {
   DeleteAccountRequestSchema,
   ListCredentialsRequestSchema,
   SetProviderKeysRequestSchema,
-  TestCredentialRequestSchema,
+  TestAccountInferenceRequestSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { useAdminClient } from '@/features/auth/client-provider'
-import { assertOk, describeErrorText } from '@/lib/errors'
+import { describeErrorText } from '@/lib/errors'
 import i18n from '@/lib/i18n'
 import { queryKeys } from '@/lib/query-keys'
 import { invalidateServerData } from '@/lib/server-data'
@@ -49,33 +49,25 @@ export function useAllCredentials() {
   })
 }
 
-/** 试一个凭据还能不能用。 */
-export function useTestCredential() {
+/** 用一条推理凭据真实发一次很短的推理请求。 */
+export function useTestAccountInference() {
   const client = useAdminClient()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (input: { credentialId: string }) => {
-      const result = await client.testCredential(
-        create(TestCredentialRequestSchema, {
+    mutationFn: (input: { credentialId: string; model: string; prompt: string }) =>
+      client.testAccountInference(
+        create(TestAccountInferenceRequestSchema, {
           credentialId: input.credentialId,
+          model: input.model,
+          prompt: input.prompt,
         })
-      )
-      assertOk(result, i18n.t('accounts.credentialUnusable'))
-      return result
-    },
-    onError: (error) => {
-      toast.error(describeErrorText(error, i18n.t))
-    },
-    onSuccess: (result) => {
-      toast.success(result.message || i18n.t('accounts.credentialStillWorks'))
-    },
+      ),
     onSettled: () => {
-      // 试一条凭据会改它的状态（能用/不能用），账号那一行跟着变。
+      // 真实推理可能更新这条凭据的最近可用时间或错误，账号那一行跟着变。
       invalidateServerData(queryClient, 'credentials')
     },
   })
 }
-
 /**
  * 写一个账号的 API Key 列表。
  *

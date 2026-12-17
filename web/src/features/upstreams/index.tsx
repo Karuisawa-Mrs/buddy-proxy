@@ -628,6 +628,7 @@ export function UpstreamsPage() {
                                 }
                                 access={accessOf(upstream)}
                                 platform={upstream.id}
+                                platformState={upstream.state}
                                 accounts={upstream.accounts}
                                 loggingIn={login.pending}
                                 busyAccountId={busyAccountId}

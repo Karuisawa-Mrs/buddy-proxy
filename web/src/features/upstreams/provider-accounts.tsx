@@ -16,10 +16,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import {
-  useAllCredentials,
-  useTestCredential,
-} from '@/features/accounts/api'
+import { useAllCredentials } from '@/features/accounts/api'
+import { InferenceTestDialog } from '@/features/accounts/inference-test-dialog'
 import { ProviderAliasCell } from '@/features/upstreams/provider-alias'
 import { ClaimButton } from '@/features/upstreams/claim-button'
 import type { ProviderKeyAccess } from '@/features/accounts/provider-key-fields'
@@ -27,7 +25,11 @@ import { QuotaSummary } from '@/features/balance/quota'
 import { targetWeight } from '@/features/models/model-dialog'
 import { formatDateTime, formatLocalMoment } from '@/lib/format'
 import { credentialKindLabel } from '@/lib/credential-kind'
-import type { Account, Credential } from '@/gen/agentfacade/admin/v1/admin_pb'
+import type {
+  Account,
+  Credential,
+  UpstreamState,
+} from '@/gen/agentfacade/admin/v1/admin_pb'
 import type { zh } from '@/lib/i18n/catalogs/zh'
 
 type DictKey = keyof typeof zh
@@ -117,6 +119,7 @@ function accessHint(
 export function ProviderAccounts({
   access,
   platform,
+  platformState,
   accounts,
   loggingIn,
   busyAccountId,
@@ -133,6 +136,8 @@ export function ProviderAccounts({
   access: ProviderKeyAccess
   /** 平台 id：领取按钮只给 zcode 名下的账号。 */
   platform: string
+  /** 平台状态：推理测试弹窗拉模型目录时带上它。 */
+  platformState: UpstreamState
   /** 这个平台名下的账号，按创建先后排（也就是权重次序）。 */
   accounts: Account[]
   /** 正在发起登录。 */
@@ -164,6 +169,10 @@ export function ProviderAccounts({
   const [picked, setPicked] = useState('')
   /** 排序模式：只在账号够多时开，退出后行回到表格。 */
   const [sorting, setSorting] = useState(false)
+  /** 正要测的那条推理凭据：null 表示弹窗关着。 */
+  const [testingCredential, setTestingCredential] = useState<Credential | null>(
+    null
+  )
   /** 排序草稿：账号 id 的次序；进入模式时照服务端次序。 */
   const [draftIds, setDraftIds] = useState<string[]>([])
   /** 上次存过的次序：退出模式时不再把同一批改动发一遍。 */
@@ -180,7 +189,6 @@ export function ProviderAccounts({
   const activeCredentials = (credentials?.credentials ?? []).filter(
     (credential) => credential.accountId === activeId
   )
-  const testCredential = useTestCredential()
 
   // 给不给「填 key」的入口：这一类平台的凭据有已知的格子（access.status 为
   // ready）。会话型的平台（MiniMax、Qoder、WorkBuddy、ZCode）没有格子，也不给
@@ -206,10 +214,6 @@ export function ProviderAccounts({
     return account.status !== 'usable'
   }
 
-  // 正在动的是哪条凭据：看 mutation 的 variables，不用自己存一份状态。
-  const testingId = testCredential.isPending
-    ? testCredential.variables?.credentialId
-    : undefined
 
   if (accounts.length === 0) {
     return (
@@ -614,17 +618,16 @@ export function ProviderAccounts({
                   </TableCell>
                   <TableCell className='text-right'>
                     <div className='flex justify-end gap-2'>
-                      <Button
-                        variant='outline'
-                        size='sm'
-                        disabled={testingId === credential.id}
-                        onClick={() =>
-                          testCredential.mutate({ credentialId: credential.id })
-                        }
-                      >
-                        <Stethoscope />
-                        {t('upstreams.tryCredential')}
-                      </Button>
+                      {credential.inference ? (
+                        <Button
+                          variant='outline'
+                          size='sm'
+                          onClick={() => setTestingCredential(credential)}
+                        >
+                          <Stethoscope />
+                          {t('upstreams.testInference')}
+                        </Button>
+                      ) : null}
                       {/* 会话失效了只能重新授权：走账号那一行现成的登录流程，
                           不另写一套。 */}
                       {relogin && owner ? (
@@ -645,6 +648,19 @@ export function ProviderAccounts({
           </TableBody>
         </Table>
       )}
+
+      {testingCredential ? (
+        <InferenceTestDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setTestingCredential(null)
+          }}
+          credential={testingCredential}
+          platform={platform}
+          platformState={platformState}
+        />
+      ) : null}
     </div>
+
   )
 }

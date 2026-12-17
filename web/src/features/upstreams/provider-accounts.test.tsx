@@ -5,12 +5,14 @@ import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
   BalanceSummarySchema,
+  CatalogModelSchema,
   BeginLoginResponseSchema,
   CredentialSchema,
   DeleteAccountResponseSchema,
   GetLoginStatusResponseSchema,
   ListAccountsResponseSchema,
   ListCredentialsResponseSchema,
+  ListModelsResponseSchema,
   ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
   LoginSessionSchema,
@@ -20,6 +22,7 @@ import {
   PluginState,
   ProviderPolicy,
   SetAccountEnabledResponseSchema,
+  TestAccountInferenceResponseSchema,
   UpstreamQuotaSchema,
   UpstreamSchema,
   UpstreamState,
@@ -95,6 +98,7 @@ function clientWith(
       kind: string
       status: string
       lastError: string
+      inference: boolean
     }>
   } = {}
 ) {
@@ -589,18 +593,20 @@ describe('平台下的账号', () => {
     })
   })
 
-  it('会话好好的：不给「重新登录」，只给「试一下」', async () => {
+  it('会话好好的：不给「重新登录」，非推理凭据也不给测试按钮', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith([account()])
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await expand(user)
-    await screen.findByRole('button', { name: '试一下' })
+    await screen.findByText('session:minimax')
 
     expect(
       screen.queryByRole('button', { name: '重新登录' })
     ).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '测试' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '试一下' })).not.toBeInTheDocument()
     // 凭据表里也没有手动强制刷新。
     expect(
       screen.queryByRole('button', { name: '强制刷新' })
@@ -618,7 +624,7 @@ describe('平台下的账号', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await expand(user)
-    await screen.findByRole('button', { name: '试一下' })
+    await screen.findByText('session:minimax')
 
     // key 失效了是换一把 key 的事，重新登录解决不了。
     expect(
@@ -972,4 +978,402 @@ describe('账号的排序赋值', () => {
     expect(screen.getAllByRole('button', { name: '登录' })).toHaveLength(1)
   })
 
+})
+
+
+describe('推理测试', () => {
+  beforeEach(() => {
+    toastSuccess.mockClear()
+    toastError.mockClear()
+    window.history.replaceState(null, '', '/')
+  })
+
+  function modelCatalog() {
+    return create(ListModelsResponseSchema, {
+      models: [
+        create(CatalogModelSchema, { id: 'model-a' }),
+        create(CatalogModelSchema, { id: 'model-b' }),
+      ],
+    })
+  }
+
+  it('只有推理凭据显示「测试」按钮，其他凭据没有', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [account({ credentialCount: 2 })],
+      {
+        ListCredentials: (input) => {
+          const accountId = input.accountId || 'minimax'
+          return create(ListCredentialsResponseSchema, {
+            credentials: [
+              create(CredentialSchema, {
+                id: 'session:minimax',
+                accountId,
+                kind: 'session',
+                label: '登录会话',
+                masked: 'ab****',
+                fingerprint: 'a1b2',
+                status: 'usable',
+              }),
+              create(CredentialSchema, {
+                id: 'key:provider:minimax:key',
+                accountId,
+                kind: 'api_key',
+                label: '推理 Key',
+                masked: 'sk-****',
+                fingerprint: 'c3d4',
+                status: 'usable',
+                inference: true,
+              }),
+            ],
+          })
+        },
+      }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    const sessionRow = (
+      await screen.findByText('session:minimax')
+    ).closest('tr') as HTMLElement
+    const inferenceRow = screen.getByText('key:provider:minimax:key').closest(
+      'tr'
+    ) as HTMLElement
+
+    expect(
+      within(inferenceRow).getByRole('button', { name: '测试' })
+    ).toBeInTheDocument()
+    expect(
+      within(sessionRow).queryByRole('button', { name: '测试' })
+    ).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: '测试' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '试一下' })).not.toBeInTheDocument()
+  })
+
+  it('没有推理凭据时整张凭据表没有测试按钮', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith([account()])
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await screen.findByText('session:minimax')
+
+    expect(screen.queryByRole('button', { name: '测试' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '试一下' })).not.toBeInTheDocument()
+  })
+
+  it('点击「测试」打开对话框：默认 prompt 与目录里第一个模型', async () => {
+    const user = userEvent.setup({ delay: null })
+    const asked: string[] = []
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: (input) => {
+          asked.push(input.upstreamId ?? '')
+          return modelCatalog()
+        },
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('推理测试')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('提示词')).toHaveValue('short reply ok')
+
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+      expect(model).toHaveTextContent('model-a')
+    })
+    await waitFor(() => {
+      expect(asked).toEqual(['minimax'])
+    })
+  })
+
+  it('切换模型、改 prompt 后提交，payload 是本次选择', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: { credentialId: string; model: string; prompt: string }[] = []
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => modelCatalog(),
+        TestAccountInference: (input) => {
+          sent.push({
+            credentialId: input.credentialId ?? '',
+            model: input.model ?? '',
+            prompt: input.prompt ?? '',
+          })
+          return create(TestAccountInferenceResponseSchema, {
+            ok: true,
+            message: '推理正常',
+            reply: 'pong',
+            model: input.model ?? '',
+            durationMs: 850n,
+            promptTokens: 11n,
+            completionTokens: 22n,
+            totalTokens: 33n,
+            tokensPerSecond: 12.5,
+            checkedAt: 1n,
+          })
+        },
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+      expect(model).toHaveTextContent('model-a')
+    })
+    await user.click(model)
+    await user.click(await screen.findByRole('option', { name: 'model-b' }))
+
+    const prompt = within(dialog).getByLabelText('提示词')
+    await user.clear(prompt)
+    await user.type(prompt, 'say hi')
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    await waitFor(() => {
+      expect(sent).toEqual([
+        {
+          credentialId: 'session:minimax',
+          model: 'model-b',
+          prompt: 'say hi',
+        },
+      ])
+    })
+  })
+
+  it('空 prompt 也能提交，由后端按默认处理', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: { prompt: string }[] = []
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => modelCatalog(),
+        TestAccountInference: (input) => {
+          sent.push({ prompt: input.prompt ?? '' })
+          return create(TestAccountInferenceResponseSchema, {
+            ok: true,
+            reply: 'ok',
+            model: input.model ?? '',
+            durationMs: 500n,
+            promptTokens: 1n,
+            completionTokens: 1n,
+            totalTokens: 2n,
+            tokensPerSecond: 2,
+          })
+        },
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+    })
+    await user.clear(within(dialog).getByLabelText('提示词'))
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    await waitFor(() => {
+      expect(sent).toEqual([{ prompt: '' }])
+    })
+  })
+
+  it('成功结果显示本次 prompt、回复、耗时、token 数与速率，改 prompt 不冲掉结果', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => modelCatalog(),
+        TestAccountInference: (input) =>
+          create(TestAccountInferenceResponseSchema, {
+            ok: true,
+            message: '推理正常',
+            reply: 'pong',
+            model: input.model ?? '',
+            durationMs: 850n,
+            promptTokens: 11n,
+            completionTokens: 22n,
+            totalTokens: 33n,
+            tokensPerSecond: 12.5,
+            checkedAt: 1n,
+          }),
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+    })
+    const prompt = within(dialog).getByLabelText('提示词')
+    await user.clear(prompt)
+    await user.type(prompt, 'say hi')
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    expect(await screen.findByText('测试通过')).toBeInTheDocument()
+    expect(screen.getByText('推理正常')).toBeInTheDocument()
+    const promptUsed = screen.getByText('实际 prompt').nextElementSibling
+    expect(promptUsed).toHaveTextContent('say hi')
+    expect(screen.getByText('pong')).toBeInTheDocument()
+    expect(screen.getByText('850 毫秒')).toBeInTheDocument()
+    expect(screen.getByText('11')).toBeInTheDocument()
+    expect(screen.getByText('22')).toBeInTheDocument()
+    expect(screen.getByText('33')).toBeInTheDocument()
+    expect(screen.getByText('12.5 token/秒')).toBeInTheDocument()
+
+    // 结果保留着，改 prompt 不许让它消失。
+    await user.clear(prompt)
+    await user.type(prompt, 'changed')
+    expect(screen.getByText('pong')).toBeInTheDocument()
+    expect(prompt).toHaveValue('changed')
+    expect(promptUsed).toHaveTextContent('say hi')
+    expect(screen.getByText('测试通过')).toBeInTheDocument()
+  })
+
+  it('失败结果在对话框里展示 message，不只弹 toast', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => modelCatalog(),
+        TestAccountInference: () =>
+          create(TestAccountInferenceResponseSchema, {
+            ok: false,
+            message: '上游拒绝：key 无效',
+            reply: '',
+            model: 'model-a',
+            durationMs: 300n,
+            promptTokens: 0n,
+            completionTokens: 0n,
+            totalTokens: 0n,
+            tokensPerSecond: 0,
+          }),
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+    })
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    expect(await screen.findByText('测试失败')).toBeInTheDocument()
+    expect(screen.getByText('上游拒绝：key 无效')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('模型目录为空：说清楚没有可选模型且无法提交', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => create(ListModelsResponseSchema, { models: [] }),
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(
+      await within(dialog).findByText('这个平台没有可选模型')
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('combobox', { name: '模型' })
+    ).toBeDisabled()
+    expect(
+      within(dialog).getByRole('button', { name: '开始测试' })
+    ).toBeDisabled()
+  })
+
+  it('模型目录加载失败：显示错误且无法提交', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => {
+          throw new Error('目录炸了')
+        },
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(
+      await within(dialog).findByText('模型目录加载失败：目录炸了')
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('combobox', { name: '模型' })
+    ).toBeDisabled()
+    expect(
+      within(dialog).getByRole('button', { name: '开始测试' })
+    ).toBeDisabled()
+  })
+
+  it('模型目录加载中：显示加载状态且无法提交', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => new Promise<never>(() => {}),
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(
+      await within(dialog).findByText('正在加载模型目录')
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('combobox', { name: '模型' })
+    ).toBeDisabled()
+    expect(
+      within(dialog).getByRole('button', { name: '开始测试' })
+    ).toBeDisabled()
+  })
 })
