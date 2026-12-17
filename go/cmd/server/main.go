@@ -563,18 +563,45 @@ func pluginsDirs(dataDir string) []string {
 	return dirs
 }
 
-// pluginStoreOf adapts the store cache face to pluginrt.StoreIface
-// (GAP-3): host.store.get(key) reads cache row
-// "<accountID>:<key>" — plugin code addresses only its own
-// account's slice (CallForAccount binds the account), and the
-// row id keeps different accounts' same-named keys apart.
-// Get of a missing row resolves empty (hostapi maps empty to
-// null); Set writes the whole JSON value back.
+// pluginStoreOf adapts the plugin host.store face to the gateway store
+// (GAP-3): host.store.get(key) reads cache row "<accountID>:<key>" for
+// plugin-private keys (salt, claims, catalog snapshots), while the
+// secret-shaped ids plugins use for credentials (`session:provider:*`,
+// `key:provider:*`) are mirrored into the secrets table the admin panel
+// and routing read. Get prefers the secrets row for those ids and falls
+// back to the legacy cache copy; Set updates both (a JSON null clears
+// the secrets row, matching plugin clearSession); non-secret keys stay
+// cache-only. The row id keeps different accounts' same-named keys
+// apart; Get of a missing row resolves empty (hostapi maps empty to
+// null).
 type pluginStore struct{ st *store.Store }
 
 func pluginStoreOf(st *store.Store) pluginrt.StoreIface { return pluginStore{st: st} }
 
+func pluginSecretKindOf(key string) string {
+	switch {
+	case strings.HasPrefix(key, "session:provider:"):
+		return "session"
+	case strings.HasPrefix(key, "key:provider:"):
+		if strings.HasSuffix(key, ":key") {
+			return "key"
+		}
+		return "account"
+	default:
+		return ""
+	}
+}
+
 func (s pluginStore) Get(ctx context.Context, accountID, key string) (json.RawMessage, error) {
+	if pluginSecretKindOf(key) != "" {
+		sec, ok, err := s.st.GetSecret(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return json.RawMessage(sec.Data), nil
+		}
+	}
 	row, ok, err := s.st.GetCache(ctx, accountScopedKey(accountID, key))
 	if err != nil || !ok {
 		return nil, err
@@ -583,6 +610,16 @@ func (s pluginStore) Get(ctx context.Context, accountID, key string) (json.RawMe
 }
 
 func (s pluginStore) Set(ctx context.Context, accountID, key string, v json.RawMessage) error {
+	if kind := pluginSecretKindOf(key); kind != "" {
+		trimmed := strings.TrimSpace(string(v))
+		if trimmed == "" || trimmed == "null" {
+			if _, err := s.st.DeleteSecret(ctx, key); err != nil {
+				return err
+			}
+		} else if err := s.st.SetSecret(ctx, key, kind, trimmed); err != nil {
+			return err
+		}
+	}
 	return s.st.SetCache(ctx, accountScopedKey(accountID, key), string(v))
 }
 
