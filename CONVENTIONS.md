@@ -31,6 +31,8 @@
 | `mise run check:misc` | 目录一致性、清理规则、辅助脚本、隐私扫描器自身的测试、离线矩阵（`test/`、仓库根配置如 `.gitignore`） |
 | `mise run check:web` | 面板前端，不启浏览器（`web/src`） |
 | `mise run check:panel` | 面板端到端，真浏览器（仓库根的 `tests/` 用例与 `web/e2e`，需要系统 chromium，约三分钟） |
+| `mise run check:go` | Go 网关与宿主机插件运行时契约（`go vet ./...`、`go test ./...`，只跑合成插件） |
+| `mise run check:plugins` | 每个插件自己的真实运行时 e2e（`test:plugins`）、测试 SDK 冒烟、插件仓库边界检查（`plugins/**`） |
 
 改动 `proto/**` 时自己跑 `mise run proto`，两份生成物（`lib/gen` 与 `web/.gen`）都就位才算做完。
 改动了 `web/**` 里的用户可见文案或渲染条件时，`check:web` 不够：它只跑单测。文案在 e2e 里也有断言，跑一次 `mise run check:panel`（真浏览器，约三分钟），否则单测全绿、面板 e2e 红，主代理要重来一轮。

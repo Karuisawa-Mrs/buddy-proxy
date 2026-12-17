@@ -313,6 +313,18 @@ const RULES: Rule[] = [
     why: "门禁、测试与工具本身变了 → 跑 check:misc",
   },
   {
+    id: "go-gateway",
+    tasks: ["check:go"],
+    patterns: ["go/**"],
+    why: "Go 网关与宿主机契约变了 → 跑 check:go",
+  },
+  {
+    id: "plugins",
+    tasks: ["check:plugins"],
+    patterns: ["plugins/**", "tools/plugin-test-sdk/**"],
+    why: "插件实现、插件测试或测试运行器 SDK 变了 → 跑 check:plugins",
+  },
+  {
     id: "deps",
     tasks: ["check"],
     patterns: [
@@ -347,6 +359,8 @@ const ORDER = [
   "check:routing",
   "check:deliver",
   "check:kinds",
+  "check:go",
+  "check:plugins",
   "check:web",
   "check:panel",
   "check:misc",

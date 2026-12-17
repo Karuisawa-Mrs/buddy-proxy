@@ -312,6 +312,18 @@ AGENTFACADE_PLUGIN_TEST_BIN=/path/to/agentfacade-plugin-test npm test
 # 即 package.json 的 "test": "node --test test/*.e2e.mjs"
 ```
 
-> P1 只提供运行器、SDK、宿主通用测试与文档；现有插件目录里的旧 Node 桩测试
-> 和宿主 Go 里点名真实插件的用例会在后续 P2 迁移到各自插件仓库的
-> `test/*.e2e.mjs`。
+## 8. 门禁与 CI 分工
+
+- 插件仓库：每个 `plugins/<id>/` 自己的 `npm test`（`node --test test/*.e2e.mjs`）
+  跑真实运行时 e2e。本地可用 `mise run test:plugins` 一次跑全部，或进入插件目录
+  直接 `AGENTFACADE_PLUGIN_TEST_BIN=... npm test`。
+- 宿主仓库：
+  - `mise run check:go` → `go vet ./...` + `go test ./...`（宿主运行时/契约测试；
+    合成插件只写临时目录，不引用真实 `plugins/<id>`，不保留厂商行为断言）。
+  - `mise run check:plugins` → `test:plugins`（所有插件自己的 e2e）+
+    `test:plugin:sdk`（SDK 冒烟）+ `test:plugins:wiring`（每个插件目录都有
+    README/package.json/test/*.e2e.mjs、无旧桩测试、无跨插件相对 import、宿主 Go
+    测试不引用真实 `plugins/`）。
+  - `mise run check` 已包含这两组；`mise run verify` 按 diff 选组：
+    `plugins/**` / `tools/plugin-test-sdk/**` → `check:plugins`，`go/**` → `check:go`。
+- 后续 CI 按插件目录触发对应插件测试。

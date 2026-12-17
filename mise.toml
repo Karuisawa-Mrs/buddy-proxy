@@ -1006,9 +1006,56 @@ depends = ["web:typecheck", "web:test"]
 description = "Panel end-to-end suite in a real browser (web/e2e, needs system chromium)"
 depends = ["test:panel:e2e:typecheck", "test:panel:e2e"]
 
+
+[tasks."test:go"]
+description = "Run the Go gateway and host plugin-runtime contract tests (synthetic plugins only)"
+run = '''
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd go
+FACADE_DATA_DIR="$tmp" CGO_ENABLED=0 go vet ./...
+FACADE_DATA_DIR="$tmp" CGO_ENABLED=0 go test -count=1 ./...
+'''
+
+[tasks."test:plugin:sdk"]
+description = "Run the plugin test SDK end-to-end smoke (real runner + local fake upstream)"
+run = '''
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+(cd go && CGO_ENABLED=0 go build -o "$tmp/agentfacade-plugin-test" ./cmd/agentfacade-plugin-test)
+AGENTFACADE_PLUGIN_TEST_BIN="$tmp/agentfacade-plugin-test" node --test tools/plugin-test-sdk/test/sdk.test.mjs
+'''
+
+[tasks."test:plugins"]
+description = "Run every plugin's own real-runtime e2e suite (plugin npm test)"
+run = '''
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+(cd go && CGO_ENABLED=0 go build -o "$tmp/agentfacade-plugin-test" ./cmd/agentfacade-plugin-test)
+for dir in plugins/*/; do
+  [ -f "$dir/package.json" ] || continue
+  echo "── ${dir%/} ──"
+  (cd "$dir" && AGENTFACADE_PLUGIN_TEST_BIN="$tmp/agentfacade-plugin-test" npm test)
+done
+'''
+
+[tasks."test:plugins:wiring"]
+description = "Check plugin repository layout, package test script and boundary rules"
+run = "node --experimental-strip-types ts-server/test/tools/plugin-wiring.ts"
+
+[tasks."check:go"]
+description = "Go gateway and host plugin-runtime contracts (go vet + go test, synthetic plugins only)"
+depends = ["test:go"]
+
+[tasks."check:plugins"]
+description = "Every plugin's own e2e suite, the plugin runner SDK smoke and plugin wiring checks"
+depends = ["test:plugins", "test:plugin:sdk", "test:plugins:wiring"]
 [tasks.check]
 description = "Type-check and run every test: router and panel (run this before committing; while developing, run only the check:<group> that covers what you changed)"
 # `test` stays in the list: it runs test/smoke.sh (the upstream matrix), which
 # no `test:*` item covers. The groups partition `test`'s depends, so mise runs
 # each of those once.
-depends = ["typecheck", "web:typecheck", "test:panel:e2e:typecheck", "test", "check:admin", "check:routing", "check:deliver", "check:kinds", "check:misc", "web:test"]
+depends = ["typecheck", "web:typecheck", "test:panel:e2e:typecheck", "test", "check:admin", "check:routing", "check:deliver", "check:kinds", "check:go", "check:plugins", "check:misc", "web:test"]

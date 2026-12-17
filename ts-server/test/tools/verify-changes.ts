@@ -68,6 +68,21 @@ check("README.md → 只有 privacy", sameTasks(planTasks(["README.md"]), ["priv
 
 check("mise.toml → check:misc", sameTasks(planTasks(["mise.toml"]), ["check:misc"]));
 
+check(
+  "plugins/zcode/index.js → check:plugins",
+  sameTasks(planTasks(["plugins/zcode/index.js"]), ["check:plugins"])
+);
+
+check(
+  "tools/plugin-test-sdk/index.mjs → check:plugins",
+  sameTasks(planTasks(["tools/plugin-test-sdk/index.mjs"]), ["check:plugins"])
+);
+
+check(
+  "go/internal/pluginrt/pluginrt.go → check:go",
+  sameTasks(planTasks(["go/internal/pluginrt/pluginrt.go"]), ["check:go"])
+);
+
 // ── smoke.sh 里跑的脚本必须有 mise 任务 ──
 //
 // 2026-11-xx 的事故：test/core/workbuddy.ts 只在 smoke.sh 里跑，mise 里没有
