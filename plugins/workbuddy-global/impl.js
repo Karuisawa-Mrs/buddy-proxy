@@ -184,7 +184,10 @@ const K = {
 
 class WbError extends Error {
   constructor(message, kind = "config", status = 500) {
-    super(message);
+    // pluginrt only surfaces error.message; TS AuthError.hint is the user-facing
+    // sentence, so carry the hint as message when the second arg is a hint.
+    const hint = kind && kind !== "config" && kind !== "auth" ? String(kind) : "";
+    super(hint || message);
     this.kind = kind;
     this.status = status;
   }
