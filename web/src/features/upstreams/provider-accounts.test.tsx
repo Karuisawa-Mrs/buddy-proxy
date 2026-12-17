@@ -117,12 +117,13 @@ function clientWith(
           }),
         ],
       }),
-    ListCredentials: (input) =>
-      create(ListCredentialsResponseSchema, {
+    ListCredentials: (input) => {
+      const accountId = input.accountId || accounts[0]?.id || 'minimax'
+      return create(ListCredentialsResponseSchema, {
         credentials: [
           create(CredentialSchema, {
-            id: `session:${input.accountId ?? ''}`,
-            accountId: input.accountId ?? '',
+            id: `session:${accountId}`,
+            accountId,
             kind: 'session',
             label: '登录会话',
             masked: 'ab****',
@@ -131,7 +132,8 @@ function clientWith(
             ...session.credential,
           }),
         ],
-      }),
+      })
+    },
     ...extra,
   })
 }
@@ -252,10 +254,12 @@ describe('平台下的账号', () => {
     const user = userEvent.setup({ delay: null })
     const began: { upstreamId: string; accountId: string }[] = []
     const client = clientWith(
-      // 新口径：登录按钮只在 LOGIN 能力插件且账号未登录（status≠usable）时显。
-      // 默认 account() 是 usable（已登录），需显式改成未登录态才有按钮可点。
+      // 登录按钮按这个账号有没有可用的插件登录会话判，与账号状态解耦；
+      // 没有会话（凭据列表为空）才显示按钮。
       [account({ status: 'missing' })],
       {
+        ListCredentials: () =>
+          create(ListCredentialsResponseSchema, { credentials: [] }),
         BeginLogin: (input) => {
           began.push({
             upstreamId: input.upstreamId ?? '',
@@ -484,7 +488,7 @@ describe('平台下的账号', () => {
 
     // 默认选第一个账号。
     await waitFor(() => {
-      expect(asked).toEqual(['minimax'])
+      expect(asked).toEqual([''])
     })
 
     await user.click(screen.getByRole('switch', { name: 'M plan 的开关' }))
@@ -494,7 +498,7 @@ describe('平台下的账号', () => {
     await waitFor(() => {
       expect(toastSuccess).toHaveBeenCalled()
     })
-    expect(new Set(asked)).toEqual(new Set(['minimax']))
+    expect(new Set(asked)).toEqual(new Set(['']))
     expect(asked).not.toContain('minimax-2')
   })
 
@@ -669,7 +673,7 @@ describe('平台下的账号', () => {
           credentials: specs.map((spec) =>
             create(CredentialSchema, {
               id: spec.id,
-              accountId: input.accountId ?? '',
+              accountId: input.accountId || 'minimax',
               kind: spec.kind,
               label: spec.label,
               masked: 'ab****',
@@ -898,4 +902,74 @@ describe('账号的排序赋值', () => {
     ).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '排序' })).toBeInTheDocument()
   })
+  it('插件登录会话可用就隐藏登录按钮：账号状态不是 usable 也算已登录', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith([account({ status: 'missing' })])
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    expect(await screen.findByText('主账号')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '登录' })).not.toBeInTheDocument()
+  })
+
+  it('只有推理 Key 没有插件登录会话：仍显示登录按钮', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith([account()], {
+      ListCredentials: () =>
+        create(ListCredentialsResponseSchema, {
+          credentials: [
+            create(CredentialSchema, {
+              id: 'key:provider:minimax:key',
+              accountId: 'minimax',
+              kind: 'api_key',
+              label: '推理 Key',
+              status: 'usable',
+              masked: 'sk-****',
+              fingerprint: 'a1b2',
+            }),
+          ],
+        }),
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    expect(await screen.findByText('主账号')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument()
+  })
+
+  it('同一平台的另一个账号没有会话时仍显示登录按钮：按账号分别判断', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [
+        account(),
+        account({ id: 'minimax-2', alias: 'M plan', status: 'usable', credentialCount: 1 }),
+      ],
+      {
+        ListCredentials: () =>
+          create(ListCredentialsResponseSchema, {
+            credentials: [
+              create(CredentialSchema, {
+                id: 'session:provider:minimax',
+                accountId: 'minimax',
+                kind: 'session',
+                label: '登录会话',
+                status: 'usable',
+                masked: 'ab****',
+                fingerprint: 'a1b2',
+              }),
+            ],
+          }),
+      }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    expect(await screen.findByText('主账号')).toBeInTheDocument()
+    expect(screen.getByText('M plan')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: '登录' })).toHaveLength(1)
+  })
+
 })

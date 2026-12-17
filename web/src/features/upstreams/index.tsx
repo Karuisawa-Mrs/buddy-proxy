@@ -95,12 +95,6 @@ import {
   type RunBenefitNowResponse,
   type Upstream,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
-import type { zh } from '@/lib/i18n/catalogs/zh'
-
-const REGION_LABELS: Record<string, keyof typeof zh> = {
-  cn: 'upstreams.regionCn',
-  global: 'upstreams.regionGlobal',
-}
 
 
 /**
@@ -375,7 +369,6 @@ export function UpstreamsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('upstreams.headerPlatform')}</TableHead>
-                  <TableHead>{t('upstreams.headerRegion')}</TableHead>
                   <TableHead>{t('upstreams.headerState')}</TableHead>
                   <TableHead>{t('upstreams.headerPolicy')}</TableHead>
                   {/* 操作列：列宽就是几个按钮的宽（w-max），窄屏时（xl 以下）
@@ -453,13 +446,6 @@ export function UpstreamsPage() {
                               ) : null}
                             </div>
                           </div>
-                        </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
-                          {upstream.region
-                            ? REGION_LABELS[upstream.region]
-                              ? t(REGION_LABELS[upstream.region])
-                              : upstream.region
-                            : '—'}
                         </TableCell>
                         {/* 状态这一列也是能伸缩的：结论那句允许换行，但也有
                             下限（窄到一列只放得下一个字就难看了）。 */}
@@ -581,7 +567,7 @@ export function UpstreamsPage() {
                       </TableRow>
                       {isExpanded ? (
                         <TableRow>
-                          <TableCell colSpan={6} className='bg-muted/30 p-0'>
+                          <TableCell colSpan={4} className='bg-muted/30 p-0'>
                             <div className='grid gap-4 p-4'>
                               {/* 签到是账号的事，但跟账号表不是一回事：
                                   单独一块，不占账号表的一列。 */}

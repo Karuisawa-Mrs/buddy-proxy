@@ -98,7 +98,7 @@ describe('平台页（英文）', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     expect(await screen.findByRole('heading', { name: 'Platforms' })).toBeInTheDocument()
-    expect(screen.getByRole('columnheader', { name: 'Region' })).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Region' })).not.toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Effective policy' })).toBeInTheDocument()
     expect(screen.getByText('Fallback')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add platform' })).toBeInTheDocument()

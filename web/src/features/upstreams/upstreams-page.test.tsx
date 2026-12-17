@@ -206,7 +206,7 @@ describe('上游页的平台列表', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('一行一个平台：名字、区域都从后端来', async () => {
+  it('一行一个平台：名字与 id 从后端来，区域列已删', async () => {
     const client = clientWith([
       platform(),
       platform({
@@ -226,7 +226,8 @@ describe('上游页的平台列表', () => {
     // 平台的 id 是客户端路径里那一段，面板照原样显示。
     expect(screen.getByText('qoder-cn')).toBeInTheDocument()
     // 区域是给人看的话。
-    expect(screen.getAllByText('中国区')).toHaveLength(2)
+    expect(screen.queryByRole('columnheader', { name: '区域' })).not.toBeInTheDocument()
+    expect(screen.queryByText('中国区')).not.toBeInTheDocument()
     // 账号数不再单列展示。
     expect(screen.queryByText('2')).not.toBeInTheDocument()
     expect(screen.queryByText('账号')).not.toBeInTheDocument()

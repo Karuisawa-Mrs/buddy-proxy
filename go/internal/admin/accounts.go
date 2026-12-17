@@ -531,6 +531,9 @@ func (s *service) ListAccounts(
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 		fillAccountCredentialFacts(acc, creds)
+		if bst := s.benefitsStoreOf(); bst != nil {
+			acc.Quota = s.accountQuotaView(ctx, bst, r)
+		}
 		out.Accounts = append(out.Accounts, acc)
 	}
 	return connect.NewResponse(out), nil
@@ -633,6 +636,11 @@ func (s *service) accountCredentials(ctx context.Context, st accountStore, row s
 		slots = []credentialSlot{{
 			ID: keySecretID(row.ID, "key"), Form: "api_key", Label: "推理 Key", Inference: true,
 		}}
+	}
+	if _, hasLogin := s.loginPluginIDForRow(row); hasLogin && infer != "session" {
+		slots = append(slots, credentialSlot{
+			ID: sessionSecretID(row.ID), Form: "session", Label: "登录会话",
+		})
 	}
 	// Quota-plugin fields for open platforms ride along after the
 	// inference key, in manifest order (openPlatformPlan.fieldSlots).

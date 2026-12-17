@@ -212,24 +212,27 @@ func (s *service) ListUpstreams(
 	}
 	byPlatform := make(map[string]*adminv1.Upstream)
 	accountsByPlatform := make(map[string][]store.ProviderRow)
+	acctSt := s.accountStoreOf()
+	bst := s.benefitsStoreOf()
+	credsByID := make(map[string][]credentialView)
 	// 行集合是平台的数据源（TS listUpstreams: platformMessages），不是账号的：
 	// 一个平台下没有账号也照样列出来，面板要在它下面「新增账号」。平台行先落，
 	// 账号行随后挂上去；平台行不存在的（老行）回退由账号行带出的那几格。
-	if st := s.benefitsStoreOf(); st != nil {
-		if plats, perr := st.ListPlatforms(ctx); perr == nil {
+	if bst != nil {
+		if plats, perr := bst.ListPlatforms(ctx); perr == nil {
 			for _, p := range plats {
-			models := parsePlatformModels(p.Models)
-			up := &adminv1.Upstream{
-				Id:                p.ID,
-				Label:             p.Label,
-				Kind:              p.Kind,
-				BaseUrl:           p.BaseURL,
-				ModelsUrl:          p.ModelsURL,
-				Models:             models.Items,
-				ModelsFetchedAtMs:  models.FetchedAt,
-				TraitsFromCommon:   p.TraitsFromCommon,
-				PluginIds:          p.PluginIDs,
-			}
+				models := parsePlatformModels(p.Models)
+				up := &adminv1.Upstream{
+					Id:                p.ID,
+					Label:             p.Label,
+					Kind:              p.Kind,
+					BaseUrl:           p.BaseURL,
+					ModelsUrl:         p.ModelsURL,
+					Models:            models.Items,
+					ModelsFetchedAtMs: models.FetchedAt,
+					TraitsFromCommon:  p.TraitsFromCommon,
+					PluginIds:         p.PluginIDs,
+				}
 				if !isSimulatedKind(p.Kind) {
 					for _, t := range parseStoredHeaders(p.Headers) {
 						up.Headers = append(up.Headers, &adminv1.HeaderTemplate{Name: t.Name, Value: t.Value})
@@ -272,7 +275,19 @@ func (s *service) ListUpstreams(
 		if r.Enabled {
 			up.EnabledAccounts++
 		}
-		up.Accounts = append(up.Accounts, accountToProto(r))
+		acc := accountToProto(r)
+		if acctSt != nil {
+			creds, err := s.accountCredentials(ctx, acctSt, r)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+			fillAccountCredentialFacts(acc, creds)
+			credsByID[r.ID] = creds
+			if bst != nil {
+				acc.Quota = s.accountQuotaView(ctx, bst, r)
+			}
+		}
+		up.Accounts = append(up.Accounts, acc)
 		accountsByPlatform[r.Platform] = append(accountsByPlatform[r.Platform], r)
 	}
 	// 各平台的额度结论（TS getUpstreamsViews 的 quota 那一格）：平台级
@@ -280,12 +295,17 @@ func (s *service) ListUpstreams(
 	// 额度面不看推理方言（kind）：kind=responses / anthropic 的行只要地址
 	// 命中插件声明照样填额度结论；只有模拟客户端预置行跳过——它们没有
 	// 额度接口（TS kind.quotas 空：isSimulatedKind），额度面留零。
-	if st := s.benefitsStoreOf(); st != nil {
-		for _, up := range out.Upstreams {
-			if isSimulatedKind(up.Kind) {
-				continue
+	cooldowns := map[string]store.CooldownRow{}
+	if bst != nil {
+		if rows, err := bst.Cooldowns(ctx); err == nil {
+			cooldowns = rows
+		}
+	}
+	for _, up := range out.Upstreams {
+		if !isSimulatedKind(up.Kind) {
+			if bst != nil {
+				up.Quota = s.platformQuotaOf(ctx, bst, up.Id, accountsByPlatform[up.Id])
 			}
-			up.Quota = s.platformQuotaOf(ctx, st, up.Id, accountsByPlatform[up.Id])
 			if q, ok := matchedQuotaPlugin(s.deps.Plugins, up.BaseUrl); ok {
 				up.QuotaPluginId = q.ID
 				up.QuotaPluginLabel = q.Label
@@ -294,6 +314,82 @@ func (s *service) ListUpstreams(
 				}
 			}
 		}
+		up.State = upstreamStateOfAccounts(ctx, bst, accountsByPlatform[up.Id], credsByID, cooldowns)
 	}
 	return connect.NewResponse(out), nil
+}
+
+// upstreamStateOfAccounts derives the platform state from its account rows and
+// the same facts the panel reads: inference credential status, stored quota
+// snapshot and cooldowns. It mirrors TS platform-state judgment for the facts
+// available on this face.
+func upstreamStateOfAccounts(
+	ctx context.Context,
+	bst benefitsStore,
+	rows []store.ProviderRow,
+	credsByID map[string][]credentialView,
+	cooldowns map[string]store.CooldownRow,
+) adminv1.UpstreamState {
+	if len(rows) == 0 {
+		return adminv1.UpstreamState_UPSTREAM_STATE_NO_CREDENTIAL
+	}
+	on := make([]store.ProviderRow, 0, len(rows))
+	for _, r := range rows {
+		if r.Enabled {
+			on = append(on, r)
+		}
+	}
+	if len(on) == 0 {
+		return adminv1.UpstreamState_UPSTREAM_STATE_DISABLED
+	}
+	usableCount := 0
+	expired, errored := false, false
+	allSpent := true
+	allCooling := true
+	for _, r := range on {
+		hasUsable := false
+		for _, c := range credsByID[r.ID] {
+			if !c.Inference {
+				continue
+			}
+			switch c.Status {
+			case statusUsable:
+				hasUsable = true
+			case statusExpired:
+				expired = true
+			case statusError:
+				errored = true
+			}
+		}
+		if !hasUsable {
+			continue
+		}
+		usableCount++
+		spent := false
+		if bst != nil {
+			spent = quotaExhausted(quotaProbeOf(ctx, bst, r.ID))
+		}
+		if !spent {
+			allSpent = false
+		}
+		if _, cooling := cooldowns[r.ID]; !cooling {
+			allCooling = false
+		}
+	}
+	if usableCount == 0 {
+		if errored {
+			return adminv1.UpstreamState_UPSTREAM_STATE_CREDENTIAL_REJECTED
+		}
+		if expired {
+			return adminv1.UpstreamState_UPSTREAM_STATE_CREDENTIAL_EXPIRED
+		}
+		return adminv1.UpstreamState_UPSTREAM_STATE_NO_CREDENTIAL
+	}
+	if allSpent {
+		return adminv1.UpstreamState_UPSTREAM_STATE_OUT_OF_CREDITS
+	}
+	if allCooling {
+		return adminv1.UpstreamState_UPSTREAM_STATE_COOLING
+	}
+	return adminv1.UpstreamState_UPSTREAM_STATE_READY
 }

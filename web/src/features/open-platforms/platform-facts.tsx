@@ -40,11 +40,12 @@ export function OpenPlatformFacts({
   plugin?: { label: string; fields: readonly unknown[] }
 }) {
   // fields 非空 = 这个平台有额度接口（与 Plugin.fields 同一答案）。
-  const hasPlugin = (plugin?.fields.length ?? 0) > 0
+  // quota_plugin_id 非空 = 服务端按地址匹配到了额度插件；fields 可以为空（会话型插件）。
+  const hasPlugin = upstream.quotaPluginId !== ''
   return (
     <div className='grid gap-0.5 text-xs whitespace-normal text-muted-foreground'>
       <span>{modelLine(upstream)}</span>
-      {hasPlugin ? quotaLine(upstream, plugin?.label ?? '') : null}
+      {hasPlugin ? quotaLine(upstream, upstream.quotaPluginLabel || plugin?.label || '') : null}
       {refresh ? (
         <span className={refresh.ok ? undefined : 'text-destructive'}>
           {i18n.t('openPlatforms.refreshPrefix', { message: refresh.message })}

@@ -235,6 +235,34 @@ describe('登记表没到手', () => {
     expect(screen.queryByText(/额度：/)).not.toBeInTheDocument()
     expect(screen.queryByText(/1,200 点/)).not.toBeInTheDocument()
   })
+
+  it('quota_plugin_id 非空但 fields 为空：额度区照常显示（会话型插件）', () => {
+    const upstream = create(UpstreamSchema, {
+      id: 'opencode-go',
+      label: 'OpenCode Go',
+      kind: 'responses',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      pluginIds: [],
+      models: [],
+      quotaPluginId: 'opencode-go-console',
+      quotaPluginLabel: 'OpenCode Go',
+      quota: create(UpstreamQuotaSchema, {
+        quotaState: 'ok',
+        balance: create(BalanceSummarySchema, {
+          available: 120,
+          unit: 'credits',
+        }),
+      }),
+    })
+    render(
+      <OpenPlatformFacts
+        upstream={upstream}
+        plugin={{ label: 'OpenCode Go', fields: [] }}
+      />
+    )
+    expect(screen.getByText('额度：OpenCode Go')).toBeInTheDocument()
+    expect(screen.getByText('120 点')).toBeInTheDocument()
+  })
 })
 
 /**

@@ -255,7 +255,6 @@ func (s *service) runOneBenefit(ctx context.Context, row store.ProviderRow) bene
 	return o
 }
 
-
 // runBenefitsRound is the shared check-in round behind RunBenefitNow
 // and the periodic benefits step (TS runOnce): every enabled
 // benefits-bearing account through its plugin benefits hook, outcomes
@@ -288,6 +287,7 @@ func (s *service) runBenefitsRound(ctx context.Context) error {
 	setBenefitOutcomes(outcomes)
 	return nil
 }
+
 // ── GetBalance (read snapshot only) ──
 
 // quotaProbeRow is the stored probe shape (TS QuotaProbe /
@@ -516,6 +516,19 @@ func (s *service) quotaConclusionOf(ctx context.Context, st benefitsStore, row s
 		}
 	}
 	return nil
+}
+
+// accountQuotaView reads one account's stored quota snapshot in the shape
+// Account.quota and Upstream.accounts[] carry (TS listAccounts quota join):
+// a stored probe always answers; without one, only the store-computable
+// missing-credential conclusion is reported.
+func (s *service) accountQuotaView(ctx context.Context, st benefitsStore, row store.ProviderRow) *adminv1.UpstreamQuota {
+	probe := quotaProbeOf(ctx, st, row.ID)
+	if probe == nil {
+		return s.quotaConclusionOf(ctx, st, row, nil)
+	}
+	cooldowns, _ := st.Cooldowns(ctx)
+	return quotaMessageOf(row, probe, cooldowns, time.Now().UnixMilli())
 }
 
 // GetBalance answers stored quota snapshots (TS getBalance): numeric rows

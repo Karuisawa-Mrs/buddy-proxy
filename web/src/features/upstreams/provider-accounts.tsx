@@ -17,7 +17,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import {
-  useCredentials,
+  useAllCredentials,
   useTestCredential,
 } from '@/features/accounts/api'
 import { ProviderAliasCell } from '@/features/upstreams/provider-alias'
@@ -175,7 +175,11 @@ export function ProviderAccounts({
       : (accounts[0]?.id ?? '')
   const active = accounts.find((account) => account.id === activeId)
 
-  const credentials = useCredentials(activeId)
+  const allCredentials = useAllCredentials()
+  const credentials = allCredentials.data
+  const activeCredentials = (credentials?.credentials ?? []).filter(
+    (credential) => credential.accountId === activeId
+  )
   const testCredential = useTestCredential()
 
   // 给不给「填 key」的入口：这一类平台的凭据有已知的格子（access.status 为
@@ -187,8 +191,20 @@ export function ProviderAccounts({
   // 登录按钮按账户登录态：插件无 LOGIN 能力时整列不给；有 LOGIN 时
   // status=usable（已登录有可用会话）隐藏，其余（missing/expired/error）显示。
   // 与 api_key 有无解耦：api_key 只决定请求通不通，不决定登录按钮。
-  const showLoginFor = (account: Account): boolean =>
-    canLogin === true && account.status !== 'usable'
+  const hasUsableLoginSession = (accountId: string): boolean =>
+    (credentials?.credentials ?? []).some(
+      (credential) =>
+        credential.accountId === accountId &&
+        credential.kind === 'session' &&
+        credential.status === 'usable'
+    )
+  const showLoginFor = (account: Account): boolean => {
+    if (canLogin !== true) return false
+    // 凭据列表到手后按该账号自己的会话判「已登录」：与 api_key 有无解耦，
+    // 插件登录写成 session 后登录按钮就消失。列表未到时退回账号状态。
+    if (credentials) return !hasUsableLoginSession(account.id)
+    return account.status !== 'usable'
+  }
 
   // 正在动的是哪条凭据：看 mutation 的 variables，不用自己存一份状态。
   const testingId = testCredential.isPending
@@ -513,14 +529,14 @@ export function ProviderAccounts({
         </p>
       </div>
 
-      {credentials.isPending ? (
+      {allCredentials.isPending ? (
         <LoadingState />
-      ) : credentials.isError ? (
+      ) : allCredentials.isError ? (
         <ErrorState
-          error={credentials.error}
-          onRetry={() => credentials.refetch()}
+          error={allCredentials.error}
+          onRetry={() => allCredentials.refetch()}
         />
-      ) : (credentials.data?.credentials.length ?? 0) === 0 ? (
+      ) : activeCredentials.length === 0 ? (
         <EmptyState title={t('upstreams.noCredentials')} />
       ) : (
         <Table>
@@ -538,7 +554,7 @@ export function ProviderAccounts({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {credentials.data?.credentials.map((credential) => {
+            {activeCredentials.map((credential) => {
               // 这条凭据属于哪个账号：重新登录要走这个账号的登录流程。
               const owner =
                 accounts.find((account) => account.id === credential.accountId) ??

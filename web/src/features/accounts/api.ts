@@ -31,6 +31,22 @@ export function useCredentials(accountId: string) {
   })
 }
 
+/**
+ * 全部账号的凭据。
+ *
+ * 平台页展开时一次拉齐，按 accountId 分回各账号：登录按钮的显隐要看这个
+ * 账号有没有可用的插件登录会话（kind=session），不能只看推理 key 的状态 ——
+ * 二者是解耦的。空 accountId 在契约里就是「全部账号的凭据」。
+ */
+export function useAllCredentials() {
+  const client = useAdminClient()
+  return useQuery({
+    queryKey: queryKeys.accounts.credentials(''),
+    queryFn: () =>
+      client.listCredentials(create(ListCredentialsRequestSchema, { accountId: '' })),
+  })
+}
+
 /** 试一个凭据还能不能用。 */
 export function useTestCredential() {
   const client = useAdminClient()
