@@ -190,6 +190,17 @@ export function ProviderAccounts({
     (credential) => credential.accountId === activeId
   )
 
+  // 推理测试按钮挂在账号行上：只有账号状态可用、且有一条可用的推理凭据
+  // 才给。状态本身来自后端（开放平台看推理 Key，插件平台看登录会话）。
+  const inferenceCredentialFor = (account: Account): Credential | undefined => {
+    if (account.status !== 'usable') return undefined
+    return (credentials?.credentials ?? []).find(
+      (credential) =>
+        credential.accountId === account.id &&
+        credential.inference &&
+        credential.status === 'usable'
+    )
+  }
   // 给不给「填 key」的入口：这一类平台的凭据有已知的格子（access.status 为
   // ready）。会话型的平台（MiniMax、Qoder、WorkBuddy、ZCode）没有格子，也不给
   // 入口 —— 它们的凭据是登录会话，贴 key 服务端会拒。
@@ -447,6 +458,20 @@ export function ProviderAccounts({
                     iconOnly
                     onSave={(alias) => onRename(account, alias)}
                   />
+                  {(() => {
+                    const testCredential = inferenceCredentialFor(account)
+                    if (!testCredential) return null
+                    return (
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        onClick={() => setTestingCredential(testCredential)}
+                      >
+                        <Stethoscope />
+                        {t('upstreams.testInference')}
+                      </Button>
+                    )
+                  })()}
                   {canSetKeys ? (
                     // 禁用的时候按钮自己收不到鼠标事件（pointer-events: none），
                     // 所以提示挂在外面那个 span 上：鼠标停上去能看出为什么点不了。
@@ -618,16 +643,6 @@ export function ProviderAccounts({
                   </TableCell>
                   <TableCell className='text-right'>
                     <div className='flex justify-end gap-2'>
-                      {credential.inference ? (
-                        <Button
-                          variant='outline'
-                          size='sm'
-                          onClick={() => setTestingCredential(credential)}
-                        >
-                          <Stethoscope />
-                          {t('upstreams.testInference')}
-                        </Button>
-                      ) : null}
                       {/* 会话失效了只能重新授权：走账号那一行现成的登录流程，
                           不另写一套。 */}
                       {relogin && owner ? (

@@ -179,3 +179,42 @@ test("password login failures: HTTP error and missing cookie", async () => {
     await upstream.close();
   }
 });
+
+test("importToken: pasted cookie saved as session without network", async () => {
+  await withPlugin(
+    { nowMs: NOW, callTimeoutMs: 5000 },
+    async (session) => {
+      const out = await session.callMulti(
+        "loginFlow.importToken",
+        [null, CTX, "Cookie: tr_session=tr-session-fake-9; tr_csrf=csrf-9; other=1"],
+        { accountId: "tr-acct" },
+      );
+      assert.deepEqual(out, {
+        ok: true,
+        message: "Cookie 已导入。",
+        credentialId: "session:provider:tr-acct",
+        accountId: "tr-acct",
+      });
+      const stored = await session.storeGet("session:provider:tr-acct", "tr-acct");
+      assert.equal(stored.cookie, "tr_session=tr-session-fake-9; tr_csrf=csrf-9; other=1");
+      assert.equal(stored.csrf, "csrf-9");
+      assert.equal(stored.expiresAtMs, NOW + 30 * 24 * 3600 * 1000);
+      await assertLogsClean(session, ["tr-session-fake-9", "csrf-9"]);
+    },
+  );
+  await withPlugin(
+    { nowMs: NOW, callTimeoutMs: 5000 },
+    async (session) => {
+      await assert.rejects(
+        () =>
+          session.callMulti(
+            "loginFlow.importToken",
+            [null, CTX, "foo=bar"],
+            { accountId: "tr-acct" },
+          ),
+        /没有 tr_session/,
+      );
+      assert.equal(await session.storeGet("session:provider:tr-acct", "tr-acct"), null);
+    },
+  );
+});

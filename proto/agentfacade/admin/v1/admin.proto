@@ -517,6 +517,8 @@ message TestAccountInferenceRequest {
   string model = 2;
   // 用户定制的 prompt。空串时按 "short reply ok"。
   string prompt = 3;
+  // 推理档位；空串 = 不指定（按模型默认）。
+  string effort = 4;
 }
 
 message TestAccountInferenceResponse {

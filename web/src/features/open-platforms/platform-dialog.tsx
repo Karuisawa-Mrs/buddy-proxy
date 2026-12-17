@@ -254,7 +254,7 @@ export function PlatformDialog({
   /** 模板列表：按名字或 id 过滤（大小写不管）。 */
   const shownTemplates = useMemo(() => {
     const query = templateQuery.trim().toLowerCase()
-    if (!query) return PLATFORM_TEMPLATES
+    if (!query) return []
     return PLATFORM_TEMPLATES.filter(
       (item) =>
         item.label.toLowerCase().includes(query) ||
@@ -627,36 +627,38 @@ export function PlatformDialog({
                 placeholder={t('openPlatforms.templateSearchPlaceholder')}
                 onChange={(event) => setTemplateQuery(event.target.value)}
               />
-              <div
-                role='group'
-                aria-label={t('openPlatforms.templateListLabel')}
-                className='max-h-56 overflow-y-auto rounded-md border'
-              >
-                {shownTemplates.length ? (
-                  shownTemplates.map((template) => (
-                    <button
-                      key={template.id}
-                      type='button'
-                      aria-current={
-                        pickedTemplate === template.id ? 'true' : undefined
-                      }
-                      onClick={() => pickTemplate(template)}
-                      className='flex w-full flex-col items-start gap-0.5 border-b px-3 py-2 text-left last:border-b-0 hover:bg-accent aria-[current=true]:bg-accent'
-                    >
-                      <span className='text-sm font-medium'>
-                        {template.label}
-                      </span>
-                      <span className='text-xs text-muted-foreground'>
-                        {template.baseUrl}
-                      </span>
-                    </button>
-                  ))
-                ) : (
-                  <p className='px-3 py-2 text-sm text-muted-foreground'>
-                    {t('openPlatforms.templateNone')}
-                  </p>
-                )}
-              </div>
+              {templateQuery.trim() !== '' ? (
+                <div
+                  role='group'
+                  aria-label={t('openPlatforms.templateListLabel')}
+                  className='max-h-56 overflow-y-auto rounded-md border'
+                >
+                  {shownTemplates.length ? (
+                    shownTemplates.map((template) => (
+                      <button
+                        key={template.id}
+                        type='button'
+                        aria-current={
+                          pickedTemplate === template.id ? 'true' : undefined
+                        }
+                        onClick={() => pickTemplate(template)}
+                        className='flex w-full flex-col items-start gap-0.5 border-b px-3 py-2 text-left last:border-b-0 hover:bg-accent aria-[current=true]:bg-accent'
+                      >
+                        <span className='text-sm font-medium'>
+                          {template.label}
+                        </span>
+                        <span className='text-xs text-muted-foreground'>
+                          {template.baseUrl}
+                        </span>
+                      </button>
+                    ))
+                  ) : (
+                    <p className='px-3 py-2 text-sm text-muted-foreground'>
+                      {t('openPlatforms.templateNone')}
+                    </p>
+                  )}
+                </div>
+              ) : null}
             </div>
           )}
 

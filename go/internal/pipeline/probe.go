@@ -38,18 +38,22 @@ type ProbeResult struct {
 // ProbeInference sends one short non-streaming chat request (model/prompt,
 // maxTokens capped by the caller) to the given target and returns the reply
 // text plus usage. Errors are returned raw; callers scrub before display.
-func (p *Pipe) ProbeInference(ctx context.Context, target Target, model, prompt string, maxTokens int) (ProbeResult, error) {
+func (p *Pipe) ProbeInference(ctx context.Context, target Target, model, prompt, effort string, maxTokens int) (ProbeResult, error) {
 	if maxTokens <= 0 {
 		maxTokens = 32
 	}
-	body, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"model": model,
 		"messages": []map[string]any{
 			{"role": "user", "content": prompt},
 		},
 		"max_tokens": maxTokens,
 		"stream":     false,
-	})
+	}
+	if e := strings.TrimSpace(effort); e != "" && !strings.EqualFold(e, "default") {
+		payload["reasoning_effort"] = e
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return ProbeResult{}, fmt.Errorf("pipeline: probe request: %w", err)
 	}

@@ -164,6 +164,12 @@ export const zh = {
   'login.codeLink': '登录链接',
   'login.authCode': '授权码',
   'login.codePlaceholder': '浏览器地址栏中的 code 参数',
+  'login.cookieLabel': 'Cookie',
+  'login.cookiePlaceholder': '从浏览器复制该平台的 Cookie 请求头（包含会话 Cookie）',
+  'login.cookieHint': '默认方式：在浏览器登录该平台后，把 Cookie 请求头整段贴进来。',
+  'login.importCookie': '用 Cookie 登录',
+  'login.usePasswordInstead': '改用账号密码登录',
+  'login.useCookieInstead': '改用粘贴 Cookie',
 
   'auth.tokenTitle': '输入访问令牌',
   'auth.tokenDescription':
@@ -251,6 +257,8 @@ export const zh = {
   'upstreams.inferenceModelsFailed': '模型目录加载失败：{{message}}',
   'upstreams.inferenceModelsRetry': '重试',
   'upstreams.inferenceModelsEmpty': '这个平台没有可选模型',
+  'upstreams.inferenceEffort': '推理档位',
+  'upstreams.inferenceEffortAuto': '默认',
   'upstreams.inferencePrompt': '提示词',
   'upstreams.inferencePromptHint': '留空按默认提示词 short reply ok 发送',
   'upstreams.inferenceSubmit': '开始测试',

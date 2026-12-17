@@ -929,6 +929,58 @@ export async function quotaProbe(accountRef) {
 // begin 给一张只在面板里成立的 ticket；submit 用面板给的账号密码换会话
 // （不写会话，commit 才写）；commit 落 store 并返回会话行键
 // （TS commit 返回 providerSecretId(ctx.accountId)，即 session:provider:<id>）。
+// 手动粘贴浏览器 Cookie 登录：拿浏览器里已经登好的会话 Cookie 走一次
+// OAuth2 授权（不再经过账号密码），换到 accessToken / refreshToken 再落库。
+async function sessionFromCookie(host, token, accountId) {
+  const platformBase = await platformBaseOf(host);
+  const raw = String(token ?? "").trim().replace(/^cookie\s*:\s*/i, "");
+  const pairs = raw
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.includes("="));
+  if (!pairs.length) throw new SenseNovaError("config", "缺少 Cookie。", 400);
+  const jar = newCookieJar();
+  const sub = new Map();
+  for (const pair of pairs) {
+    const index = pair.indexOf("=");
+    if (index > 0) sub.set(pair.slice(0, index), pair.slice(index + 1));
+  }
+  jar.set(hostOf(platformBase), sub);
+  const { codeVerifier, codeChallenge } = await pkcePair(host);
+  const state = host.uuid().replaceAll("-", "").slice(0, 16);
+  const authUrl =
+    `${platformBase}/oauth2/auth?response_type=code&client_id=${encodeURIComponent(CLIENT_ID)}` +
+    `&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256` +
+    `&redirect_uri=${encodeURIComponent(platformBase)}` +
+    `&scope=openid%20offline%20offline_access&state=${state}&lang=zh-CN`;
+  const r1 = await hop(host, authUrl, { headers: { Cookie: jarForUrl(jar, authUrl) } });
+  jarRemember(jar, r1, authUrl);
+  const firstLocation = headerGet(r1.headers, "location");
+  if (!firstLocation) {
+    throw new SenseNovaError("auth", "粘贴的 Cookie 无效或已过期：授权入口没有给出跳转地址", 401);
+  }
+  let code = codeFrom(firstLocation);
+  if (!code) {
+    if (loginChallengeFrom(firstLocation)) {
+      throw new SenseNovaError("auth", "粘贴的 Cookie 已失效：平台还要重新登录", 401);
+    }
+    code = await followToCode(host, firstLocation, jar);
+  }
+  if (!code) {
+    throw new SenseNovaError("auth", "粘贴的 Cookie 无法完成登录：没有拿到授权码", 401);
+  }
+  const tokens = await exchangeCode(host, code, codeVerifier, state);
+  const now = host.now();
+  return {
+    cookie: jarAll(jar) || pairs.join("; "),
+    accessToken: tokens.access_token,
+    refreshToken: tokens.refresh_token,
+    expiresAtMs: now + Math.max(60, Number(tokens.expires_in ?? 3600)) * 1000,
+    obtainedAtMs: now,
+    username: "",
+  };
+}
+
 export const loginFlow = {
   method: "password",
   label: "账号密码",
@@ -952,6 +1004,18 @@ export const loginFlow = {
     const stored = await storedAccount(h, accountId);
     const hasKey = Boolean(stored?.apiKey);
     return { session, hasKey };
+  },
+  async importToken(host, ctx, token) {
+    const h = host ?? currentHost();
+    const accountId = String(ctx?.accountId ?? boundHostAccount(ctx) ?? "");
+    const session = await sessionFromCookie(h, token, accountId);
+    await saveSession(h, { ...session, accountId });
+    return {
+      ok: true,
+      message: "Cookie 已导入。",
+      credentialId: sessionKey(accountId),
+      accountId,
+    };
   },
   async commit(host, ctx, result) {
     const h = host ?? currentHost();

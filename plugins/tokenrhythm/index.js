@@ -654,6 +654,32 @@ export async function quotaProbe(accountRef) {
 // 宿主注入面：本钩子按 §3 的 login(flow, cb) 形状设计，但 TS 的 LoginFlow
 // 是 {begin, submit, commit} 三步对象——积分面不同。下一次宿主定稿时二选一
 // 对齐；本步照 TS 三步平移，保证行为等价，形状差异记报告。
+// 手动粘贴浏览器 Cookie 登录：tokenrhythm 的会话音量就在 Cookie 里
+// （tr_session + tr_csrf），不需要再走账号密码去换一遍。
+function importCookieSession(host, token, accountId) {
+  const raw = String(token ?? "").trim().replace(/^cookie\s*:\s*/i, "");
+  if (!raw) throw new PlatformFailure("缺少 Cookie。");
+  const pairs = raw
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.includes("="));
+  const cookie = pairs.join("; ");
+  if (!pairs.some((p) => p.startsWith("tr_session=") && p.length > "tr_session=".length)) {
+    throw new PlatformFailure("Cookie 里没有 tr_session，无法作为 TokenRhythm 会话。");
+  }
+  const csrfPair = pairs.find((p) => p.startsWith("tr_csrf="));
+  const now = host.now();
+  return {
+    accountId,
+    cookie,
+    csrf: csrfPair ? csrfPair.slice("tr_csrf=".length) : "",
+    userId: "",
+    name: "",
+    obtainedAtMs: now,
+    expiresAtMs: now + SESSION_TTL_MS,
+  };
+}
+
 export const loginFlow = {
   method: "password",
   label: "账号密码",
@@ -681,6 +707,18 @@ export const loginFlow = {
       apiKey: stored?.apiKey ?? null,
     });
     return session;
+  },
+  async importToken(host, ctx, token) {
+    const h = host ?? currentHost();
+    const accountId = String(ctx?.accountId ?? boundHostAccount(ctx) ?? "");
+    const session = importCookieSession(h, token, accountId);
+    await saveSession(h, session);
+    return {
+      ok: true,
+      message: "Cookie 已导入。",
+      credentialId: sessionKey(accountId),
+      accountId,
+    };
   },
   async commit(host, ctx, session) {
     await saveSession(host ?? currentHost(), session);

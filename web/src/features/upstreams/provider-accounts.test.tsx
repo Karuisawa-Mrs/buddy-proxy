@@ -1041,13 +1041,14 @@ describe('推理测试', () => {
       'tr'
     ) as HTMLElement
 
-    expect(
-      within(inferenceRow).getByRole('button', { name: '测试' })
-    ).toBeInTheDocument()
+    // 「测试」挂在账号行上，整张表只有这一颗；凭据行本身没有按钮。
+    expect(screen.getAllByRole('button', { name: '测试' })).toHaveLength(1)
     expect(
       within(sessionRow).queryByRole('button', { name: '测试' })
     ).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: '测试' })).toHaveLength(1)
+    expect(
+      within(inferenceRow).queryByRole('button', { name: '测试' })
+    ).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '试一下' })).not.toBeInTheDocument()
   })
 
@@ -1198,6 +1199,57 @@ describe('推理测试', () => {
     })
   })
 
+  it('模型有可选推理档位时展示选择，并把选中的档位发给后端', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: { effort?: string }[] = []
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () =>
+          create(ListModelsResponseSchema, {
+            models: [
+              create(CatalogModelSchema, {
+                id: 'model-a',
+                effortOptions: ['low', 'high'],
+              }),
+            ],
+          }),
+        TestAccountInference: (input) => {
+          sent.push({ effort: input.effort })
+          return create(TestAccountInferenceResponseSchema, {
+            ok: true,
+            reply: 'ok',
+            model: input.model ?? '',
+            durationMs: 10n,
+            promptTokens: 1n,
+            completionTokens: 1n,
+            totalTokens: 2n,
+            tokensPerSecond: 1,
+          })
+        },
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+    })
+    const effort = within(dialog).getByRole('combobox', { name: '推理档位' })
+    await user.click(effort)
+    await user.click(await screen.findByRole('option', { name: 'high' }))
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    await waitFor(() => {
+      expect(sent).toEqual([{ effort: 'high' }])
+    })
+  })
+
   it('成功结果显示本次 prompt、回复、耗时、token 数与速率，改 prompt 不冲掉结果', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith(
@@ -1235,24 +1287,27 @@ describe('推理测试', () => {
     await user.type(prompt, 'say hi')
     await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
 
-    expect(await screen.findByText('测试通过')).toBeInTheDocument()
-    expect(screen.getByText('推理正常')).toBeInTheDocument()
-    const promptUsed = screen.getByText('实际 prompt').nextElementSibling
-    expect(promptUsed).toHaveTextContent('say hi')
-    expect(screen.getByText('pong')).toBeInTheDocument()
-    expect(screen.getByText('850 毫秒')).toBeInTheDocument()
-    expect(screen.getByText('11')).toBeInTheDocument()
-    expect(screen.getByText('22')).toBeInTheDocument()
-    expect(screen.getByText('33')).toBeInTheDocument()
-    expect(screen.getByText('12.5 token/秒')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(dialog.querySelector('[data-result="ok"]')).not.toBeNull()
+    })
+    const box = dialog.querySelector('[data-result="ok"]') as HTMLElement
+    expect(box).toHaveTextContent('pong')
+    expect(box).toHaveClass('border-emerald-500')
+    // 统计在右侧：耗时、token 数与速率。
+    expect(within(dialog).getByText('850 毫秒')).toBeInTheDocument()
+    expect(within(dialog).getByText('11')).toBeInTheDocument()
+    expect(within(dialog).getByText('22')).toBeInTheDocument()
+    expect(within(dialog).getByText('33')).toBeInTheDocument()
+    expect(within(dialog).getByText('12.5 token/秒')).toBeInTheDocument()
+    // 结果区只放回复正文，不是 message，也不重复显示 prompt。
+    expect(within(dialog).queryByText('推理正常')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('实际 prompt')).not.toBeInTheDocument()
 
     // 结果保留着，改 prompt 不许让它消失。
     await user.clear(prompt)
     await user.type(prompt, 'changed')
-    expect(screen.getByText('pong')).toBeInTheDocument()
+    expect(within(dialog).getByText('pong')).toBeInTheDocument()
     expect(prompt).toHaveValue('changed')
-    expect(promptUsed).toHaveTextContent('say hi')
-    expect(screen.getByText('测试通过')).toBeInTheDocument()
   })
 
   it('失败结果在对话框里展示 message，不只弹 toast', async () => {
@@ -1288,8 +1343,12 @@ describe('推理测试', () => {
     })
     await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
 
-    expect(await screen.findByText('测试失败')).toBeInTheDocument()
-    expect(screen.getByText('上游拒绝：key 无效')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(dialog.querySelector('[data-result="failed"]')).not.toBeNull()
+    })
+    const box = dialog.querySelector('[data-result="failed"]') as HTMLElement
+    expect(box).toHaveTextContent('上游拒绝：key 无效')
+    expect(box).toHaveClass('border-destructive')
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(toastError).not.toHaveBeenCalled()
   })

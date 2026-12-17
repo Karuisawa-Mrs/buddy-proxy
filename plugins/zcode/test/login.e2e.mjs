@@ -57,7 +57,21 @@ test("loginFlow.begin：浏览器登录 init 请求形状与票据", async () =>
         assert.equal(req.headers["content-type"], "application/json");
         assert.equal(req.headers.accept, "application/json");
         assert.match(req.headers.authorization, /^Bearer [0-9a-f]{8,}$/);
-        assert.equal(req.headers["user-agent"], "ZCode/4.2.0");
+        assert.equal(req.headers["user-agent"], "ZCode/4.2.0 ai-sdk/provider-utils/4.0.27 runtime/node.js/24");
+        assert.equal(req.headers["x-zcode-app-version"], "4.2.0");
+        assert.equal(req.headers["x-title"], "Z Code@electron");
+        assert.equal(req.headers["x-platform"], "win32-x64");
+        assert.equal(req.headers["x-os-category"], "windows");
+        assert.equal(req.headers["x-release-channel"], "production");
+        assert.equal(req.headers["x-client-language"], "zh-CN");
+        assert.equal(req.headers["x-client-timezone"], "Asia/Shanghai");
+        assert.equal(req.headers["x-zcode-agent"], "glm");
+        assert.equal(req.headers["x-zcode-session-type"], "main");
+        assert.match(req.headers["x-device-mid"], /^[0-9a-f-]{36}$/);
+        assert.ok(req.headers["x-request-id"].length > 0);
+        assert.ok(req.headers["x-zcode-trace-id"].length > 0);
+        assert.ok(req.headers["x-query-id"].length > 0);
+        assert.ok(req.headers["x-session-id"].length > 0);
         assert.deepEqual(JSON.parse(req.body), { provider: "zai" });
       },
     );
@@ -159,7 +173,11 @@ test("loginFlow.poll pending → approved，commit 才落库", async () => {
         for (const r of pollReqs) {
           assert.equal(r.headers.accept, "application/json");
           assert.equal(r.headers.authorization, "Bearer poll-token-1");
-          assert.equal(r.headers["user-agent"], "ZCode/4.2.0");
+          assert.equal(r.headers["user-agent"], "ZCode/4.2.0 ai-sdk/provider-utils/4.0.27 runtime/node.js/24");
+          assert.equal(r.headers["x-zcode-app-version"], "4.2.0");
+          assert.equal(r.headers["x-title"], "Z Code@electron");
+          assert.match(r.headers["x-device-mid"], /^[0-9a-f-]{36}$/);
+          assert.ok(r.headers["x-request-id"].length > 0);
         }
 
         const key = await session.callMulti(

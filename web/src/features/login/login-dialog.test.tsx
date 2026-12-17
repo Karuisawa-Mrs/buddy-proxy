@@ -147,6 +147,16 @@ describe('登录对话框', () => {
       ),
     })
 
+    const user = userEvent.setup({ delay: null })
+    expect(await screen.findByLabelText('Cookie')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: '用 Cookie 登录' })
+    ).toBeInTheDocument()
+    expect(screen.queryByLabelText('账号名')).not.toBeInTheDocument()
+    // 点旁边的切换才进入账号密码表单。
+    await user.click(
+      screen.getByRole('button', { name: '改用账号密码登录' })
+    )
     expect(await screen.findByLabelText('账号名')).toBeInTheDocument()
     expect(screen.getByLabelText('密码')).toBeInTheDocument()
     // TokenRhythm 的密码要留着才能再登一次，所以有「记住密码」。
@@ -179,6 +189,11 @@ describe('登录对话框', () => {
       ),
     })
 
+    const user = userEvent.setup({ delay: null })
+    expect(await screen.findByLabelText('Cookie')).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: '改用账号密码登录' })
+    )
     expect(await screen.findByLabelText('账号名')).toBeInTheDocument()
     // SenseNova 的 cookie 就是会话本身，密码存不存没有意义。
     expect(screen.queryByText(/记住密码吗/)).not.toBeInTheDocument()
@@ -208,6 +223,11 @@ describe('登录对话框', () => {
       ),
     })
 
+    const user = userEvent.setup({ delay: null })
+    expect(await screen.findByLabelText('Cookie')).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: '改用账号密码登录' })
+    )
     expect(await screen.findByLabelText('账号名')).toBeInTheDocument()
     // id 不叫 sensenova，但它就是 sensenova 那一类：一样不给「记住密码」。
     expect(screen.queryByText(/记住密码吗/)).not.toBeInTheDocument()
@@ -403,6 +423,59 @@ describe('登录对话框', () => {
     expect(button).toBeInTheDocument()
   })
 
+  it('密码型默认粘贴 Cookie：提交走导入 token', async () => {
+    const user = userEvent.setup({ delay: null })
+    const imported: string[] = []
+    const client = mockAdminClient({
+      GetLoginStatus: () =>
+        create(GetLoginStatusResponseSchema, {
+          ok: true,
+          session: session({
+            method: 'password',
+            upstreamId: 'tokenrhythm',
+            accountId: 'tokenrhythm:1',
+            authorizationUrl: '',
+            userCode: '',
+          }),
+        }),
+      ImportLoginToken: (input) => {
+        imported.push(input.token ?? '')
+        return create(ImportLoginTokenResponseSchema, {
+          ok: true,
+          message: 'Cookie 已导入。',
+        })
+      },
+    })
+
+    renderWithClient({
+      client,
+      children: (
+        <LoginDialog
+          open
+          loginId='login-1'
+          upstreamId='tokenrhythm'
+          accountId='tokenrhythm:1'
+          onOpenChange={() => {}}
+        />
+      ),
+    })
+
+    const button = await screen.findByRole('button', { name: '用 Cookie 登录' })
+    expect(button).toBeDisabled()
+    await user.type(
+      screen.getByLabelText('Cookie'),
+      'tr_session=abc; tr_csrf=csrf-1'
+    )
+    await user.click(button)
+
+    await waitFor(() => {
+      expect(imported).toEqual(['tr_session=abc; tr_csrf=csrf-1'])
+    })
+    await waitFor(() => {
+      expect(toastSuccess).toHaveBeenCalledWith('Cookie 已导入。')
+    })
+  })
+
   it('密码型：提交中按钮禁用并转圈', async () => {
     const user = userEvent.setup({ delay: null })
     let resolveLogin: (value: LoginWithPasswordResponse) => void = () => {}
@@ -437,6 +510,9 @@ describe('登录对话框', () => {
       ),
     })
 
+    await user.click(
+      await screen.findByRole('button', { name: '改用账号密码登录' })
+    )
     await user.type(await screen.findByLabelText('账号名'), 'tenant-a')
     await user.type(screen.getByLabelText('密码'), 'hunter2')
     await user.click(screen.getByRole('button', { name: '登录' }))
@@ -489,6 +565,9 @@ describe('登录对话框', () => {
       ),
     })
 
+    await user.click(
+      await screen.findByRole('button', { name: '改用账号密码登录' })
+    )
     await user.type(await screen.findByLabelText('账号名'), 'tenant-a')
     await user.type(screen.getByLabelText('密码'), 'wrong')
     await user.click(screen.getByRole('button', { name: '登录' }))

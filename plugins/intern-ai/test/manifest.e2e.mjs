@@ -14,7 +14,7 @@ test("manifest: identity, token login, hosts, quota declaration and configGroups
     assert.equal(m.id, "intern-ai");
     assert.equal(m.api, "^1");
     assert.equal(m.version, "1.0.0");
-    assert.equal(m.label, "书生·端砚");
+    assert.equal(m.label, "书生·端砚（Intern AI）");
     assert.equal(m.login, "token");
     assert.equal(m.inferWith, "api_key");
     assert.equal(m.defaultBaseUrl, "https://discovery-api.intern-ai.org.cn/v1");

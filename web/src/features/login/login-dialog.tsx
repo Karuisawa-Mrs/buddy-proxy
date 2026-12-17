@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -378,7 +379,10 @@ function PasswordForm({
   const [username, setUsername] = useState(session.username ?? '')
   const [password, setPassword] = useState('')
   const [remember, setRemember] = useState(false)
+  const [mode, setMode] = useState<'cookie' | 'password'>('cookie')
+  const [cookieText, setCookieText] = useState('')
   const login = useLoginWithPassword()
+  const importToken = useImportLoginToken()
   const { t } = useTranslation()
 
   // SenseNova 的 cookie 就是会话本身：留不留密码都一样用得上，后端那边
@@ -392,45 +396,106 @@ function PasswordForm({
       className='grid gap-3'
       onSubmit={(event) => {
         event.preventDefault()
+        if (mode === 'cookie') {
+          const token = cookieText.trim()
+          if (token === '') return
+          importToken.mutate(
+            { upstreamId, accountId, token },
+            { onSuccess: onDone }
+          )
+          return
+        }
         login.mutate(
           { upstreamId, accountId, username, password, remember },
           { onSuccess: onDone }
         )
       }}
     >
-      <div className='grid gap-1.5'>
-        <Label htmlFor='login-username'>{t('login.username')}</Label>
-        <Input
-          id='login-username'
-          value={username}
-          autoComplete='username'
-          onChange={(event) => setUsername(event.target.value)}
-          placeholder={t('login.usernamePlaceholder')}
-        />
-      </div>
-      <div className='grid gap-1.5'>
-        <Label htmlFor='login-password'>{t('login.password')}</Label>
-        <Input
-          id='login-password'
-          type='password'
-          value={password}
-          autoComplete='current-password'
-          onChange={(event) => setPassword(event.target.value)}
-        />
-      </div>
-      {canRemember ? (
-        <label className='flex items-center gap-2 text-sm'>
-          <Checkbox
-            checked={remember}
-            onCheckedChange={(checked) => setRemember(checked === true)}
-          />
-          {t('login.rememberPassword')}
-        </label>
-      ) : null}
-      <Button type='submit' disabled={login.isPending} className='w-fit'>
-        {login.isPending ? <Loader2 className='animate-spin' /> : <KeyRound />}
-        {t('login.login')}
-      </Button>
+      {mode === 'cookie' ? (
+        <>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='login-cookie'>{t('login.cookieLabel')}</Label>
+            <Textarea
+              id='login-cookie'
+              value={cookieText}
+              rows={3}
+              onChange={(event) => setCookieText(event.target.value)}
+              placeholder={t('login.cookiePlaceholder')}
+            />
+            <p className='text-xs text-muted-foreground'>
+              {t('login.cookieHint')}
+            </p>
+          </div>
+          <Button
+            type='submit'
+            disabled={importToken.isPending || cookieText.trim() === ''}
+            className='w-fit'
+          >
+            {importToken.isPending ? (
+              <Loader2 className='animate-spin' />
+            ) : (
+              <KeyRound />
+            )}
+            {t('login.importCookie')}
+          </Button>
+          <Button
+            type='button'
+            variant='link'
+            className='h-auto w-fit p-0 text-sm'
+            onClick={() => setMode('password')}
+          >
+            {t('login.usePasswordInstead')}
+          </Button>
+        </>
+      ) : (
+        <>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='login-username'>{t('login.username')}</Label>
+            <Input
+              id='login-username'
+              value={username}
+              autoComplete='username'
+              onChange={(event) => setUsername(event.target.value)}
+              placeholder={t('login.usernamePlaceholder')}
+            />
+          </div>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='login-password'>{t('login.password')}</Label>
+            <Input
+              id='login-password'
+              type='password'
+              value={password}
+              autoComplete='current-password'
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </div>
+          {canRemember ? (
+            <label className='flex items-center gap-2 text-sm'>
+              <Checkbox
+                checked={remember}
+                onCheckedChange={(checked) => setRemember(checked === true)}
+              />
+              {t('login.rememberPassword')}
+            </label>
+          ) : null}
+          <Button type='submit' disabled={login.isPending} className='w-fit'>
+            {login.isPending ? (
+              <Loader2 className='animate-spin' />
+            ) : (
+              <KeyRound />
+            )}
+            {t('login.login')}
+          </Button>
+          <Button
+            type='button'
+            variant='link'
+            className='h-auto w-fit p-0 text-sm'
+            onClick={() => setMode('cookie')}
+          >
+            {t('login.useCookieInstead')}
+          </Button>
+        </>
+      )}
     </form>
   )
 }

@@ -27,6 +27,7 @@ import type { Credential, UpstreamState } from '@/gen/agentfacade/admin/v1/admin
 
 /** 默认提示词：与后端空串时的默认值保持一致。 */
 const DEFAULT_PROMPT = 'short reply ok'
+const AUTO_EFFORT = '__default__'
 
 /**
  * 推理测试弹窗：用选定的模型、填定的提示词，拿这条凭据真的发一次很短的请求。
@@ -54,12 +55,18 @@ export function InferenceTestDialog({
   const catalog = useCatalogModels(open ? platform : '', platformState)
   const test = useTestAccountInference()
   const [model, setModel] = useState('')
+  const [effort, setEffort] = useState('')
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT)
 
   const models = catalog.data?.models ?? []
   const catalogLoading = catalog.isPending
   const catalogFailed = catalog.isError
   const catalogEmpty = !catalogLoading && !catalogFailed && models.length === 0
+  const selectedModel = models.find((item) => item.id === model)
+  const effortChoices = (selectedModel?.effortOptions ?? []).filter(
+    (level) => level !== 'default' && level !== 'auto'
+  )
+  const showEffort = effortChoices.length > 0
 
   // 目录到手后默认选第一个可用模型。目录变了但已选的还在就保留用户的选择。
   useEffect(() => {
@@ -71,6 +78,11 @@ export function InferenceTestDialog({
     )
   }, [catalog.data])
 
+  const changeModel = (next: string) => {
+    setModel(next)
+    setEffort('')
+  }
+
   const canSubmit =
     model !== '' &&
     models.length > 0 &&
@@ -79,7 +91,8 @@ export function InferenceTestDialog({
     !test.isPending
 
   const result = test.data
-  const submittedPrompt = test.variables?.prompt ?? ''
+  const failed = test.isError || (result !== undefined && !result.ok)
+  const showResult = test.isError || (result !== undefined && !test.isPending)
   const rate = result
     ? Number.isFinite(result.tokensPerSecond)
       ? result.tokensPerSecond.toFixed(1)
@@ -87,11 +100,12 @@ export function InferenceTestDialog({
     : ''
 
   const modelId = `inference-model-${credential.id}`
+  const effortId = `inference-effort-${credential.id}`
   const promptId = `inference-prompt-${credential.id}`
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='sm:max-w-2xl'>
         <DialogHeader>
           <DialogTitle className='flex items-center gap-2'>
             <Stethoscope className='size-4' />
@@ -110,7 +124,7 @@ export function InferenceTestDialog({
             <Select
               value={model}
               disabled={catalogLoading || catalogFailed || catalogEmpty}
-              onValueChange={setModel}
+              onValueChange={changeModel}
             >
               <SelectTrigger
                 id={modelId}
@@ -161,6 +175,40 @@ export function InferenceTestDialog({
             ) : null}
           </div>
 
+          {showEffort ? (
+            <div className='grid gap-2'>
+              <Label htmlFor={effortId}>
+                {t('upstreams.inferenceEffort')}
+              </Label>
+              <Select
+                value={effort || AUTO_EFFORT}
+                onValueChange={(value) =>
+                  setEffort(value === AUTO_EFFORT ? '' : value)
+                }
+              >
+                <SelectTrigger
+                  id={effortId}
+                  className='w-full'
+                  aria-label={t('upstreams.inferenceEffort')}
+                >
+                  <SelectValue
+                    placeholder={t('upstreams.inferenceEffortAuto')}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={AUTO_EFFORT}>
+                    {t('upstreams.inferenceEffortAuto')}
+                  </SelectItem>
+                  {effortChoices.map((level) => (
+                    <SelectItem key={level} value={level}>
+                      {level}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+
           <div className='grid gap-2'>
             <Label htmlFor={promptId}>{t('upstreams.inferencePrompt')}</Label>
             <Textarea
@@ -180,77 +228,56 @@ export function InferenceTestDialog({
             </p>
           ) : null}
 
-          {test.isError ? (
-            <p role='alert' className='text-sm text-destructive'>
-              {t('upstreams.inferenceRequestFailed', {
-                message: describeErrorText(test.error, t),
-              })}
-            </p>
-          ) : null}
-
-          {result && !test.isPending ? (
-            <div className='grid gap-2 rounded-md border p-3'>
+          {showResult ? (
+            <div className='grid gap-2'>
               <p className='text-sm font-medium'>
                 {t('upstreams.inferenceResultTitle')}
               </p>
-              <p
-                className={
-                  result.ok
-                    ? 'text-sm text-muted-foreground'
-                    : 'text-sm text-destructive'
-                }
-              >
-                {result.ok
-                  ? t('upstreams.inferenceOk')
-                  : t('upstreams.inferenceFailed')}
-              </p>
-              {result.message ? (
-                <p
+              <div className='grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]'>
+                <div
+                  data-result={failed ? 'failed' : 'ok'}
+                  role={test.isError ? 'alert' : undefined}
                   className={
-                    result.ok
-                      ? 'text-xs text-muted-foreground'
-                      : 'text-xs text-destructive'
+                    failed
+                      ? 'min-h-16 rounded-md border-2 border-destructive bg-destructive/10 p-3 text-sm break-all whitespace-pre-wrap text-destructive'
+                      : 'min-h-16 rounded-md border-2 border-emerald-500 bg-emerald-500/10 p-3 text-sm break-all whitespace-pre-wrap'
                   }
                 >
-                  {result.message}
-                </p>
-              ) : null}
-              <dl className='grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs'>
-                <dt className='text-muted-foreground'>
-                  {t('upstreams.inferencePromptUsed')}
-                </dt>
-                <dd className='break-all whitespace-pre-wrap'>
-                  {submittedPrompt || '—'}
-                </dd>
-                <dt className='text-muted-foreground'>
-                  {t('upstreams.inferenceReply')}
-                </dt>
-                <dd className='break-all whitespace-pre-wrap'>
-                  {result.reply || '—'}
-                </dd>
-                <dt className='text-muted-foreground'>
-                  {t('upstreams.inferenceDuration')}
-                </dt>
-                <dd>{formatMillis(result.durationMs)}</dd>
-                <dt className='text-muted-foreground'>
-                  {t('upstreams.inferencePromptTokens')}
-                </dt>
-                <dd>{formatCount(result.promptTokens)}</dd>
-                <dt className='text-muted-foreground'>
-                  {t('upstreams.inferenceCompletionTokens')}
-                </dt>
-                <dd>{formatCount(result.completionTokens)}</dd>
-                <dt className='text-muted-foreground'>
-                  {t('upstreams.inferenceTotalTokens')}
-                </dt>
-                <dd>{formatCount(result.totalTokens)}</dd>
-                <dt className='text-muted-foreground'>
-                  {t('upstreams.inferenceTokensPerSecond')}
-                </dt>
-                <dd>
-                  {t('upstreams.inferenceTokensPerSecondValue', { rate })}
-                </dd>
-              </dl>
+                  {test.isError
+                    ? t('upstreams.inferenceRequestFailed', {
+                        message: describeErrorText(test.error, t),
+                      })
+                    : result?.ok
+                      ? result.reply || '—'
+                      : result?.message || t('upstreams.inferenceFailed')}
+                </div>
+                {result && !test.isError ? (
+                  <dl className='grid grid-cols-[auto_1fr] content-start gap-x-3 gap-y-1 text-xs'>
+                    <dt className='text-muted-foreground'>
+                      {t('upstreams.inferenceDuration')}
+                    </dt>
+                    <dd>{formatMillis(result.durationMs)}</dd>
+                    <dt className='text-muted-foreground'>
+                      {t('upstreams.inferencePromptTokens')}
+                    </dt>
+                    <dd>{formatCount(result.promptTokens)}</dd>
+                    <dt className='text-muted-foreground'>
+                      {t('upstreams.inferenceCompletionTokens')}
+                    </dt>
+                    <dd>{formatCount(result.completionTokens)}</dd>
+                    <dt className='text-muted-foreground'>
+                      {t('upstreams.inferenceTotalTokens')}
+                    </dt>
+                    <dd>{formatCount(result.totalTokens)}</dd>
+                    <dt className='text-muted-foreground'>
+                      {t('upstreams.inferenceTokensPerSecond')}
+                    </dt>
+                    <dd>
+                      {t('upstreams.inferenceTokensPerSecondValue', { rate })}
+                    </dd>
+                  </dl>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </div>
@@ -266,6 +293,7 @@ export function InferenceTestDialog({
                 credentialId: credential.id,
                 model,
                 prompt,
+                effort: showEffort ? effort : '',
               })
             }
           >

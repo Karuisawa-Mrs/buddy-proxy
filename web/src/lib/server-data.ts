@@ -175,8 +175,12 @@ export function platformPluginFacts(
     quotaPlugin: attached.find((plugin) =>
       plugin.capabilities.includes(PluginCapability.QUOTA)
     ),
-    canLogin: attached.some((plugin) =>
-      plugin.capabilities.includes(PluginCapability.LOGIN)
+    // 插件停用了就不给登录入口：后端 loginPlugins 只收 ACTIVE 的插件，
+    // 按钮却按能力表判的话会留着一个点了必报「没有登录方式」的按钮。
+    canLogin: attached.some(
+      (plugin) =>
+        plugin.state !== PluginState.OFF &&
+        plugin.capabilities.includes(PluginCapability.LOGIN)
     ),
   }
 }

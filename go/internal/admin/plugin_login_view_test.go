@@ -101,8 +101,8 @@ func TestListUpstreamsFillsPluginLoginCredentialQuotaAndState(t *testing.T) {
 	if acc.GetCredentialCount() != 2 {
 		t.Fatalf("account credential_count = %d, want 2 (api key + plugin login session)", acc.GetCredentialCount())
 	}
-	if acc.GetDetail() != "有可用的推理 Key" {
-		t.Fatalf("account detail = %q, want 有可用的推理 Key", acc.GetDetail())
+	if acc.GetDetail() != "" {
+		t.Fatalf("account detail = %q, want empty", acc.GetDetail())
 	}
 	if acc.GetQuota().GetBalance().GetAvailable() != 120 {
 		t.Fatalf("account quota available = %v, want 120", acc.GetQuota().GetBalance().GetAvailable())

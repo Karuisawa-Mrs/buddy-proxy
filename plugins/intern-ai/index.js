@@ -34,7 +34,7 @@ export const manifest = {
   api: "^1",
   version: "1.0.0",
   // TS index.ts internAiPlugin.id；label 取 login-flow label（见 README 出处表）。
-  label: "书生·端砚",
+  label: "书生·端砚（Intern AI）",
   // 登录链：token 回填（TS login-flow.ts:62）。
   login: "token",
   // 推理凭据：api_key（openai kind 工厂 inferWith；端砚的 Discovery key）。

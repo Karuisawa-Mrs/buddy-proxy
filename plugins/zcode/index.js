@@ -2388,24 +2388,52 @@ export async function claimManual(accountRef, input) {
   return answer;
 }
 
+// OAuth init/poll 也要带完整客户端指纹头：服务端只缺指纹时会直接回
+// 400 {"code":3004,"msg":"invalid_flow"}（init 阶段就被判 flow 无效）。
+async function oauthHeaders(host, token, accountId) {
+  const base = await baseOf(host);
+  const version = await versionOf(host);
+  const language = await languageOf(host);
+  const deviceId = await deviceIdOf(host, accountId);
+  return {
+    accept: "application/json",
+    "accept-language": language,
+    "content-type": "application/json",
+    "http-referer": base,
+    "sec-fetch-mode": "cors",
+    "anthropic-version": "2023-06-01",
+    authorization: `Bearer ${token}`,
+    "user-agent": `ZCode/${version} ai-sdk/provider-utils/4.0.27 runtime/node.js/24`,
+    "x-device-mid": deviceId,
+    "x-client-language": language,
+    "x-client-timezone": TIMEZONE,
+    "x-os-category": CLIENT_OS_CATEGORY,
+    "x-os-version": CLIENT_OS_VERSION,
+    "x-platform": CLIENT_PLATFORM,
+    "x-release-channel": "production",
+    "x-title": CLIENT_TITLE,
+    "x-zcode-agent": "glm",
+    "x-zcode-app-version": version,
+    "x-zcode-session-type": "main",
+    "x-query-id": uuidOf(host),
+    "x-request-id": uuidOf(host),
+    "x-zcode-trace-id": uuidOf(host),
+    "x-session-id": uuidOf(host),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 浏览器登录（auth.ts 平移）：init + poll。JWT 没有刷新通道，过期只能重登。
 // ---------------------------------------------------------------------------
-async function beginLogin(host, platform) {
+async function beginLogin(host, platform, accountId) {
   const pollToken = await randomHex64(host);
   if (!pollToken) {
     throw new ZcodeError("宿主未提供随机源（host.crypto.randomBytes / host.uuid），无法生成 poll token", "config", 500);
   }
   const base = await baseOf(host);
-  const version = await versionOf(host);
   const r = await host.http.fetch(`${base}${OAUTH_INIT_PATH}`, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json",
-      authorization: `Bearer ${pollToken}`,
-      "user-agent": `ZCode/${version}`,
-    },
+    headers: await oauthHeaders(host, pollToken, accountId),
     body: JSON.stringify({ provider: platform }),
   });
   const text = respText(r);
@@ -2433,13 +2461,8 @@ function expiresAtMsOf(raw, host) {
 }
 async function pollLoginOnce(host, login, accountId) {
   const base = await baseOf(host);
-  const version = await versionOf(host);
   const r = await host.http.fetch(`${base}${OAUTH_POLL_PATH}/${encodeURIComponent(login.flowId)}`, {
-    headers: {
-      accept: "application/json",
-      authorization: `Bearer ${login.pollToken}`,
-      "user-agent": `ZCode/${version}`,
-    },
+    headers: await oauthHeaders(host, login.pollToken, accountId),
   });
   const body = parseJson(respText(r)) ?? {};
   const data = body?.data ?? {};
@@ -2474,11 +2497,12 @@ export const loginFlow = {
   label: "zcode",
   timeoutMs: POLL_TIMEOUT_MS,
   pollIntervalMs: POLL_INTERVAL_MS,
-  async begin(hostArg, _ctx) {
+  async begin(hostArg, ctx) {
     const host = resolveHostArg(hostArg);
     if (!host?.http?.fetch) throw new ZcodeError("宿主未提供 host.http.fetch，无法发起浏览器登录", "config", 500);
     const platform = await cfgString(host, "ZCODE_PROVIDER", DEFAULT_PROVIDER);
-    const login = await beginLogin(host, platform);
+    const accountId = String(ctx?.accountId ?? ctx?.id ?? "zcode");
+    const login = await beginLogin(host, platform, accountId);
     return {
       method: "browser",
       authorizationUrl: login.authorizeUrl,

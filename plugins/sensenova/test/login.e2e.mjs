@@ -346,3 +346,69 @@ test("password login failures: missing creds, IAM rejection, missing redirect/co
     await upstream.close();
   }
 });
+
+test("importToken: pasted browser cookie goes through OAuth2 authorization to tokens", async () => {
+  const state = { authCookie: "", tokenBody: null };
+  const upstream = await startFakeUpstream(async (req) => {
+    const path = req.url.split("?")[0];
+    if (path === "/oauth2/auth") {
+      const q = new URL(req.url, "http://127.0.0.1").searchParams;
+      state.authCookie = req.headers.cookie ?? "";
+      return {
+        status: 302,
+        headers: {
+          location: `${upstream.url}/oauth2/callback?code=SNA-COOKIE-CODE&state=${q.get("state") ?? ""}`,
+        },
+        body: "",
+      };
+    }
+    if (path === "/oauth2/token" && req.method === "POST") {
+      state.tokenBody = Object.fromEntries(new URLSearchParams(req.body));
+      return {
+        status: 200,
+        body: {
+          access_token: ACCESS,
+          refresh_token: REFRESH,
+          expires_in: 3600,
+          token_type: "Bearer",
+        },
+      };
+    }
+    return { status: 404, body: { error: "unexpected", path } };
+  });
+  try {
+    await withPlugin(
+      {
+        config: {
+          SENSENOVA_PLATFORM_BASE: upstream.url,
+          SENSENOVA_IAM_BASE: upstream.url,
+        },
+        nowMs: NOW,
+        callTimeoutMs: 5000,
+      },
+      async (session) => {
+        const out = await session.callMulti(
+          "loginFlow.importToken",
+          [null, CTX, "sna_sess=s1; oauth2=abc"],
+          { accountId: "sn-acct" },
+        );
+        assert.deepEqual(out, {
+          ok: true,
+          message: "Cookie 已导入。",
+          credentialId: "session:provider:sn-acct",
+          accountId: "sn-acct",
+        });
+        assert.equal(state.authCookie, "sna_sess=s1; oauth2=abc");
+        assert.equal(state.tokenBody.code, "SNA-COOKIE-CODE");
+        assert.ok(String(state.tokenBody.code_verifier ?? "").length > 0);
+        const stored = await session.storeGet("session:provider:sn-acct", "sn-acct");
+        assert.equal(stored.accessToken, ACCESS);
+        assert.equal(stored.refreshToken, REFRESH);
+        assert.match(stored.cookie, /sna_sess=s1/);
+        await assertLogsClean(session, [ACCESS, REFRESH, "sna_sess=s1"]);
+      },
+    );
+  } finally {
+    await upstream.close();
+  }
+});

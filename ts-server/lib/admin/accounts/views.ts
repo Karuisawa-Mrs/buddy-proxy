@@ -49,7 +49,7 @@ function accountDetail(
 ): string {
   if (usable) {
     // 会话型平台的推理凭据就是登录会话。
-    return usable.kind === "session" ? `会话 ${credentialStateText(usable.status)}` : "有可用的推理 Key";
+    return usable.kind === "session" ? `会话 ${credentialStateText(usable.status)}` : "";
   }
   // 有推理凭据但用不了：说得出是哪一条、什么状态。
   if (inference.length) return `${inference[0].label} ${credentialStateText(inference[0].status)}`;

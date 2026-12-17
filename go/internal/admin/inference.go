@@ -49,11 +49,12 @@ func (s *service) TestAccountInference(
 		strings.TrimSpace(in.GetCredentialId()),
 		strings.TrimSpace(in.GetModel()),
 		in.GetPrompt(),
+		strings.TrimSpace(in.GetEffort()),
 	)
 	return connect.NewResponse(out), nil
 }
 
-func (s *service) testAccountInference(ctx context.Context, credentialID, model, prompt string) *adminv1.TestAccountInferenceResponse {
+func (s *service) testAccountInference(ctx context.Context, credentialID, model, prompt, effort string) *adminv1.TestAccountInferenceResponse {
 	fail := func(msg string) *adminv1.TestAccountInferenceResponse {
 		return &adminv1.TestAccountInferenceResponse{
 			Ok: false, Message: msg, Model: model, CheckedAt: time.Now().UnixMilli(),
@@ -104,7 +105,7 @@ func (s *service) testAccountInference(ctx context.Context, credentialID, model,
 	probeCtx, cancel := context.WithTimeout(ctx, inferenceProbeTimeout)
 	defer cancel()
 	start := time.Now()
-	res, perr := pipe.ProbeInference(probeCtx, t, model, prompt, inferenceProbeMaxTokens)
+	res, perr := pipe.ProbeInference(probeCtx, t, model, prompt, effort, inferenceProbeMaxTokens)
 	durationMs := time.Since(start).Milliseconds()
 	if durationMs < 1 {
 		durationMs = 1

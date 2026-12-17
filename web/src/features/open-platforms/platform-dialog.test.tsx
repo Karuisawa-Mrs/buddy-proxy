@@ -337,7 +337,14 @@ describe('新增平台：两族类型', () => {
     await user.type(id, 'my-gateway')
     expect(id).toHaveValue('my-gateway')
     expect(screen.getByLabelText('地址')).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: '模板列表' })).toBeInTheDocument()
+    // 搜模板框为空时不摆候选；输入关键字才列出来。
+    expect(
+      screen.queryByRole('group', { name: '模板列表' })
+    ).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('搜模板'), 'opencode')
+    expect(
+      screen.getByRole('group', { name: '模板列表' })
+    ).toBeInTheDocument()
   })
 
   it('交模拟客户端：id 是预置那一个，地址是空的', async () => {

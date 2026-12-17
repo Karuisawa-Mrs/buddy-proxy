@@ -54,12 +54,18 @@ export function useTestAccountInference() {
   const client = useAdminClient()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (input: { credentialId: string; model: string; prompt: string }) =>
+    mutationFn: (input: {
+      credentialId: string
+      model: string
+      prompt: string
+      effort: string
+    }) =>
       client.testAccountInference(
         create(TestAccountInferenceRequestSchema, {
           credentialId: input.credentialId,
           model: input.model,
           prompt: input.prompt,
+          effort: input.effort,
         })
       ),
     onSettled: () => {

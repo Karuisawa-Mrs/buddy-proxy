@@ -170,6 +170,12 @@ export const en: Record<keyof typeof zh, string> = {
   'login.codeLink': 'Login link',
   'login.authCode': 'Authorization code',
   'login.codePlaceholder': 'The code parameter in the browser URL',
+  'login.cookieLabel': 'Cookie',
+  'login.cookiePlaceholder': 'Copy the platform Cookie request header from the browser (with the session cookie)',
+  'login.cookieHint': 'Default: log in to the platform in a browser, then paste the whole Cookie request header here.',
+  'login.importCookie': 'Log in with Cookie',
+  'login.usePasswordInstead': 'Use username and password instead',
+  'login.useCookieInstead': 'Paste a Cookie instead',
 
   'auth.tokenTitle': 'Enter the access token',
   'auth.tokenDescription':
@@ -259,6 +265,8 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.inferenceModelsFailed': 'Failed to load model catalog: {{message}}',
   'upstreams.inferenceModelsRetry': 'Retry',
   'upstreams.inferenceModelsEmpty': 'This platform has no available models',
+  'upstreams.inferenceEffort': 'Reasoning level',
+  'upstreams.inferenceEffortAuto': 'Default',
   'upstreams.inferencePrompt': 'Prompt',
   'upstreams.inferencePromptHint': 'Leave empty to send the default prompt short reply ok',
   'upstreams.inferenceSubmit': 'Start test',

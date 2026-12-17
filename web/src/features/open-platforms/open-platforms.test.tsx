@@ -956,10 +956,9 @@ describe('面板上的开放平台', () => {
       await screen.findByRole('button', { name: '新增平台' })
     )
     const dialog = await screen.findByRole('dialog')
-    const list = within(dialog).getByRole('group', { name: '模板列表' })
-
-    // 88 条里挑一条：先搜，再点。
+    // 88 条里挑一条：先搜（空串不显示候选），再点。
     await user.type(within(dialog).getByLabelText('搜模板'), 'deepseek')
+    const list = within(dialog).getByRole('group', { name: '模板列表' })
     await user.click(within(list).getByRole('button', { name: /DeepSeek/ }))
 
     // 三格被模板填上了。
@@ -1010,9 +1009,8 @@ describe('面板上的开放平台', () => {
       await screen.findByRole('button', { name: '新增平台' })
     )
     const dialog = await screen.findByRole('dialog')
-    const list = within(dialog).getByRole('group', { name: '模板列表' })
-
     await user.type(within(dialog).getByLabelText('搜模板'), 'deepseek')
+    const list = within(dialog).getByRole('group', { name: '模板列表' })
     await user.click(within(list).getByRole('button', { name: /DeepSeek/ }))
 
     // 模板填的三格都能改：模板是起点。
@@ -1042,13 +1040,13 @@ describe('面板上的开放平台', () => {
       await screen.findByRole('button', { name: '新增平台' })
     )
     const dialog = await screen.findByRole('dialog')
-    const list = within(dialog).getByRole('group', { name: '模板列表' })
-
-    // 没搜之前是整张表。
-    expect(within(list).getAllByRole('button')).toHaveLength(88)
+    // 搜索框为空时不显示候选。
+    expect(
+      within(dialog).queryByRole('group', { name: '模板列表' })
+    ).not.toBeInTheDocument()
 
     await user.type(within(dialog).getByLabelText('搜模板'), 'deep')
-
+    const list = within(dialog).getByRole('group', { name: '模板列表' })
     // 只剩含 deep 的两条。
     expect(within(list).getAllByRole('button')).toHaveLength(2)
     expect(

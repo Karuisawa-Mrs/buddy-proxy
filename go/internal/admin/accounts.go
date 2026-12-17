@@ -713,7 +713,7 @@ func (s *service) accountDetail(acc *adminv1.Account, creds, inference []credent
 		if usable.Kind == "session" {
 			return "会话 " + usable.Status
 		}
-		return "有可用的推理 Key"
+		return ""
 	}
 	if len(inference) > 0 {
 		return inference[0].Label + " " + inference[0].Status
