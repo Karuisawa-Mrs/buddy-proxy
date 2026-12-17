@@ -31,7 +31,7 @@
 //   catalog-store.ts  目录行键 workbuddy:catalog:<region>，旧不作废
 //   platform-modules.ts（组合根 inject）afterLogin = 目录刷新(force) 后 benefits.runOnce
 // IO 只经宿主原语：host.http.fetch / host.store / host.config / host.log / host.now / host.uuid。
-// 本模块不碰 fetch/process/require 全局做 IO（setTimeout 仅 sleepOf 一处，见偏离条 8）。
+// 本模块不碰 fetch/process/require 全局做 IO（等待只用宿主原语 host.sleep，见偏离条 8）。
 //
 // 插件契约（方案 §3 + §4 走法 A）：manifest + 钩子；forward 走法 A 两面——
 //   forward(req, emit)          整请求级自取：组 OpenAI 请求体与桌面端头，经 host.http.fetch
@@ -76,7 +76,7 @@ export const manifest = {
 //    超时])、aggregateStream 的 signal 检查、deliver 的 runUnderClientGone 与 settlement/
 //    underPolicy 冷却结算一律归宿主（CallStream 的 ctx 取消停喂帧、fetch 上限宿主控）。
 //    TS transport 的 AbortError 塑形（abortError/isAbortShape）不平移。
-// 3. 重试节奏：backoff 用 sleepOf(setTimeout) 等；无计时器时立即重试（见偏离条 8）。
+// 3. 重试节奏：backoff 用 sleepOf(host.sleep) 等（受调用时限约束，见偏离条 8）。
 //    MAX_ATTEMPTS=2、429 读 retry-after 头作退避秒数，两点照 TS。
 // 4. 会话存储：行键 session:provider:<账号>（core/credential-ids.ts providerSecretId）与 TS 同。
 //    TS account/session.ts 的 writeSession 戳守卫（loginAtMs 先比、generation 后比，
@@ -98,10 +98,12 @@ export const manifest = {
 //    cn 引导表 32 行内嵌（cn-catalog.json → models.ts loadBundledCnCatalog 的逐行平移，
 //    加载逻辑同：context 缺省 200000、maxOutput 缺省 8192、defaultEffort 空串不写、
 //    canDisableThinking 非布尔落 null）。
-// 8. 等待类节奏：pollLogin 的 POLL_INTERVAL_MS 等待用 sleepOf（全局 setTimeout 若有）；
-//    没有计时器时 pollLogin 抛配置错而不是空转烧轮询次数（minimax 偏离条 6 同款纪律）。
-//    loginFlow.poll 本身照 TS 只问一轮终态（pollLogin 内部循环到 deadline），登录窗口超时
-//    抛 504（TS 同）。
+// 8. 等待类节奏：backoff 与 poll 间隔等待统一用宿主原语 host.sleep（受当前 hook 调用
+//    时限约束，超限/取消即 reject）；缺少 host.sleep 视为宿主版本不兼容，明确抛配置错
+//    （不静默降级，minimax 偏离条 6 同款纪律）。loginFlow.poll 一次只做一轮：最多等一个
+//    pollIntervalMs，向上游问一轮，返回 pending / approved / failed / expired；登录窗口
+//    过期仍由票据 expiresAtMs 决定（不在 poll 内循环到 deadline）。startup.ensure 仍轮询
+//    到终态（受宿主调用时限约束）。
 // 9. upstream-log.ts 三面：logUpstreamBody → host.log.info 一行（正文先抹敏感字段再截 500，
 //    同 TS scrubForLog 的长度面）；logCredentialRejection 的 auth.log 文件面砍掉（无 fs 原语），
 //    改 host.log.error 一行（provider + 正文，宿主落盘前脱敏）；logUpstreamPayload 的调试文件
@@ -497,10 +499,12 @@ function nowOf(host) {
   const v = host?.now?.();
   return Number.isFinite(v) ? v : Date.now();
 }
-function sleepOf(ms) {
-  const st = globalThis.setTimeout;
-  if (typeof st === "function") return new Promise((res) => st(res, ms));
-  return Promise.resolve(false); // 无计时器：立即返回（调用方据此降级，见偏离条 8）
+async function sleepOf(ms, host = currentHost()) {
+  const fn = host?.sleep;
+  if (typeof fn !== "function") {
+    throw new WbError("宿主未提供 host.sleep 原语（宿主版本不兼容，无法等待）", "config", 500);
+  }
+  await fn.call(host, ms);
 }
 async function randomBytesOf(host, n) {
   const rb = host?.crypto?.randomBytes;
@@ -1982,9 +1986,9 @@ function buildOpenAiBody(req) {
   return { body, model };
 }
 // TS transport backoff：server 的 retry-after 优先，否则指数退避（上限 32s）。
-async function backoffOf(attempt, retryAfterSec = 0) {
+async function backoffOf(host, attempt, retryAfterSec = 0) {
   const wait = retryAfterSec > 0 ? Math.min(retryAfterSec, 32) : Math.min(2 ** (attempt - 1), 32);
-  await sleepOf(wait * 1000);
+  await sleepOf(wait * 1000, host);
 }
 function logUpstreamBodyOf(host, status, detail) {
   const text = scrubForClient(detail, 500);
@@ -2043,7 +2047,7 @@ export async function forward(req, emit) {
       res = await host.http.fetch(url, { method: "POST", headers, body: bodyText });
     } catch (e) {
       if (attempt < MAX_ATTEMPTS) {
-        await backoffOf(attempt);
+        await backoffOf(host, attempt);
         continue;
       }
       throw new WbError(
@@ -2070,7 +2074,7 @@ export async function forward(req, emit) {
       const detail = respText(res);
       const retryAfterSec = Number(headerGet(res?.headers, "retry-after") ?? 0);
       if (attempt < MAX_ATTEMPTS) {
-        await backoffOf(attempt, Number.isFinite(retryAfterSec) ? retryAfterSec : 0);
+        await backoffOf(host, attempt, Number.isFinite(retryAfterSec) ? retryAfterSec : 0);
         continue;
       }
       logUpstreamBodyOf(host, status, detail);
@@ -2214,43 +2218,38 @@ async function startLoginOf(host, accountId, region) {
   const timeoutMs = await cfgNumber(host, "WORKBUDDY_LOGIN_TIMEOUT_MS", DEFAULT_LOGIN_TIMEOUT_MS);
   return { state: String(state), authUrl: String(authUrl), expiresAtMs: nowOf(host) + timeoutMs };
 }
+// pollLoginOf 一次只做一轮：最多等一个 pollIntervalMs（真实 host.sleep），向上游问
+// 一轮，返回 {state:"pending"} / {state:"approved", session} / {state:"failed", message}
+// / {state:"expired", message}。登录窗口过期由票据 expiresAtMs 决定。
 async function pollLoginOf(host, accountId, region, state, deadlineMs) {
   const eps = await endpointsOf(host, region);
   const pollIntervalMs = await cfgNumber(host, "WORKBUDDY_LOGIN_POLL_MS", DEFAULT_POLL_INTERVAL_MS);
   const timeoutMs = await cfgNumber(host, "WORKBUDDY_LOGIN_TIMEOUT_MS", DEFAULT_LOGIN_TIMEOUT_MS);
-  const deadline = deadlineMs ?? nowOf(host) + timeoutMs;
-  let token = "";
-  let refreshToken = "";
-  let domain = eps.base.replace(/^https?:\/\//, "");
-  let expiresAt = 0;
-  while (nowOf(host) < deadline) {
-    const slept = await sleepOf(pollIntervalMs);
-    if (slept === false) {
-      // 无计时器原语时轮询等待无从表达：报清楚而非空转（偏离条 8）。
-      throw new WbError("宿主未提供计时器，无法等待浏览器登录完成", "config", 500);
-    }
-    const poll = await requestJsonOf(host, `${eps.base}${AUTH_TOKEN_PATH}?state=${encodeURIComponent(state)}`, {
-      method: "GET",
-      headers: await authHeadersOf(host),
-    });
-    const code = poll.body?.code;
-    if (code === LOGIN_PENDING) continue;
-    if (code !== 0) {
-      throw new WbError(
-        `login failed (code ${code})`,
-        `WorkBuddy 拒绝了登录：${poll.body?.msg ?? ""}`,
-        502,
-      );
-    }
-    const data = poll.body?.data ?? {};
-    if (!data.accessToken) continue;
-    token = String(data.accessToken);
-    refreshToken = String(data.refreshToken ?? "");
-    expiresAt = normalizeEpochMs(data.expiresAt);
-    if (data.domain) domain = String(data.domain);
-    break;
+  const deadline = Number.isFinite(deadlineMs) && deadlineMs > 0 ? deadlineMs : nowOf(host) + timeoutMs;
+  const expired = { state: "expired", message: "登录窗口已过期，请在面板上重新发起登录。" };
+  if (nowOf(host) >= deadline) return expired;
+  await sleepOf(pollIntervalMs, host);
+  if (nowOf(host) >= deadline) return expired;
+  const poll = await requestJsonOf(host, `${eps.base}${AUTH_TOKEN_PATH}?state=${encodeURIComponent(state)}`, {
+    method: "GET",
+    headers: await authHeadersOf(host),
+  });
+  const code = poll.body?.code;
+  if (code === LOGIN_PENDING) {
+    return nowOf(host) >= deadline ? expired : { state: "pending" };
   }
-  if (!token) throw new WbError("login timed out", "登录窗口已过期，请在面板上重新发起登录。", 504);
+  if (code !== 0) {
+    return { state: "failed", message: `WorkBuddy 拒绝了登录：${poll.body?.msg ?? ""}` };
+  }
+  const data = poll.body?.data ?? {};
+  if (!data.accessToken) {
+    return nowOf(host) >= deadline ? expired : { state: "pending" };
+  }
+  const token = String(data.accessToken);
+  const refreshToken = String(data.refreshToken ?? "");
+  let domain = eps.base.replace(/^https?:\/\//, "");
+  let expiresAt = normalizeEpochMs(data.expiresAt);
+  if (data.domain) domain = String(data.domain);
   const uid = jwtUid(token);
   let nickname = "";
   try {
@@ -2265,20 +2264,23 @@ async function pollLoginOf(host, accountId, region, state, deadlineMs) {
   const now = nowOf(host);
   void accountId;
   return {
-    accessToken: token,
-    refreshToken,
-    uid,
-    nickname: nickname || uid.slice(0, 8),
-    domain,
-    region,
-    generation: 1,
-    expiresAtMs: expiresAt || jwtExpMs(token) || now + 3600 * 1000,
-    refreshExpiresAtMs: now + 30 * 24 * 3600 * 1000,
-    loginAtMs: now,
-    refreshedAtMs: now,
+    state: "approved",
+    session: {
+      accessToken: token,
+      refreshToken,
+      uid,
+      nickname: nickname || uid.slice(0, 8),
+      domain,
+      region,
+      generation: 1,
+      expiresAtMs: expiresAt || jwtExpMs(token) || now + 3600 * 1000,
+      refreshExpiresAtMs: now + 30 * 24 * 3600 * 1000,
+      loginAtMs: now,
+      refreshedAtMs: now,
+    },
   };
 }
-// TS workbuddyLoginFlow 的平移（begin/poll/commit 三步；poll 照 TS 只问终态，commit 唯一落库点）。
+// TS workbuddyLoginFlow 的平移（begin/poll/commit 三步；poll 一次一轮，commit 唯一落库点）。
 export const loginFlow = {
   method: "browser",
   label: "workbuddy",
@@ -2306,8 +2308,7 @@ export const loginFlow = {
     const region = regionFrom(ctx?.region ?? ticket?.region);
     const state = String(ticket?.state?.state ?? ticket?.state ?? "");
     if (!state) throw new WbError("登录票据里没有 state", "config", 500);
-    const session = await pollLoginOf(host, accountId, region, state, ticket?.expiresAtMs);
-    return { state: "approved", session };
+    return await pollLoginOf(host, accountId, region, state, ticket?.expiresAtMs);
   },
   async commit(hostArg, ctx, session) {
     const host = resolveHostArg(hostArg);
@@ -2569,7 +2570,15 @@ export const startup = {
     logInfo(host, `  open in a browser: ${start.authUrl}`);
     logInfo(host, `  (waiting for approval, up to ${Math.round((start.expiresAtMs - nowOf(host)) / 60000)} min)`);
     logInfo(host, "");
-    const session = await pollLoginOf(host, accountId, region, start.state, start.expiresAtMs);
+    let result;
+    for (;;) {
+      result = await pollLoginOf(host, accountId, region, start.state, start.expiresAtMs);
+      if (result.state === "approved") break;
+      if (result.state === "failed") throw new WbError("login failed", result.message, 502);
+      if (result.state === "expired") throw new WbError("login timed out", result.message, 504);
+      // pending: 下一轮（pollLoginOf 已等过一个 pollIntervalMs）。
+    }
+    const session = result.session;
     await saveSession(host, session, accountId, { force: true });
     logInfo(host, `  logged in: ${session.nickname}, token good for ${Math.round(session.expiresAtMs / 1000 - nowOf(host) / 1000)}s`);
     logInfo(host, `  saved to the store (${sessionKey(accountId)})`);

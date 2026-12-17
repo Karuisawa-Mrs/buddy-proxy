@@ -6,6 +6,7 @@
 //	host.config.get(key)                                 -> json|null
 //	host.log.info/warn/error/debug(msg, ...fields)
 //	host.now() -> epoch ms; host.uuid() -> string
+//	host.sleep(ms) -> Promise<void> (bounded by the current hook call deadline)
 //
 // http.fetch and store are promise-returning; the IO runs on the JS
 // goroutine and the promise is settled before the host function returns
@@ -27,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -140,6 +142,9 @@ func (h *Host) hostObject(c *callHolder) map[string]any {
 		"now": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			return moejs.Int(time.Now().UnixMilli()), nil
 		}),
+		"sleep": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			return c.sleep(r, args)
+		}),
 		"uuid": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			return moejs.String(newUUID()), nil
 		}),
@@ -173,6 +178,75 @@ func (c *callHolder) thrown(err error) moejs.Value {
 		return v
 	}
 	return moejs.String(err.Error())
+}
+
+// --- host.sleep ---
+
+// sleep implements host.sleep(ms) -> Promise<void>. It validates the
+// single argument (non-negative finite number), rejects requests that
+// exceed the current hook call's remaining time limit, waits with a
+// single Go timer, and rejects if the call context is canceled or its
+// deadline fires first. No global setTimeout/setInterval is installed:
+// host.sleep is the only wait primitive plugins get.
+func (c *callHolder) sleep(r *moejs.Realm, args []moejs.Value) (moejs.Value, error) {
+	return c.promise(r, func() (moejs.Value, error) {
+		if len(args) == 0 {
+			return moejs.Null(), errors.New("host.sleep: ms must be a non-negative finite number (got missing argument)")
+		}
+		if len(args) > 1 {
+			return moejs.Null(), fmt.Errorf("host.sleep: expected exactly one ms argument (got %d)", len(args))
+		}
+		a := args[0]
+		if !a.IsNumber() {
+			return moejs.Null(), errors.New("host.sleep: ms must be a non-negative finite number (got non-number)")
+		}
+		ms := a.AsNumber()
+		switch {
+		case math.IsNaN(ms):
+			return moejs.Null(), errors.New("host.sleep: ms must be a non-negative finite number (got NaN)")
+		case math.IsInf(ms, 0):
+			return moejs.Null(), errors.New("host.sleep: ms must be a non-negative finite number (got Infinity)")
+		case ms < 0:
+			return moejs.Null(), errors.New("host.sleep: ms must be a non-negative finite number (got negative)")
+		}
+		ctx := c.callCtx()
+		limit := c.host.callTimeout()
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 {
+				limit = rem
+			} else {
+				limit = 0
+			}
+		}
+		if limit <= 0 || ms > float64(limit)/float64(time.Millisecond) {
+			return moejs.Null(), fmt.Errorf("host.sleep: requested %vms exceeds call time limit (超出调用时限，剩余 %dms)", ms, limit.Milliseconds())
+		}
+		if ms == 0 {
+			if err := ctx.Err(); err != nil {
+				return moejs.Null(), fmt.Errorf("host.sleep: wait aborted (等待被取消或超出调用时限): %w", err)
+			}
+			return moejs.Undefined(), nil
+		}
+		// Guard the float->Duration conversion against overflow after the
+		// limit check above.
+		d := time.Duration(ms * float64(time.Millisecond))
+		if d <= 0 {
+			return moejs.Null(), fmt.Errorf("host.sleep: requested %vms exceeds call time limit (超出调用时限)", ms)
+		}
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return moejs.Undefined(), nil
+		case <-ctx.Done():
+			err := ctx.Err()
+			// Poison the runtime deterministically: the caller's AfterFunc
+			// also calls Interrupt on deadline, but racing it here ensures
+			// an interrupted sleep is never returned to the pool.
+			c.rt.Interrupt(err)
+			return moejs.Null(), fmt.Errorf("host.sleep: wait aborted (等待被取消或超出调用时限): %w", err)
+		}
+	})
 }
 
 // --- host.http.fetch ---

@@ -407,8 +407,8 @@ export const loginFlow = {
     if (r.state === "approved") return { state: "approved", session: r.session };
     if (r.state === "denied") return { state: "failed", message: r.message };
     if (r.state === "expired") return { state: "expired", message: r.message };
-    // pending / slow_down：单次 poll 不长等（minimax 先例同形）。slow_down 的
-    // 加倍等待归框架按 pollIntervalMs 处理——本插件无计时器原语，不 sleep。
+    // pending / slow_down：单次 poll 不长等（一次一轮），框架按 pollIntervalMs
+    // 再次调用 poll；等待节奏由宿主/框架掌握，本插件不 sleep。
     if (r.state === "slow_down") return { state: "pending", message: "服务端要求放慢轮询节奏，稍后再试。" };
     return { state: "pending" };
   },

@@ -86,8 +86,9 @@ export const manifest = {
 //    是现行宿主原语里唯一的随机源）。
 // 5. JWT 载荷解码：纯 JS base64url → UTF-8 解码（优先 host.crypto.base64UrlDecode 若有）。
 // 6. 等待类节奏：poll 的 slow_down 在 TS 里等 5s（oauth/login.ts:80）；ensure 的轮询间隔同理。
-//    插件用 setTimeout（若宿主/运行时提供）等；没有计时器时 poll 立即回 pending、
-//    ensure 直接抛配置错（不空转烧轮询次数）。请求路径永不换令牌的纪律不变（同 TS）。
+//    插件统一用宿主原语 host.sleep（受当前 hook 调用时限约束，超限/取消即 reject）；
+//    缺少 host.sleep 视为宿主版本不兼容，明确抛配置错（不静默降级）。
+//    请求路径永不换令牌的纪律不变（同 TS）。
 // 7. 归因头 os_name：TS 用 process.platform。插件依次尝试全局 process.platform（桩/真宿主
 //    若装了才有）、配置 MINIMAX_OS_NAME，最后 "unknown"。签到端点不校验这组归因头
 //    （checkin.ts buildRequest 头注），os_name 是纯指纹面。
@@ -328,10 +329,12 @@ function nowOf(host) {
   const v = host?.now?.();
   return Number.isFinite(v) ? v : Date.now();
 }
-function sleepOf(ms) {
-  const st = globalThis.setTimeout;
-  if (typeof st === "function") return new Promise((res) => st(res, ms));
-  return Promise.resolve(false); // 无计时器：立即返回（调用方据此降级，见偏离条6）
+async function sleepOf(ms, host = currentHost()) {
+  const fn = host?.sleep;
+  if (typeof fn !== "function") {
+    throw new MinimaxError("宿主未提供 host.sleep 原语（宿主版本不兼容，无法等待）", "config", 500);
+  }
+  await fn.call(host, ms);
 }
 async function md5Of(host, text) {
   const fn = host?.crypto?.md5;
@@ -1521,8 +1524,8 @@ export const loginFlow = {
     if (r.state === "denied") return { state: "failed", message: r.message };
     if (r.state === "expired") return { state: "expired", message: r.message };
     if (r.state === "slow_down") {
-      // TS 在这里等 5s 再回 pending；无计时器时立即回 pending（框架按 pollIntervalMs 再问，见偏离条6）。
-      await sleepOf(5000);
+      // TS 在这里等 5s 再回 pending；一次 poll 最多等一个 pollIntervalMs。
+      await sleepOf(DEVICE_POLL_INTERVAL_MS, host);
     }
     return { state: "pending" };
   },
@@ -1559,11 +1562,7 @@ export const startup = {
       if (r.state === "denied") throw new MinimaxError("access_denied", r.message, 503);
       if (r.state === "expired") throw new MinimaxError("expired_token", r.message, 503);
       if (r.state === "slow_down") intervalMs += 5000;
-      const slept = await sleepOf(intervalMs);
-      if (slept === false) {
-        // 无计时器原语时轮询等待无从表达：报清楚而非空转（见偏离条6）。
-        throw new MinimaxError("宿主未提供计时器，无法等待设备授权完成", "config", 500);
-      }
+      await sleepOf(intervalMs, host);
     }
     throw new MinimaxError("expired_token", "device code 已超时，请重新发起登录。", 503);
   },

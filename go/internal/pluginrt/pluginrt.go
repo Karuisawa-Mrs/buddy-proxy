@@ -11,8 +11,11 @@
 //
 // Runtime discipline (magpie): runtimes install no fetch/process/require/
 // Bun/Deno/navigator globals. The only global is `host` with the primitives
-// http.fetch, store.get/set, config.get, log.*, now and uuid (see
-// hostapi.go). Intrinsics stay moejs's shared deeply-frozen copies
+// http.fetch, store.get/set, config.get, log.*, now, sleep and uuid (see
+// hostapi.go). host.sleep(ms) is the single wait primitive: it rejects
+// invalid arguments and waits no longer than the current hook call's
+// remaining time limit (context cancellation/deadline rejects); no
+// global setTimeout/setInterval is installed. Intrinsics stay moejs's shared deeply-frozen copies
 // (Options.MemLimit is the only isolation knob; MutableIntrinsics is never
 // set). Trusted-plugin boundary only (plan D4): this stops accidents
 // (infinite loops, runaway allocation), it is not a security sandbox.

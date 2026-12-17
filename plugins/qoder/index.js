@@ -115,11 +115,11 @@ export const manifest = {
 //    会话已过期直接抛错（同 TS ensureCredential 对已死令牌的口径）。
 // 10. forward() 走 host.http.fetch 的缓冲响应（宿主 fetch 整段读回）：排队重试在
 //     插件内循环（与 TS legacyWithRetry 同位置）；流式主路的逐帧翻译是
-//     forwardStream。两面共用解包译法。队列等待长达 60s 在缓冲面是插件内 sleep
-//     （无计时器时不等、直接重打并打日志，见条11）。
-// 11. 等待类节奏：queue-wait 的等待、poll 的间隔插入，插件用 setTimeout（若运行时
-//     提供）；没有计时器时 queue 等待跳过直接重打（log warn 留痕）、poll 立即回
-//     pending、startup.ensure 抛 config 错（不空转烧轮询次数）。同 minimax 条6 口径。
+//     forwardStream。两面共用解包译法。队列等待保留单次有界等待（legacyWaitMs
+//     夹 [0, 60000]，QODER_SKIP_QUEUE_WAIT 可关），不循环吞掉整个调用时限。
+// 11. 等待类节奏：queue-wait 的等待、startup.ensure 的轮询间隔统一用宿主原语
+//     host.sleep（受当前 hook 调用时限约束，超限/取消即 reject）；缺少 host.sleep
+//     视为宿主版本不兼容，明确抛 config 错（不静默降级）。同 minimax 条6 口径。
 // 12. 客户端走了停上游（TS runUnderClientGone）与结算（settlement）：插件面归宿主
 //     管道；forwardStream 排到排队帧即出 KError(queued) 交宿主换目标，不在此面等待。
 //     forward() 的返回值带 upstreamError/queued 面供宿主结算（见 forward 头注）。
@@ -428,10 +428,12 @@ function nowOf(host) {
   const v = host?.now?.();
   return Number.isFinite(v) ? v : Date.now();
 }
-function sleepOf(ms) {
-  const st = globalThis.setTimeout;
-  if (typeof st === "function") return new Promise((res) => st(res, ms));
-  return Promise.resolve(false); // 无计时器：立即返回（调用方据此降级，见偏离条11）
+async function sleepOf(ms, host = currentHost()) {
+  const fn = host?.sleep;
+  if (typeof fn !== "function") {
+    throw new QoderError("宿主未提供 host.sleep 原语（宿主版本不兼容，无法等待）", "config", 500);
+  }
+  await fn.call(host, ms);
 }
 function uuidOf(host) {
   if (typeof host?.uuid === "function") return String(host.uuid());
@@ -1776,12 +1778,7 @@ export async function forward(req, emit) {
       try {
         host.log?.warn?.(`[upstream] Qoder 老协议排队，等 ${waitMs}ms 后再试一次`);
       } catch {}
-      const slept = await sleepOf(waitMs);
-      if (slept === false) {
-        try {
-          host.log?.warn?.(`[upstream] Qoder 老协议排队等待无计时器面，跳过等待直接重打（见偏离条11）`);
-        } catch {}
-      }
+      await sleepOf(waitMs, host);
       continue;
     }
     // 排队用尽（等过一次、或开关跳过那一次）：交宿主（QueuedError 口径 429）。
@@ -1981,10 +1978,7 @@ export const startup = {
       }
       if (r.state === "failed") throw new QoderError(r.code, r.message, r.httpStatus ?? 502);
       if (r.state === "expired") throw new QoderError("expired_token", r.message, 503);
-      const slept = await sleepOf(pollIntervalMs);
-      if (slept === false) {
-        throw new QoderError("宿主未提供计时器，无法等待设备授权完成", "config", 500);
-      }
+      await sleepOf(pollIntervalMs, host);
     }
     throw new QoderError("expired_token", "授权超时，请重新发起登录。", 503);
   },
