@@ -251,10 +251,10 @@ func (s *Store) Close() error {
 // `provider`. Alias/CreatedAt/UpdatedAt likewise are TS columns carried
 // for fidelity. See report for the full deviation table.
 type ProviderRow struct {
-	ID        string
-	Platform  string
-	Kind      string
-	BaseURL   string
+	ID       string
+	Platform string
+	Kind     string
+	BaseURL  string
 	// Label/Headers/TraitsFromCommon 是所属 platform 行的同名格（LEFT JOIN
 	// 随行读出）：ListUpstreams 组装 Upstream 时报的就是这几格（TS
 	// platformMessage 的 label/headers/traitsFromCommon）。平台行不存在时
@@ -540,10 +540,10 @@ func (s *Store) DeleteCooldown(ctx context.Context, providerID string) error {
 // row via openPlatformOf(); kind/base_url ride along for the same join
 // ListProviders already does.
 type PlatformRowLite struct {
-	ID       string
-	Label    string
-	Kind     string
-	BaseURL  string
+	ID        string
+	Label     string
+	Kind      string
+	BaseURL   string
 	PluginIDs []string
 	ModelsURL string
 }
@@ -686,6 +686,7 @@ func (s *Store) SetSecret(ctx context.Context, id, kind, data string) error {
 	}
 	return nil
 }
+
 // DeleteProviderCredentials deletes every secret belonging to one account
 // (TS deleteProviderCredentials, providers.ts:239-257): the session row
 // (session:provider:<id>), every key row below it
@@ -1094,8 +1095,6 @@ func (s *Store) ListCooldowns(ctx context.Context) ([]CooldownRow, error) {
 	}
 	return out, nil
 }
-
-
 
 // ListSessionMap returns every session_map row (provider-session views /
 // blockers); ordered by upstream, client_session_id.
@@ -1718,6 +1717,20 @@ func (s *Store) ListConfigRows(ctx context.Context) ([]ConfigRow, error) {
 		return nil, fmt.Errorf("store: list config: %w", err)
 	}
 	return out, nil
+}
+
+// GetConfigValue reads one config override row by key (TS getConfig):
+// found=false when the key has no database row.
+func (s *Store) GetConfigValue(ctx context.Context, key string) (string, bool, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM config WHERE key = ?", key).Scan(&value)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("store: get config %q: %w", key, err)
+	}
+	return value, true, nil
 }
 
 // SetConfigValue writes one config override (TS configOverride).

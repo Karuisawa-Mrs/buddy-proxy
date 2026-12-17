@@ -142,6 +142,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		Logger:        log,
 		AllowInternal: true, // local upstreams in dev/smoke; prod allowlist tightens later
 	}
+	hostOpts.ConfigGet = pluginConfigGet(st)
 	var tableStates map[string]pluginrt.State
 	if st != nil {
 		// GAP-3: plugins read their account-scoped state through
@@ -429,9 +430,15 @@ func (a aggregateListerAdapter) ListAggregateCatalog(ctx context.Context) []http
 	return out
 }
 
-type modelsListerAdapter struct{ svc interface{ ListSeededModels(context.Context) []admin.PublishedModelInfo } }
+type modelsListerAdapter struct {
+	svc interface {
+		ListSeededModels(context.Context) []admin.PublishedModelInfo
+	}
+}
 
-func modelsListerOf(svc interface{ ListSeededModels(context.Context) []admin.PublishedModelInfo }) httpapi.ModelsLister {
+func modelsListerOf(svc interface {
+	ListSeededModels(context.Context) []admin.PublishedModelInfo
+}) httpapi.ModelsLister {
 	if svc == nil {
 		return nil
 	}
@@ -449,6 +456,7 @@ func (a modelsListerAdapter) ListModels(ctx context.Context) []httpapi.ModelInfo
 	}
 	return out
 }
+
 // periodicEnabledOf resolves PERIODIC_ENABLED (TS periodicEnabled, a
 // startup read): env > DB override > default on.
 func periodicEnabledOf(st *store.Store) bool {
@@ -813,4 +821,73 @@ func seedActiveSimulatedPlugins(ctx context.Context, st *store.Store, host *plug
 			log.Warn("plugin seed failed", "plugin", pl.Manifest.ID, "error", err.Error())
 		}
 	}
+}
+
+// pluginConfigGet builds host.config.get for the plugin host: env > DB
+// config table > unset (nil), matching TS readEnvValue/config resolve order
+// (empty env counts as unset; a DB row wins over nothing). Keys are scoped
+// to the plugin's own vendor section, mirroring each plugin manifest's
+// configGroups declaration (admin/system.go pluginConfigRules): a plugin
+// never reads another vendor's settings. Values are returned JSON-encoded
+// strings (hostapi rt.ParseJSON expects a JSON value) and resolved on each
+// call, so env and DB changes are visible to the next request.
+func pluginConfigGet(st *store.Store) func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
+	return func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
+		if !pluginConfigKeyAllowed(pluginID, key) {
+			return nil, nil
+		}
+		if v, ok := os.LookupEnv(key); ok && v != "" {
+			b, err := json.Marshal(v)
+			if err != nil {
+				return nil, err
+			}
+			return json.RawMessage(b), nil
+		}
+		if st != nil {
+			v, found, err := st.GetConfigValue(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				b, err := json.Marshal(v)
+				if err != nil {
+					return nil, err
+				}
+				return json.RawMessage(b), nil
+			}
+		}
+		return nil, nil
+	}
+}
+
+// pluginConfigPrefixes mirrors the prefix rules each plugin manifest
+// declares in configGroups (TS ConfigGroupRule). Plugins absent from this
+// table declare no configGroups (or read no settings) and stay unrestricted.
+var pluginConfigPrefixes = map[string][]string{
+	"minimax":     {"MINIMAX_"},
+	"qoder":       {"QODER_"},
+	"workbuddy":   {"WORKBUDDY_"},
+	"zcode":       {"ZCODE_"},
+	"sensenova":   {"SENSENOVA_"},
+	"intern-ai":   {"INTERN_AI_"},
+	"tokenrhythm": {"TOKENRHYTHM_", "TOKEN_RHYTHM_"},
+}
+
+// pluginConfigExactKeys mirrors the exact-key configGroups declarations
+// (tokenrhythm's TOKENRHYTHM).
+var pluginConfigExactKeys = map[string]map[string]bool{
+	"tokenrhythm": {"TOKENRHYTHM": true},
+}
+
+func pluginConfigKeyAllowed(pluginID, key string) bool {
+	prefixes, scoped := pluginConfigPrefixes[pluginID]
+	if !scoped {
+		return true
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return pluginConfigExactKeys[pluginID][key]
 }

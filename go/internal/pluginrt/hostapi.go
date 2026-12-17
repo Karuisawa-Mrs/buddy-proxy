@@ -346,10 +346,16 @@ func (h *Host) checkFetchURL(m Manifest, u *url.URL) error {
 	if host == "" {
 		return errors.New("host.http.fetch: missing host")
 	}
-	if !hostAllowed(m.AllowedHosts, host) {
+	ip := net.ParseIP(host)
+	// AllowInternal (dev/smoke) admits loopback/private targets even when
+	// they are not in the manifest allowlist: the switch exists precisely
+	// so local fake upstreams can stand in for vendor hosts. Non-local
+	// hosts still require the manifest allowlist.
+	local := isLoopbackName(host) || (ip != nil && isNonPublicIP(ip))
+	if !hostAllowed(m.AllowedHosts, host) && !(h.opts.AllowInternal && local) {
 		return fmt.Errorf("host.http.fetch: host %q not in manifest allowedHosts", host)
 	}
-	if ip := net.ParseIP(host); ip != nil {
+	if ip != nil {
 		if !h.opts.AllowInternal && isNonPublicIP(ip) {
 			return fmt.Errorf("host.http.fetch: %s is a non-public address", host)
 		}
