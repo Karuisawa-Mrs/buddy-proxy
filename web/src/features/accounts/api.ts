@@ -2,6 +2,8 @@ import { create } from '@bufbuild/protobuf'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
+  AddAccountRequestSchema,
+  DeleteAccountRequestSchema,
   ListCredentialsRequestSchema,
   SetProviderKeysRequestSchema,
   TestCredentialRequestSchema,
@@ -102,6 +104,58 @@ export function useSetProviderKeys() {
     onSettled: () => {
       // 写进去的是凭据：条数、能不能用都变了，账号那一行与平台那份答复跟着变。
       invalidateServerData(queryClient, 'credentials')
+    },
+  })
+}
+
+/**
+ * 新增一个开放平台账号并写入凭据（同一单里按顺序调现有接口）。
+ *
+ * AddAccount 后紧跟 SetProviderKeys，两步都成功才让列表重取：避免先冒出一行
+ * 没有凭据的空账号。key 写失败时把刚建的账号删掉，不留空行占位。
+ */
+export function useCreateAccountWithKeys() {
+  const client = useAdminClient()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: {
+      platform: string
+      alias?: string
+      keys: string[]
+    }) => {
+      const account = await client.addAccount(
+        create(AddAccountRequestSchema, {
+          platform: input.platform,
+          alias: input.alias ?? '',
+        })
+      )
+      try {
+        await client.setProviderKeys(
+          create(SetProviderKeysRequestSchema, {
+            upstreamId: account.id,
+            keys: input.keys,
+          })
+        )
+      } catch (error) {
+        try {
+          await client.deleteAccount(
+            create(DeleteAccountRequestSchema, { id: account.id })
+          )
+        } catch {
+          // 清理失败不遮住写 key 的原始错误；列表重取后还能看到这一行。
+        }
+        throw error
+      }
+      return account
+    },
+    onError: (error) => {
+      toast.error(describeErrorText(error, i18n.t))
+    },
+    onSuccess: () => {
+      toast.success(i18n.t('upstreams.added'))
+    },
+    onSettled: () => {
+      invalidateServerData(queryClient, 'accounts', 'credentials')
     },
   })
 }

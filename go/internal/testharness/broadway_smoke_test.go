@@ -344,7 +344,7 @@ func TestSmokeVendorForwardStreamFrames(t *testing.T) {
 		{name: "zcode anthropic frames", plugin: "zcode",
 			frames:  "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"glm-5.3\"}}\n{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"zc-ok\"}}\n{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}\n",
 			wantSub: "zc-ok"},
-		{name: "workbuddy chat frames", plugin: "workbuddy",
+		{name: "workbuddy chat frames", plugin: "workbuddy-cn",
 			frames:  "{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"wb-ok\"},\"finish_reason\":\"stop\"}]}\n",
 			wantSub: "wb-ok"},
 		{name: "qoder legacy envelope frames", plugin: "qoder",

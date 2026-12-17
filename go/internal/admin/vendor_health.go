@@ -52,13 +52,19 @@ func isVendorHealthKind(kind string) bool {
 // exports the health hook (TS healthOf(kind)): an active plugin whose manifest
 // kind equals the row kind. Empty means no plugin can answer health for this
 // kind (the caller keeps the legacy quotaProbe path).
-func findVendorHealthPlugin(lister PluginLister, kind string) string {
+func findVendorHealthPlugin(lister PluginLister, row store.ProviderRow, kind string) string {
 	if lister == nil {
 		return ""
 	}
 	checker, ok := lister.(hookChecker)
 	if !ok {
 		return ""
+	}
+	preferred := resolvePluginID(lister, row, kind)
+	if preferred != "" && checker.HasHook(preferred, "health") {
+		if st, ok := lister.PluginStateOf(preferred); !ok || st == pluginrt.StateActive {
+			return preferred
+		}
 	}
 	for _, p := range lister.List() {
 		pid := p.Manifest.ID

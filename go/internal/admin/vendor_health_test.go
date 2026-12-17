@@ -137,7 +137,7 @@ func TestVendorHealthSnapshotRealPlugins(t *testing.T) {
 	host := pluginrt.NewHost([]string{
 		filepath.Join(pluginsRoot, "minimax"),
 		filepath.Join(pluginsRoot, "qoder"),
-		filepath.Join(pluginsRoot, "workbuddy"),
+		filepath.Join(pluginsRoot, "workbuddy-cn"),
 		filepath.Join(pluginsRoot, "zcode"),
 	}, pluginrt.HostOptions{
 		AllowInternal: true,

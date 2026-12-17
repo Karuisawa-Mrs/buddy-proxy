@@ -379,9 +379,36 @@ describe('上游页的平台列表', () => {
     )
 
     expect(await screen.findByText('主账号')).toBeInTheDocument()
-    // 账号就是 provider 表里那一行：面板把 id 也显示出来（平台 id 也叫
-    // minimax，所以这里数一下出现几次）。
-    expect(screen.getAllByText('minimax')).toHaveLength(2)
+    // 账号就是 provider 表里那一行：面板显示别名，不展示数字 id；
+    // 这里只剩平台 id 那一处 minimax 文本。
+    expect(screen.getAllByText('minimax')).toHaveLength(1)
+  })
+
+  it('账号没填别名时显示未命名账号，不把数字 id 摆出来', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith([
+      platform({
+        accounts: [
+          create(AccountSchema, {
+            id: '42',
+            platform: 'minimax',
+            alias: '',
+            enabled: true,
+            status: 'usable',
+            credentialCount: 1,
+          }),
+        ],
+      }),
+    ])
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+    await user.click(
+      await screen.findByRole('button', {
+        name: '展开 minimax 的账号与凭据',
+      })
+    )
+    expect(await screen.findByText('未命名账号')).toBeInTheDocument()
+    expect(screen.queryByText('42')).not.toBeInTheDocument()
   })
 
   it('平台下没有账号：展开时说明没有账号', async () => {

@@ -573,6 +573,13 @@ func TestTokenrhythmAdminPasswordLoginFlow(t *testing.T) {
 		t.Fatalf("tokenrhythm BeginLogin = ok:%v msg:%q session=%+v, want password session", begin.Msg.GetOk(), begin.Msg.GetMessage(), begin.Msg.GetSession())
 	}
 	loginID := begin.Msg.GetSession().GetLoginId()
+	status, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: loginID}))
+	if err != nil {
+		t.Fatalf("GetLoginStatus tokenrhythm: %v", err)
+	}
+	if got := status.Msg.GetSession().GetStatus(); got != "pending" {
+		t.Fatalf("tokenrhythm status before password submit = %q (%s), want pending (password flow must not call loginFlow.poll)", got, status.Msg.GetSession().GetMessage())
+	}
 	resp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
 		UpstreamId: "tr-platform", AccountId: "tr-acct",
 		Username: "tr-account", Password: "tr-pass-not-real", Remember: true, // privacy:allow — 编造的样例

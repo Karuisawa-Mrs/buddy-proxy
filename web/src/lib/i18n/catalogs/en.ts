@@ -314,7 +314,8 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.aliasLabel': 'Alias',
   'upstreams.aliasPlaceholder': 'For example main account, M plan, tenant one',
   'upstreams.aliasHint':
-    'Aliases distinguish accounts on the same platform; a name is generated when left empty',
+    'Aliases distinguish accounts on the same platform; leave it empty to name it later.',
+  'upstreams.unnamedAccount': 'Unnamed account',
   'upstreams.add': 'Add',
 
   'upstreams.captchaScriptLoadFail': 'Failed to load the SDK script',

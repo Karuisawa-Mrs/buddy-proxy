@@ -42,7 +42,10 @@ import {
   useUpstreams,
   useUpdateProvider,
 } from '@/features/upstreams/api'
-import { AddAccountDialog } from '@/features/upstreams/add-account-dialog'
+import {
+  AddAccountDialog,
+  AddAccountKeyDialog,
+} from '@/features/upstreams/add-account-dialog'
 import {
   useAddPlatform,
   useListPlatformKinds,
@@ -74,7 +77,10 @@ import {
   providerKeyAccess,
   providerKindsFrom,
 } from '@/features/accounts/provider-key-fields'
-import { useSetProviderKeys } from '@/features/accounts/api'
+import {
+  useCreateAccountWithKeys,
+  useSetProviderKeys,
+} from '@/features/accounts/api'
 import { formatLocalMoment } from '@/lib/format'
 import { describeErrorText } from '@/lib/errors'
 import {
@@ -207,6 +213,7 @@ export function UpstreamsPage() {
   const updateProvider = useUpdateProvider()
   const deleteAccount = useDeleteAccount()
   const setKeys = useSetProviderKeys()
+  const createAccountWithKeys = useCreateAccountWithKeys()
   const login = useAccountLogin()
   // 账号类型那一份：填凭据那几格由它说（面板不留自己那张按 kind 查的表）。
   const providerKindsQuery = useProviderKinds()
@@ -218,6 +225,8 @@ export function UpstreamsPage() {
   const [expanded, setExpanded] = useState<string | null>(null)
   /** 正在给哪个平台新增账号。 */
   const [adding, setAdding] = useState<Upstream | null>(null)
+  /** 正在给哪个开放平台新增账号并填 key。 */
+  const [addingKey, setAddingKey] = useState<Upstream | null>(null)
   /** 待注销的账号：删这一行连同它的凭据。 */
   const [deleteTarget, setDeleteTarget] = useState<Account | null>(null)
   /** 正在填 key 的账号 id。 */
@@ -328,6 +337,33 @@ export function UpstreamsPage() {
   // 服务端按位置写，短掉的那几段就被清成空串了。
   const keysLayout =
     keysAccess?.status === 'ready' ? keysAccess.layout : null
+  const addingKeyAccess = addingKey ? accessOf(addingKey) : undefined
+  const addingKeyFields =
+    addingKeyAccess?.status === 'ready' ? addingKeyAccess.layout.fields : []
+  const startAddAccount = (upstream: Upstream) => {
+    const facts = platformPluginFacts(upstream, allPlugins)
+    if (facts.seeded && facts.canLogin) {
+      // 插件登录平台：先建行拿到账号 id，直接开这个账号的插件登录。
+      addAccount.mutate(
+        { platform: upstream.id, alias: '' },
+        {
+          onSuccess: (created) => {
+            login.start({
+              upstreamId: upstream.id,
+              id: created.id,
+              label: t('upstreams.unnamedAccount'),
+            })
+          },
+        }
+      )
+      return
+    }
+    if (!facts.seeded) {
+      setAddingKey(upstream)
+      return
+    }
+    setAdding(upstream)
+  }
 
   return (
     <PageShell
@@ -557,7 +593,7 @@ export function UpstreamsPage() {
                             <DeletePlatformButton platform={upstream} />
                             <Button
                               size='sm'
-                              onClick={() => setAdding(upstream)}
+                              onClick={() => startAddAccount(upstream)}
                             >
                               <Plus />
                               {t('upstreams.addAccount')}
@@ -601,7 +637,9 @@ export function UpstreamsPage() {
                                     // 路径里走的是平台：登录也按平台 + 账号行办。
                                     upstreamId: upstream.id,
                                     id: account.id,
-                                    label: account.alias || account.id,
+                                    label:
+                                      account.alias ||
+                                      t('upstreams.unnamedAccount'),
                                   })
                                 }
                                 onDelete={(account) => setDeleteTarget(account)}
@@ -631,7 +669,9 @@ export function UpstreamsPage() {
                                   if (!findAccount(list, account.id)) {
                                     toast.error(t('upstreams.accountNotFound'), {
                                       description: t('upstreams.accountNotInList', {
-                                        id: account.id,
+                                        id:
+                                          account.alias ||
+                                          t('upstreams.unnamedAccount'),
                                       }),
                                     })
                                     return
@@ -662,6 +702,26 @@ export function UpstreamsPage() {
         }}
         onSubmit={(input) => {
           addAccount.mutate(input, { onSuccess: () => setAdding(null) })
+        }}
+      />
+
+      <AddAccountKeyDialog
+        open={addingKey !== null}
+        platformLabel={addingKey ? addingKey.label || addingKey.id : ''}
+        fields={addingKeyFields}
+        pending={createAccountWithKeys.isPending}
+        onOpenChange={(open) => {
+          if (!open) setAddingKey(null)
+        }}
+        onSubmit={(input) => {
+          createAccountWithKeys.mutate(
+            {
+              platform: addingKey?.id ?? '',
+              alias: input.alias,
+              keys: input.keys,
+            },
+            { onSuccess: () => setAddingKey(null) }
+          )
         }}
       />
 
@@ -747,7 +807,7 @@ export function UpstreamsPage() {
             <AlertDialogTitle>
               {t('upstreams.deleteAccountTitle', {
                 name: deleteTarget
-                  ? deleteTarget.alias || deleteTarget.id
+                  ? deleteTarget.alias || t('upstreams.unnamedAccount')
                   : '',
               })}
             </AlertDialogTitle>

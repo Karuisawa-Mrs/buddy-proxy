@@ -660,6 +660,12 @@ func (s *service) pollLoginOnce(ctx context.Context, st loginStore, sess *stored
 	if pluginID == "" {
 		return sess, nil
 	}
+	// Only authorization-link flows (device/browser) are driven by polling;
+	// password/token/code flows finish through their own submit/import RPC and
+	// their plugins legitimately do not export loginFlow.poll.
+	if sess.Method != "device" && sess.Method != "browser" {
+		return sess, nil
+	}
 	// Rebuild the ticket state from the flattened poll row (TS runPoll spreads
 	// poll.auth / poll.login / poll.state back into ticket.state). Every
 	// plugin's state keys ride through unchanged; "kind" is the host marker.

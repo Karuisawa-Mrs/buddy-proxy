@@ -137,7 +137,7 @@ func newWorkbuddyFixture(t *testing.T) *wbFixture {
 	// The plugin reads session:provider:<id>; host.store scopes it by account.
 	hostStore := wbMemStore{"wbacct:session:provider:wbacct": session}
 
-	host := pluginrt.NewHost([]string{filepath.Join("..", "..", "..", "plugins", "workbuddy")}, pluginrt.HostOptions{
+	host := pluginrt.NewHost([]string{filepath.Join("..", "..", "..", "plugins", "workbuddy-cn")}, pluginrt.HostOptions{
 		AllowInternal: true,
 		Fetch:         &http.Client{Transport: wbRewriteTransport{target: fake.URL}},
 		Store:         hostStore,
@@ -153,7 +153,7 @@ func newWorkbuddyFixture(t *testing.T) *wbFixture {
 	if err := host.Scan(ctx); err != nil {
 		t.Fatalf("scan workbuddy plugin: %v", err)
 	}
-	if !host.HasHook("workbuddy", "forward") {
+	if !host.HasHook("workbuddy-cn", "forward") {
 		t.Fatal("workbuddy plugin must export forward")
 	}
 
@@ -169,7 +169,7 @@ func newWorkbuddyFixture(t *testing.T) *wbFixture {
 
 	catalog := &pipeline.Catalog{Published: map[string][]pipeline.Target{
 		"seed-model": {{
-			PluginID: "workbuddy", AccountRef: "wbacct", PlatformID: "wbplat",
+			PluginID: "workbuddy-cn", AccountRef: "wbacct", PlatformID: "wbplat",
 			PlatformKind: "workbuddy", BaseURL: "https://www.workbuddy.cn",
 			Dialect: dialect.DialectChat, Weight: 10,
 		}},

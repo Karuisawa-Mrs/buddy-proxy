@@ -33,6 +33,8 @@ type pluginStore interface {
 	GetPlatformFull(ctx context.Context, id string) (store.PlatformRow, bool, error)
 	InsertPlatform(ctx context.Context, r store.PlatformRow) error
 	ClaimPlatformPlugin(ctx context.Context, platformID, pluginID string) error
+	SetPlatformPluginIDs(ctx context.Context, platformID string, pluginIDs []string) error
+	DeletePluginRow(ctx context.Context, id string) error
 }
 
 func (s *service) pluginStoreOf() pluginStore {
@@ -184,6 +186,9 @@ func SeedPluginPlatforms(ctx context.Context, st PluginStore, pluginID, kind str
 	}
 	now := time.Now()
 	for _, p := range simulatedPresetsOfKind(kind) {
+		if p.ID != pluginID {
+			continue
+		}
 		row, found, err := st.GetPlatformFull(ctx, p.ID)
 		if err != nil {
 			return fmt.Errorf("admin: seed platform %s: %w", p.ID, err)

@@ -296,10 +296,7 @@ export function ProviderAccounts({
           renderItem={(account) => (
             <>
               <span className='text-sm font-medium'>
-                {account.alias || account.id}
-              </span>
-              <span className='font-mono text-xs break-all text-muted-foreground'>
-                {account.id}
+                {account.alias || t('upstreams.unnamedAccount')}
               </span>
             </>
           )}
@@ -309,7 +306,7 @@ export function ProviderAccounts({
                 size='sm'
                 variant='outline'
                 aria-label={t('upstreams.moveUpAria', {
-                  id: account.alias || account.id,
+                  id: account.alias || t('upstreams.unnamedAccount'),
                 })}
                 disabled={index === 0}
                 onClick={() => reorder(index, index - 1)}
@@ -320,7 +317,7 @@ export function ProviderAccounts({
                 size='sm'
                 variant='outline'
                 aria-label={t('upstreams.moveDownAria', {
-                  id: account.alias || account.id,
+                  id: account.alias || t('upstreams.unnamedAccount'),
                 })}
                 disabled={index === total - 1}
                 onClick={() => reorder(index, index + 1)}
@@ -374,11 +371,8 @@ export function ProviderAccounts({
                       setPicked(account.id)
                     }}
                   >
-                    {account.alias || account.id}
+                    {account.alias || t('upstreams.unnamedAccount')}
                   </Button>
-                  <span className='font-mono text-xs text-muted-foreground'>
-                    {account.id}
-                  </span>
                 </div>
               </TableCell>
               <TableCell className='text-right font-mono'>
@@ -431,7 +425,7 @@ export function ProviderAccounts({
                       onToggleEnabled(account, checked)
                     }
                     aria-label={t('upstreams.switchAria', {
-                      name: account.alias || account.id,
+                      name: account.alias || t('upstreams.unnamedAccount'),
                     })}
                   />
                 </div>
@@ -501,7 +495,7 @@ export function ProviderAccounts({
                     variant='ghost'
                     size='sm'
                     aria-label={t('upstreams.deleteAccountAria', {
-                      name: account.alias || account.id,
+                      name: account.alias || t('upstreams.unnamedAccount'),
                     })}
                     onClick={() => onDelete(account)}
                   >
@@ -523,7 +517,7 @@ export function ProviderAccounts({
         <p className='text-xs text-muted-foreground'>
           {active
             ? t('upstreams.accountCredentials', {
-                name: active.alias || active.id,
+                name: active.alias || t('upstreams.unnamedAccount'),
               })
             : t('upstreams.noAccountSelected')}
         </p>

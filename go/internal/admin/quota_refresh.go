@@ -242,7 +242,7 @@ func (s *service) refreshQuotaRows(
 		}
 		kind := snapshotKindOf(platform, row)
 		if isVendorHealthKind(kind) {
-			if healthPlugin := findVendorHealthPlugin(lister, kind); healthPlugin != "" {
+			if healthPlugin := findVendorHealthPlugin(lister, row, kind); healthPlugin != "" {
 				scopeRows = append(scopeRows, healthScopeRow{kind: kind, accountID: row.ID})
 				wg.Add(1)
 				sem <- struct{}{}

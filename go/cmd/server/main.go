@@ -149,6 +149,9 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		// host.store host.store; without a store every read misses and the
 		// quota faces collapse to unknown.
 		hostOpts.Store = pluginStoreOf(st)
+		if err := admin.MigrateSplitPluginRows(context.Background(), st); err != nil {
+			log.Warn("plugin split row migration failed", "error", err.Error())
+		}
 		tableStates = pluginTableStates(context.Background(), st)
 		hostOpts.PluginStates = tableStates
 	}
@@ -901,13 +904,15 @@ func pluginConfigGet(st *store.Store) func(ctx context.Context, pluginID, key st
 // declares in configGroups (TS ConfigGroupRule). Plugins absent from this
 // table declare no configGroups (or read no settings) and stay unrestricted.
 var pluginConfigPrefixes = map[string][]string{
-	"minimax":     {"MINIMAX_"},
-	"qoder":       {"QODER_"},
-	"workbuddy":   {"WORKBUDDY_"},
-	"zcode":       {"ZCODE_"},
-	"sensenova":   {"SENSENOVA_"},
-	"intern-ai":   {"INTERN_AI_"},
-	"tokenrhythm": {"TOKENRHYTHM_", "TOKEN_RHYTHM_"},
+	"minimax":          {"MINIMAX_"},
+	"qoder":            {"QODER_"},
+	"qoder-cn":         {"QODER_"},
+	"workbuddy-cn":     {"WORKBUDDY_"},
+	"workbuddy-global": {"WORKBUDDY_"},
+	"zcode":            {"ZCODE_"},
+	"sensenova":        {"SENSENOVA_"},
+	"intern-ai":        {"INTERN_AI_"},
+	"tokenrhythm":      {"TOKENRHYTHM_", "TOKEN_RHYTHM_"},
 }
 
 // pluginConfigExactKeys mirrors the exact-key configGroups declarations

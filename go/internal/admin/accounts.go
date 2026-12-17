@@ -170,15 +170,14 @@ func (s *service) AddAccount(
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: account write face not wired"))
 	}
 	platform := strings.TrimSpace(req.Msg.GetPlatform())
-	preset, isPreset := presetOf(platform)
-	var openRow store.PlatformRowLite
+	_, isPreset := presetOf(platform)
 	var isOpen bool
 	if !isPreset {
-		row, found, err := st.GetPlatform(ctx, platform)
+		_, found, err := st.GetPlatform(ctx, platform)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
-		openRow, isOpen = row, found
+		isOpen = found
 	}
 	if !isPreset && !isOpen {
 		known, err := knownPlatformIDs(ctx, st)
@@ -189,36 +188,22 @@ func (s *service) AddAccount(
 			fmt.Sprintf("no platform %s, known: %s", emptyOr(platform, "(empty)"), strings.Join(known, ", ")))
 	}
 
-	// Same ordering math as TS: existing count drives the default alias
-	// suffix, the lowest current weight drives the new weight.
+	// The new weight slots below the platform's current minimum; the alias stays
+	// exactly what the caller sent (empty means unnamed and can be edited later).
 	rows, err := st.ListProviders(ctx)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	existing := 0
 	lowest := 100
 	for _, r := range rows {
 		if r.Platform != platform {
 			continue
 		}
-		existing++
 		if r.Weight < lowest {
 			lowest = r.Weight
 		}
 	}
-	label := platform
-	if isPreset {
-		label = preset.Label
-	} else if openRow.Label != "" {
-		label = openRow.Label
-	}
 	alias := strings.TrimSpace(req.Msg.GetAlias())
-	if alias == "" {
-		alias = label
-		if existing > 0 {
-			alias = fmt.Sprintf("%s %d", label, existing+1)
-		}
-	}
 	id, err := st.NextAccountID(ctx)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
@@ -1176,7 +1161,7 @@ func (s *service) callPluginCredential(
 	if !ok || caller == nil {
 		return pluginCredentialResult{}, false, nil
 	}
-	pluginID := strings.ToLower(strings.TrimSpace(target.row.Kind))
+	pluginID := resolvePluginID(s.deps.Plugins, target.row, strings.ToLower(strings.TrimSpace(target.row.Kind)))
 	if pluginID == "" {
 		pluginID = target.row.Platform
 	}

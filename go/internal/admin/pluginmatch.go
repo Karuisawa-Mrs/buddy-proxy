@@ -87,7 +87,7 @@ func platformMatchesPlugin(row store.PlatformRow, m pluginrt.Manifest, caps []pl
 	// FORWARD 面：kind 命中插件 kind ∧ 地址命中（defaultBaseUrl 族，
 	// 或行是该插件的预置行 id——预置行 base_url 为空，kind 即地址声明）。
 	if hasForward && m.Kind != "" && row.Kind == m.Kind {
-		if pr, ok := presetOf(row.ID); ok && pr.Kind == m.Kind {
+		if pr, ok := presetOf(row.ID); ok && pr.ID == m.ID && pr.Kind == m.Kind {
 			return true
 		}
 		if m.DefaultBaseURL != "" && baseURLMatches(row.BaseURL, m.DefaultBaseURL) {
@@ -135,13 +135,34 @@ func backfillPlatformPluginIDs(ctx context.Context, st pluginStore, lister Plugi
 		return err
 	}
 	for _, row := range rows {
-		for _, pid := range matchPlatformPlugins(lister, row) {
+		matched := matchPlatformPlugins(lister, row)
+		if _, isPreset := presetOf(row.ID); isPreset {
+			if !sameStringList(row.PluginIDs, matched) {
+				if err := st.SetPlatformPluginIDs(ctx, row.ID, matched); err != nil {
+					return fmt.Errorf("admin: reconcile platform %s plugins: %w", row.ID, err)
+				}
+			}
+			continue
+		}
+		for _, pid := range matched {
 			if err := claimIfMissing(ctx, st, row, pid); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func sameStringList(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // claimIfMissing appends pid to the row's plugin_ids when absent

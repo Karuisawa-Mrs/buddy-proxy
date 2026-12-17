@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import type { ProviderKeyField } from '@/features/accounts/provider-key-fields'
 
 /**
  * 在一个平台下加一个账号。
@@ -91,6 +92,117 @@ export function AddAccountDialog({
           <Button
             disabled={pending}
             onClick={() => onSubmit({ platform, alias: alias.trim() })}
+          >
+            {t('upstreams.add')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * 开放平台新增账号：同一张弹窗里填可选别名与凭据格子，提交时前端按顺序
+ * 调 AddAccount → SetProviderKeys（不新增后端接口）。
+ */
+export function AddAccountKeyDialog({
+  open,
+  platformLabel,
+  fields,
+  onSubmit,
+  onOpenChange,
+  pending,
+}: {
+  open: boolean
+  platformLabel: string
+  fields: ProviderKeyField[]
+  onSubmit: (input: { alias: string; keys: string[] }) => void
+  onOpenChange: (open: boolean) => void
+  pending: boolean
+}) {
+  const { t } = useTranslation()
+  const [alias, setAlias] = useState('')
+  const [values, setValues] = useState<string[]>([])
+
+  const reset = () => {
+    setAlias('')
+    setValues([])
+  }
+  const keys = fields.map((_, index) => values[index] ?? '')
+  const hasKey = keys.some((value) => value.trim() !== '')
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) reset()
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent className='sm:max-w-lg'>
+        <DialogHeader>
+          <DialogTitle className='flex items-center gap-2'>
+            <Plus className='size-4' />
+            {t('upstreams.addAccountTitle')}
+          </DialogTitle>
+          <DialogDescription>
+            {t('upstreams.addAccountDescription', { platform: platformLabel })}
+          </DialogDescription>
+        </DialogHeader>
+        <div className='grid gap-3'>
+          <div className='grid gap-2'>
+            <Label htmlFor='open-account-alias'>
+              {t('upstreams.aliasLabel')}
+            </Label>
+            <Input
+              id='open-account-alias'
+              value={alias}
+              placeholder={t('upstreams.aliasPlaceholder')}
+              onChange={(event) => setAlias(event.target.value)}
+            />
+            <p className='text-xs text-muted-foreground'>
+              {t('upstreams.aliasHint')}
+            </p>
+          </div>
+          {fields.map((field, index) => (
+            <div className='grid gap-2' key={field.id}>
+              <Label htmlFor={`open-account-${field.id}`}>{field.label}</Label>
+              <Input
+                id={`open-account-${field.id}`}
+                type='password'
+                placeholder={field.placeholder}
+                value={values[index] ?? ''}
+                onChange={(event) =>
+                  setValues((prev) => {
+                    const next = [...prev]
+                    next[index] = event.target.value
+                    return next
+                  })
+                }
+                className='font-mono text-xs'
+                autoComplete='off'
+              />
+              {field.hint ? (
+                <p className='text-xs text-muted-foreground'>{field.hint}</p>
+              ) : null}
+            </div>
+          ))}
+        </div>
+        <DialogFooter>
+          <Button
+            variant='outline'
+            onClick={() => {
+              reset()
+              onOpenChange(false)
+            }}
+          >
+            {t('upstreams.cancel')}
+          </Button>
+          <Button
+            disabled={pending || !hasKey}
+            onClick={() =>
+              onSubmit({ alias: alias.trim(), keys })
+            }
           >
             {t('upstreams.add')}
           </Button>

@@ -129,7 +129,7 @@ func TestAnthropicUsageSelection(t *testing.T) {
 		{"zcode platform kind", "", "zcode", dialect.DialectChat, true},
 		{"minimax platform kind", "", "minimax", dialect.DialectChat, true},
 		{"qoder plugin", "qoder", "qoder", dialect.DialectChat, false},
-		{"workbuddy plugin", "workbuddy", "workbuddy", dialect.DialectChat, false},
+		{"workbuddy plugin", "workbuddy-cn", "workbuddy", dialect.DialectChat, false},
 	}
 	for _, tc := range cases {
 		if got := anthropicUsage(tc.pluginID, tc.platformKind, tc.d); got != tc.want {

@@ -112,7 +112,7 @@ func TestRealLoginFlowWorkBuddyLoginTimeoutDefaultsWhenUnset(t *testing.T) {
 	})
 	defer fake.close()
 
-	h := newRealPluginHost(t, "workbuddy", HostOptions{
+	h := newRealPluginHost(t, "workbuddy-cn", HostOptions{
 		AllowInternal: true,
 		Store:         newLoginFlowMemStore(),
 		// WORKBUDDY_LOGIN_TIMEOUT_MS 故意不配：ConfigGet 对它返回 nil。
@@ -122,7 +122,7 @@ func TestRealLoginFlowWorkBuddyLoginTimeoutDefaultsWhenUnset(t *testing.T) {
 		}),
 	})
 	before := time.Now().UnixMilli()
-	raw, err := h.CallForAccount(context.Background(), "workbuddy", "wb-acct", "loginFlow.begin",
+	raw, err := h.CallForAccount(context.Background(), "workbuddy-cn", "wb-acct", "loginFlow.begin",
 		map[string]any{"accountId": "wb-acct", "id": "wb-acct"})
 	if err != nil {
 		t.Fatalf("workbuddy loginFlow.begin: %v", err)
@@ -158,7 +158,7 @@ func cfgNumberBody(t *testing.T, pluginID string) string {
 }
 
 func TestPluginCfgNumberEmptyConfigFallsBackToDefault(t *testing.T) {
-	for _, pluginID := range []string{"minimax", "qoder", "workbuddy", "zcode"} {
+	for _, pluginID := range []string{"minimax", "qoder", "workbuddy-cn", "zcode"} {
 		t.Run(pluginID, func(t *testing.T) {
 			body := cfgNumberBody(t, pluginID)
 			guard := strings.Index(body, `raw === ""`)

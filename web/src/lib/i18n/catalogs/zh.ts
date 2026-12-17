@@ -300,7 +300,8 @@ export const zh = {
   'upstreams.addAccountDescription': '在「{{platform}}」下加一个账号。客户端地址不变。',
   'upstreams.aliasLabel': '别名',
   'upstreams.aliasPlaceholder': '比如 主账号、M plan、租户一',
-  'upstreams.aliasHint': '同一个平台下多个账号靠它分辨，不填会自动命名',
+  'upstreams.aliasHint': '同一个平台下多个账号靠它分辨，不填就留空，之后可以再改。',
+  'upstreams.unnamedAccount': '未命名账号',
   'upstreams.add': '加上',
 
   'upstreams.captchaScriptLoadFail': 'SDK 脚本加载失败',

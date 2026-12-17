@@ -155,6 +155,7 @@ func (o PeriodicOptions) toInternal() periodicOptions {
 		cooldownInterval: o.CooldownInterval,
 	}
 }
+
 type periodicOptions struct {
 	benefitsInterval time.Duration
 	claimInterval    time.Duration
@@ -227,7 +228,7 @@ func (p *periodicRunner) noteFailure(id, message string) {
 	}
 	p.failures[id] = message
 	p.mu.Unlock()
-	slog.Warn("[PERIODIC] "+id+": "+message)
+	slog.Warn("[PERIODIC] " + id + ": " + message)
 }
 
 func (p *periodicRunner) clearFailure(id string) {
@@ -340,9 +341,10 @@ func (p *periodicRunner) refreshStep(ctx context.Context) {
 			continue // 没到临期不换：令牌是一次性的
 		}
 		// 临期：能换的换（钩子面存在时），不能换的只记缺口。
+		pluginID := resolvePluginID(p.svc.deps.Plugins, row, kind)
 		caller, isCaller := p.svc.deps.Plugins.(pluginCaller)
 		checker, isChecker := p.svc.deps.Plugins.(hookChecker)
-		if !isCaller || caller == nil || !isChecker || !checker.HasHook(kind, "refreshSession") {
+		if !isCaller || caller == nil || !isChecker || !checker.HasHook(pluginID, "refreshSession") {
 			if note, gap := refreshGapNotes[kind]; gap {
 				p.noteFailure(row.ID+":refresh", note)
 			} else {
@@ -350,7 +352,7 @@ func (p *periodicRunner) refreshStep(ctx context.Context) {
 			}
 			continue
 		}
-		raw, err := caller.CallForAccount(ctx, kind, row.ID, "refreshSession", map[string]any{
+		raw, err := caller.CallForAccount(ctx, pluginID, row.ID, "refreshSession", map[string]any{
 			"accountId": row.ID,
 			"id":        row.ID,
 			"platform":  row.Platform,
@@ -578,6 +580,7 @@ func (p *periodicRunner) pinNextAccount(ctx context.Context, platform string, ac
 	}
 	return next, nil
 }
+
 // pinnedAccountOf is TS pinnedAccountOf over the persisted pin;
 // "" when nothing is pinned for the platform.
 func (p *periodicRunner) pinnedAccountOf(ctx context.Context, platform string) string {
@@ -650,6 +653,7 @@ func balanceOrderOfWithPin(ctx context.Context, st periodicStore, accountIDs []s
 func orderByBalance(ctx context.Context, st periodicStore, accountIDs []string, pinnedID string) []string {
 	return balanceOrderOfWithPin(ctx, st, accountIDs, pinnedID)
 }
+
 // balanceExpiryOf reads one account's earliest expiring grant moment
 // from its quota snapshot (TS balanceOf: the first balance view's
 // lots, earliest expiresAt > 0; no expiring lot → reaching the

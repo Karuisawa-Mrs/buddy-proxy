@@ -230,10 +230,11 @@ func (s *service) runOneBenefit(ctx context.Context, row store.ProviderRow) bene
 		Report: []string{"未找到登录态"}, At: time.Now().UTC().Format(time.RFC3339),
 	}
 	caller, ok := s.deps.Plugins.(pluginCaller)
-	if !ok || caller == nil || !s.hasPlugin(kindWordOfRow(row)) {
+	pluginID := resolvePluginID(s.deps.Plugins, row, kindWordOfRow(row))
+	if !ok || caller == nil || pluginID == "" {
 		return loadErr
 	}
-	raw, err := caller.CallForAccount(ctx, kindWordOfRow(row), row.ID, "benefits", map[string]any{
+	raw, err := caller.CallForAccount(ctx, pluginID, row.ID, "benefits", map[string]any{
 		"accountId": row.ID, "id": row.ID,
 	})
 	if err != nil {

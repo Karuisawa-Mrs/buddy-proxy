@@ -52,33 +52,23 @@ export const manifest = {
   id: "qoder",
   api: "^1",
   version: "1.0.0",
-  // TS kind.ts kind/label。
+  // 全球区独立插件；中国区在 plugins/qoder-cn。kind/label 照 TS。
   kind: "qoder",
-  label: "Qoder",
+  label: "Qoder（全球区）",
   // TS kind.ts login（device flow：本地挑战 + 轮询，auth/device.ts）。
   login: "device",
   // TS kind.ts inferWith：推理凭据即登录会话（dt- token 本身当 security_oauth_token）。
   inferWith: "session",
-  // TS kind.ts regions：global 与 cn 是两行、两份会话，同一 kind。
-  // 顺序与 TS 一致（["global", "cn"]）。
-  regions: ["global", "cn"],
+  regions: ["global"],
   // TS kind.ts policies。
   policies: ["single", "fallback"],
-  // TS kind.ts baseUrl：inferLegacy 去掉 LEGACY_PATH 后缀；缺省区 global 的
-  // inferLegacy 是 api2.qoder.sh（endpoints.ts QODER_GLOBAL_LEGACY_BASE 默认）。
+  // 全球区 inferLegacy 默认值。
   defaultBaseUrl: "https://api2.qoder.sh",
-  // 本插件实际请求的全部域名（两区端点表并集，TS 出处逐行见下方地址表）：
-  //   授权页     qoder.com / qoder.cn（endpoints.ts site）
-  //   openapi    openapi.qoder.sh / openapi.qoder.com.cn（轮询/刷新/状态/额度/签到）
-  //   推理       api2.qoder.sh / gateway.qoder.com.cn（COSY 端点）
-  // TS 头注提过的 api3.qoder.sh 备选宿主代码从不寻址，不列入。
+  // 全球区实际请求域名；中国区域名在 qoder-cn。
   allowedHosts: [
     "qoder.com",
-    "qoder.cn",
     "openapi.qoder.sh",
-    "openapi.qoder.com.cn",
     "api2.qoder.sh",
-    "gateway.qoder.com.cn",
   ],
   // 面板设置分段规则，原样平移（TS config-group.ts）。
   configGroups: [{ prefix: "QODER_", group: "qoder" }],
@@ -254,8 +244,12 @@ const num = (v) => {
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const strField = (o, k) => (o && typeof o[k] === "string" ? o[k] : "");
 const bareHost = (h) => String(h).replace(/\/+$/, "");
-// TS regionOf 的字面判定：只有 "cn"/"global" 认，其余回落 global（REGION）。
-const regionKeyOf = (region) => (region === "cn" ? "cn" : "global");
+// 每个区域插件实例固定一个区域；qoder-cn 包装入口调用 configureRegion("cn")。
+let pluginRegion = "global";
+export function configureRegion(region) {
+  pluginRegion = region === "cn" ? "cn" : "global";
+}
+const regionKeyOf = (_region) => pluginRegion;
 
 function parseJson(text) {
   try {

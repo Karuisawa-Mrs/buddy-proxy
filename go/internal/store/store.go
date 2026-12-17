@@ -119,7 +119,7 @@ func (s *Store) platformColumns(ctx context.Context) (map[string]bool, error) {
 
 // migratePlatformPluginIDs folds the one-off single-value column into the
 // array column (plugin-enable decisions §2.1/§4.1, storage (a) JSON array):
-// old databases carry platform.plugin_id TEXT ('' = 用户自建行); new ones
+// old databases carry platform.plugin_id TEXT (” = 用户自建行); new ones
 // carry platform.plugin_ids TEXT JSON array (default '[]'). The one-time
 // migration copies each non-empty old value into a one-element JSON array
 // and drops the old column; fresh databases already have the final shape
@@ -849,6 +849,31 @@ func (s *Store) ClaimPlatformPlugin(ctx context.Context, platformID, pluginID st
 		encoded, time.Now().UTC().UnixMilli(), platformID)
 	if err != nil {
 		return fmt.Errorf("store: claim platform %q for plugin %q: %w", platformID, pluginID, err)
+	}
+	return nil
+}
+
+// SetPlatformPluginIDs 整体替换一行平台的 plugin_ids 数组。预置行由
+// 插件播种/倒挂按插件 id 精确重算，旧插件拆区后清掉失效链接。
+func (s *Store) SetPlatformPluginIDs(ctx context.Context, platformID string, pluginIDs []string) error {
+	encoded, err := marshalPluginIDs(pluginIDs)
+	if err != nil {
+		return fmt.Errorf("store: set platform %q plugin ids: %w", platformID, err)
+	}
+	_, err = s.db.ExecContext(ctx,
+		"UPDATE platform SET plugin_ids = ?, updated_at = ? WHERE id = ?",
+		encoded, time.Now().UTC().UnixMilli(), platformID)
+	if err != nil {
+		return fmt.Errorf("store: set platform %q plugin ids: %w", platformID, err)
+	}
+	return nil
+}
+
+// DeletePluginRow 删掉插件表的一行（拆区后旧插件 id 的登记行迁移用）。
+func (s *Store) DeletePluginRow(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM plugin WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("store: delete plugin %q: %w", id, err)
 	}
 	return nil
 }

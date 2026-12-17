@@ -882,6 +882,9 @@ func (h *Host) loadEntry(ctx context.Context, srcPath string, isDir bool, entryP
 	if err := checkManifest(&m, srcPath, isDir); err != nil {
 		return failedEntry(srcPath, isDir, m, err)
 	}
+	if err := validateHookExports(pr, mod.Exports(), m); err != nil {
+		return failedEntry(srcPath, isDir, m, err)
+	}
 	e.plugin.Manifest = m
 	e.plugin.State = StateActive
 	e.caps = capabilitiesOf(mod.Exports())
@@ -895,6 +898,107 @@ func checkManifest(m *Manifest, srcPath string, isDir bool) error {
 		m.ID = fallbackID(srcPath, isDir)
 	}
 	return checkAPIVersion(m.API)
+}
+
+// validateHookExports enforces the hook contract at load time. A plugin that
+// exports a hook with the wrong shape is registered as StateFailed with the
+// concrete reason instead of surfacing "hook not found" from an RPC later.
+func validateHookExports(pr *pooledRuntime, exports []string, m Manifest) error {
+	names := map[string]bool{}
+	for _, n := range exports {
+		names[n] = true
+	}
+	functionHooks := []string{
+		"forward", "forwardStream", "onStreamEnd", "quotaProbe", "health",
+		"models", "benefits", "refreshSession", "catalogRefresh", "claimManual",
+		"__bindHost", "__translateFrame", "conversationIdFor", "buildChatBody",
+	}
+	for _, name := range functionHooks {
+		if !names[name] {
+			continue
+		}
+		v, ok := pr.rt.Export(name)
+		if !ok || !v.IsObject() || !v.AsObject().IsCallable() {
+			return fmt.Errorf("pluginrt: hook %q must be a function", name)
+		}
+	}
+	if names["credential"] {
+		v, ok := pr.rt.Export("credential")
+		if !ok || !v.IsObject() {
+			return fmt.Errorf("pluginrt: hook %q must be an object", "credential")
+		}
+		for _, member := range []string{"test", "refresh"} {
+			mv, err := pr.rt.Get(v, member)
+			if err != nil || mv.IsUndefined() || mv.IsNull() {
+				continue
+			}
+			if !mv.IsObject() || !mv.AsObject().IsCallable() {
+				return fmt.Errorf("pluginrt: hook %q must be a function", "credential."+member)
+			}
+		}
+	}
+	if names["startup"] {
+		v, ok := pr.rt.Export("startup")
+		if !ok || !v.IsObject() {
+			return fmt.Errorf("pluginrt: hook %q must be an object", "startup")
+		}
+		ev, err := pr.rt.Get(v, "ensure")
+		if err != nil || !ev.IsObject() || !ev.AsObject().IsCallable() {
+			return fmt.Errorf("pluginrt: hook %q must be a function", "startup.ensure")
+		}
+	}
+	if names["loginFlow"] {
+		if err := validateLoginFlow(pr, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateLoginFlow(pr *pooledRuntime, m Manifest) error {
+	v, ok := pr.rt.Export("loginFlow")
+	if !ok || !v.IsObject() {
+		return fmt.Errorf("pluginrt: hook %q must be an object", "loginFlow")
+	}
+	methodV, err := pr.rt.Get(v, "method")
+	if err != nil || !methodV.IsString() {
+		return fmt.Errorf("pluginrt: hook %q requires a string method", "loginFlow")
+	}
+	method := strings.TrimSpace(methodV.AsString().GoString())
+	if method == "" {
+		return fmt.Errorf("pluginrt: hook %q requires a string method", "loginFlow")
+	}
+	if declared := strings.TrimSpace(m.Login); declared != "" && declared != method {
+		return fmt.Errorf("pluginrt: manifest login %q does not match loginFlow.method %q", declared, method)
+	}
+	required := []string{"begin", "commit"}
+	switch method {
+	case "password":
+		required = append(required, "submit")
+	case "device", "browser":
+		required = append(required, "poll")
+	case "token":
+		required = append(required, "importToken")
+	case "code":
+		required = append(required, "exchangeCode")
+	}
+	requiredSet := map[string]bool{}
+	for _, member := range required {
+		requiredSet[member] = true
+	}
+	for _, member := range []string{"begin", "poll", "submit", "commit", "exchangeCode", "importToken"} {
+		mv, err := pr.rt.Get(v, member)
+		if err != nil || mv.IsUndefined() || mv.IsNull() {
+			if requiredSet[member] {
+				return fmt.Errorf("pluginrt: loginFlow (method %s) missing required hook %q", method, member)
+			}
+			continue
+		}
+		if !mv.IsObject() || !mv.AsObject().IsCallable() {
+			return fmt.Errorf("pluginrt: loginFlow hook %q must be a function", member)
+		}
+	}
+	return nil
 }
 
 func checkAPIVersion(api string) error {

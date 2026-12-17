@@ -120,7 +120,7 @@ func vendorHealthSnapshots(body []byte) map[string]map[string]any {
 	for _, p := range []struct{ platform, account string }{
 		{"minimax", "minimax-acct"},
 		{"qoder", "qoder-acct"},
-		{"workbuddy", "workbuddy-acct"},
+		{"workbuddy-cn", "workbuddy-cn-acct"},
 		{"zcode", "zcode-acct"},
 	} {
 		up, _ := ups[p.platform].(map[string]any)
@@ -169,16 +169,16 @@ func TestE2EVendorHealthSnapshotsFromRealPlugins(t *testing.T) {
 	e2eSeedPlatforms(t, dataDir, []e2ePlatform{
 		{id: "minimax", label: "MiniMax Code", kind: "minimax", baseURL: up.URL(), models: `{"items":["MiniMax-M3"]}`},
 		{id: "qoder", label: "Qoder", kind: "qoder", baseURL: up.URL(), models: `{"items":["qoder-model"]}`},
-		{id: "workbuddy", label: "WorkBuddy", kind: "workbuddy", baseURL: up.URL(), models: `{"items":["workbuddy-model"]}`},
+		{id: "workbuddy-cn", label: "WorkBuddy", kind: "workbuddy", baseURL: up.URL(), models: `{"items":["workbuddy-model"]}`},
 		{id: "zcode", label: "ZCode", kind: "zcode", baseURL: up.URL(), models: `{"items":["GLM-5.3"]}`},
 	}, func(ctx context.Context, st *store.Store) {
 		pluginCfgSeedActivePlugin(t, ctx, st, "minimax", "minimax")
 		pluginCfgSeedActivePlugin(t, ctx, st, "qoder", "qoder")
-		pluginCfgSeedActivePlugin(t, ctx, st, "workbuddy", "workbuddy")
+		pluginCfgSeedActivePlugin(t, ctx, st, "workbuddy-cn", "workbuddy")
 		pluginCfgSeedActivePlugin(t, ctx, st, "zcode", "zcode")
 		pluginCfgSeedSession(t, ctx, st, "minimax-acct", minimaxSession)
 		pluginCfgSeedSession(t, ctx, st, "qoder-acct", qoderSession)
-		pluginCfgSeedSession(t, ctx, st, "workbuddy-acct", workbuddySession)
+		pluginCfgSeedSession(t, ctx, st, "workbuddy-cn-acct", workbuddySession)
 		pluginCfgSeedSession(t, ctx, st, "zcode-acct", zcodeSession)
 		// zcode claim snapshot: host.store.get("claim:zcode:<acct>") maps to
 		// cache row "<acct>:claim:zcode:<acct>".
@@ -281,7 +281,7 @@ func TestE2EVendorHealthSnapshotsFromRealPlugins(t *testing.T) {
 		},
 		{
 			name:     "workbuddy",
-			platform: "workbuddy",
+			platform: "workbuddy-cn",
 			wantKeys: []string{"credits", "resources"},
 			checkShape: func(t *testing.T, snap map[string]any) {
 				t.Helper()
@@ -370,7 +370,7 @@ func TestE2EVendorHealthSnapshotsFromRealPlugins(t *testing.T) {
 	}
 
 	// Derived quota:<accountId> cache rows (written after the snapshot commit).
-	for _, acct := range []string{"minimax-acct", "qoder-acct", "workbuddy-acct", "zcode-acct"} {
+	for _, acct := range []string{"minimax-acct", "qoder-acct", "workbuddy-cn-acct", "zcode-acct"} {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			var found bool

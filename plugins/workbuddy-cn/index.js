@@ -40,33 +40,23 @@
 //                               （宿主已剥 data: 前缀，ginm.go streamFrameOf），逐帧译成 ir 事件 JSON emit。
 // 两面共用同一份 OpenAI chunk → ir 事件译法（与 go/internal/dialect/chat.go 的流式译法对齐）。
 export const manifest = {
-  id: "workbuddy",
+  id: "workbuddy-cn",
   api: "^1",
   version: "1.0.0",
-  // TS kind.ts workbuddyKind.kind/label。
+  // WorkBuddy（中国区）独立插件；国际区在 plugins/workbuddy-global。
   kind: "workbuddy",
-  label: "WorkBuddy",
+  label: "WorkBuddy（中国区）",
   // TS kind.ts login（浏览器登录，auth/login.ts workbuddyLoginFlow.method）。
   login: "browser",
   // TS kind.ts inferWith：推理凭据即登录会话（access token 本身）。
   inferWith: "session",
+  regions: ["cn"],
   // TS kind.ts policies。
   policies: ["single", "fallback"],
-  // TS kind.ts baseUrl() = ENDPOINTS[regionFrom(行.region)].base；无行时 regionFrom
-  // 默认 cn（auth/session.ts regionFrom），故默认 cn 区 base（auth/endpoints.ts cn.base）。
   defaultBaseUrl: "https://www.workbuddy.cn",
-  // 本插件实际请求的全部域名（TS 出处逐行见下方地址表）：
-  //   登录/刷新/base   www.workbuddy.cn / www.workbuddy.ai（auth/endpoints.ts ENDPOINTS.*.base）
-  //   页面 origin      www.codebuddy.cn / www.codebuddy.ai（ENDPOINTS.*.origin；TS 定义了
-  //                    但全程未发，见偏离条 17——只声明不发头）
-  //   推理/账号 API    chatBase/apiBase 落在 session.domain（登录回的账号域名，常态即上面
-  //                    两个 www.workbuddy.* 域；WORKBUDDY_CHAT_BASE 覆写指向的假上游域名
-  //                    是宿主配置面，不在此列）
   allowedHosts: [
     "www.workbuddy.cn",
-    "www.workbuddy.ai",
     "www.codebuddy.cn",
-    "www.codebuddy.ai",
   ],
   // 面板设置分段规则，原样平移（TS config-group.ts:7）。
   configGroups: [{ prefix: "WORKBUDDY_", group: "workbuddy" }],
@@ -284,8 +274,12 @@ const num = (v) => {
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const strField = (o, k) => (o && typeof o[k] === "string" ? o[k] : "");
 const bareHost = (h) => String(h).replace(/\/+$/, "");
-// TS auth/session.ts regionFrom：字面 "global" 才落国际区，大写敏感。
-const regionFrom = (region) => (region === "global" ? "global" : "cn");
+// 每个区域插件实例固定一个区域；workbuddy-global 包装入口调用 configureRegion("global")。
+let pluginRegion = "cn";
+export function configureRegion(region) {
+  pluginRegion = region === "global" ? "global" : "cn";
+}
+const regionFrom = (_region) => pluginRegion;
 
 // TS identity.ts DEFAULT_SYSTEM：官方客户端的开场白逐字形。
 const DEFAULT_SYSTEM = "You are CodeBuddy Code.";
@@ -809,7 +803,7 @@ function credentialOf(host, session) {
     expiresAtMs: num(session.expiresAtMs),
     remainingMs,
     status: remainingMs > 0 ? "authenticated" : "expired",
-    region: String(session.region ?? "cn"),
+    region: String(session.region ?? pluginRegion),
     loginAtMs: num(session.loginAtMs),
     refreshExpiresAtMs: num(session.refreshExpiresAtMs),
     refreshedAtMs: num(session.refreshedAtMs),
@@ -1523,7 +1517,7 @@ export async function catalogRefresh(arg1, arg2) {
 // region 只从 accountRef.region 读，同步面读不到 store 水合，见偏离条 7）。
 export function models(accountRef) {
   const region =
-    typeof accountRef === "object" && accountRef !== null ? regionFrom(accountRef.region) : "cn";
+    typeof accountRef === "object" && accountRef !== null ? regionFrom(accountRef.region) : pluginRegion;
   return catalogModelsOf(publishListOf(region));
 }
 function catalogModelOf(region, modelId) {

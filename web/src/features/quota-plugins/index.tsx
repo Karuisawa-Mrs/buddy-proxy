@@ -269,7 +269,7 @@ export function QuotaPluginsPage() {
                                   login.start({
                                     upstreamId: upstream.id,
                                     id: account.id,
-                                    label: account.alias || account.id,
+                                    label: account.alias || t('upstreams.unnamedAccount'),
                                   })
                                 }
                                 onDelete={(account) => setDeleteTarget(account)}
@@ -302,7 +302,7 @@ export function QuotaPluginsPage() {
                                       {
                                         description: t(
                                           'quotaPlugins.accountNotInList',
-                                          { id: account.id }
+                                          { id: account.alias || t('upstreams.unnamedAccount') }
                                         ),
                                       }
                                     )
@@ -368,7 +368,7 @@ export function QuotaPluginsPage() {
             <AlertDialogTitle>
               {t('quotaPlugins.deleteTitle', {
                 name: deleteTarget
-                  ? deleteTarget.alias || deleteTarget.id
+                  ? deleteTarget.alias || t('upstreams.unnamedAccount')
                   : '',
               })}
             </AlertDialogTitle>

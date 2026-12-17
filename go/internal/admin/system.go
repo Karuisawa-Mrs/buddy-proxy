@@ -157,56 +157,34 @@ func groupOfKey(key string) string {
 // 现行声明里只有 TOKENRHYTHM 一条，而本面 16 项无人命中，
 // 落点见交付报告「未落地的形状预留」）。
 type pluginConfigRule struct {
-	Prefix   string
-	PluginID string
+	Prefix    string
+	PluginIDs []string
 }
 
-// configPluginIDOf 是设置项归属的唯一判定（派单第 2 条）：
-//   - QODER_ 前缀 → qoder 插件。判据来源不是键名前缀猜测，而是各插件
-//     manifest 的 configGroups 声明（plugins/qoder/index.js 平移自
-//     TS lib/qoder/config-group.ts：[{prefix:"QODER_",group:"qoder"}]；
-//     minimax/workbuddy/zcode 等同形声明一并抄在下方表里）。声明显式
-//     写在本函数旁的表里，改声明须改此处——这是 Go 侧 configGroups
-//     的登记处（TS 是 registeredPlatformPlugins 的 configGroups 汇集）。
-//   - BENEFITS_ 前缀 → 该项归 BENEFITS 能力插件名下。BENEFITS_DISABLED /
-//     BENEFITS_INTERVAL_MS 是全局签到开关（TS lib/runtime/benefits.ts
-//     的 benefitUpstreams 与 periodic 调度读它，不属任何单一 kind），
-//     设计增补定「签到类设置项归 BENEFITS 插件名下」：谁有 benefits
-//     能力且启用中，这两项就挂谁名下；多个 BENEFITS 插件同时启用时
-//     取第一个（登记序）——项只回一次，归属不猜第二个。没有任何
-//     BENEFITS 插件启用时回空加标记走 benefits 能力门（见
-//     configPluginIDForRules 的第二返回值）。
-//
-// 返回 (pluginID, needsBenefits)。pluginID 非空 = 归该插件；
-// needsBenefits=true 且 pluginID 空 = BENEFITS_ 项暂无启用中的归属。
-func configPluginIDOf(key string) (string, bool) {
+func configPluginIDsOf(key string) ([]string, bool) {
 	if strings.HasPrefix(key, "BENEFITS_") {
-		return "", true
+		return nil, true
 	}
 	for _, r := range pluginConfigRules {
 		if strings.HasPrefix(key, r.Prefix) {
-			return r.PluginID, false
+			return r.PluginIDs, false
 		}
 	}
-	return "", false
+	return nil, false
 }
 
 // pluginConfigRules 抄现行插件 manifest 的 configGroups 前缀声明
-// （TS lib/<kind>/config-group.ts 原样平移，plugins/*/index.js 同源）：
-// minimax/minimax、qoder/QODER_、workbuddy/WORKBUDDY_、zcode/ZCODE_、
-// sensenova/SENSENOVA_、intern-ai/INTERN_AI_、tokenrhythm（TOKENRHYTHM_/
-// TOKEN_RHYTHM_ 前缀 + TOKENRHYTHM 精确键，exact 腿未落，见上）。
-// 本面 16 项里只有 QODER_* 命中；其余条目是声明登记，面板项扩面时
-// 自动生效，不必重抄。
+// （TS lib/<kind>/config-group.ts 原样平移，plugins/*/index.js 同源）。
+// 区域拆分的插件共享同一个前缀规则，归任一所属插件启用时即显示。
 var pluginConfigRules = []pluginConfigRule{
-	{Prefix: "MINIMAX_", PluginID: "minimax"},
-	{Prefix: "QODER_", PluginID: "qoder"},
-	{Prefix: "WORKBUDDY_", PluginID: "workbuddy"},
-	{Prefix: "ZCODE_", PluginID: "zcode"},
-	{Prefix: "SENSENOVA_", PluginID: "sensenova"},
-	{Prefix: "INTERN_AI_", PluginID: "intern-ai"},
-	{Prefix: "TOKENRHYTHM_", PluginID: "tokenrhythm"},
-	{Prefix: "TOKEN_RHYTHM_", PluginID: "tokenrhythm"},
+	{Prefix: "MINIMAX_", PluginIDs: []string{"minimax"}},
+	{Prefix: "QODER_", PluginIDs: []string{"qoder", "qoder-cn"}},
+	{Prefix: "WORKBUDDY_", PluginIDs: []string{"workbuddy-cn", "workbuddy-global"}},
+	{Prefix: "ZCODE_", PluginIDs: []string{"zcode"}},
+	{Prefix: "SENSENOVA_", PluginIDs: []string{"sensenova"}},
+	{Prefix: "INTERN_AI_", PluginIDs: []string{"intern-ai"}},
+	{Prefix: "TOKENRHYTHM_", PluginIDs: []string{"tokenrhythm"}},
+	{Prefix: "TOKEN_RHYTHM_", PluginIDs: []string{"tokenrhythm"}},
 }
 
 // configPluginIDForRules 在登记态快照上解出 BENEFITS_ 项的归属：
@@ -357,14 +335,21 @@ func (s *service) ListConfig(
 		// BENEFITS_ 项归当前启用中的 BENEFITS 插件，没有则整组不回。
 		// 平台固定项（pluginID 空且非 BENEFITS）照回。过滤条件即验收
 		// 变异点：删掉下面这段 → 冷启动全回、停用不消失（①③ 红）。
-		ownerID, needsBenefits := configPluginIDOf(def.Key)
+		ownerIDs, needsBenefits := configPluginIDsOf(def.Key)
 		if needsBenefits {
 			if benefitsOwner == "" {
 				continue
 			}
-			ownerID = benefitsOwner
+			ownerIDs = []string{benefitsOwner}
 		}
-		if ownerID != "" && pluginStates[ownerID] != "active" {
+		ownerID := ""
+		for _, id := range ownerIDs {
+			if pluginStates[id] == "active" {
+				ownerID = id
+				break
+			}
+		}
+		if len(ownerIDs) > 0 && ownerID == "" {
 			continue
 		}
 		raw, source := resolveSetting(def, overrides)
@@ -550,12 +535,12 @@ func (s *service) GetSystemStatus(
 		return nil, err
 	}
 	return connect.NewResponse(&adminv1.GetSystemStatusResponse{
-		Version: serviceVersion(),
-		Upstreams: upstreams.Msg.GetUpstreams(),
-		PendingRestart: pendingRestartOf(ctx, st),
-		UptimeSec: int64(time.Since(processStartTime).Seconds()),
+		Version:             serviceVersion(),
+		Upstreams:           upstreams.Msg.GetUpstreams(),
+		PendingRestart:      pendingRestartOf(ctx, st),
+		UptimeSec:           int64(time.Since(processStartTime).Seconds()),
 		PublishedModelCount: published,
-		AdminTokenSet: os.Getenv("FACADE_ADMIN_TOKEN") != "" || os.Getenv("ADMIN_TOKEN") != "",
+		AdminTokenSet:       os.Getenv("FACADE_ADMIN_TOKEN") != "" || os.Getenv("ADMIN_TOKEN") != "",
 	}), nil
 }
 
