@@ -109,6 +109,9 @@ type PluginHost interface {
 	// (the plugin fetches upstream itself); ErrHookMissing when
 	// the plugin exports no forward.
 	CallForward(ctx context.Context, pluginID string, reqJSON []byte, sink func(ir.Event) error) (int, error)
+	// CallForwardResult is CallForward plus the complete return reply
+	// (status, queued, upstreamError facts).
+	CallForwardResult(ctx context.Context, pluginID string, reqJSON []byte, sink func(ir.Event) error) (pluginrt.ForwardResult, error)
 	// HasHook probes a plugin's static export list without
 	// running anything (forward-existence decides UsePlugin).
 	HasHook(pluginID, hook string) bool
@@ -1166,6 +1169,25 @@ func (p *Pipe) pluginFetch(ctx context.Context, req *ir.Request, up Upstream, pl
 	return resp, nil
 }
 
+// pluginReplyFailure turns a forward hook's declarative failure reply into
+// the KError event the HTTP layer classifies. A queued:true reply is the
+// upstream queue answer (client/usage 429, health "queued"); an upstreamError
+// object keeps the reply's own upstream status/code/message (a 200 business
+// error envelope stays 200 as upstream_status while the attempt fails 502).
+func pluginReplyFailure(res pluginrt.ForwardResult) (ir.Event, bool) {
+	if res.Queued {
+		msg := strings.TrimSpace(res.UpstreamMessage)
+		if msg == "" {
+			msg = "model queued"
+		}
+		return ir.Event{Kind: ir.KError, Code: "queued", Status: 429, Text: msg}, true
+	}
+	if res.HasUpstreamError {
+		return ir.Event{Kind: ir.KError, Code: res.UpstreamCode, Status: res.UpstreamStatus, Text: res.UpstreamMessage}, true
+	}
+	return ir.Event{}, false
+}
+
 // ForwardViaPlugin is the non-streaming plugin path: decode ->
 // plugin reqJSON -> a forward-exporting plugin self-fetches the
 // whole request (GAP-1); without a forward export the host
@@ -1216,12 +1238,15 @@ func (p *Pipe) ForwardViaPlugin(ctx context.Context, clientDialect dialect.Diale
 	// reached by execution, kept as the race-free fallback.
 	if p.Host.HasHook(pluginID, "forward") {
 		fwdSink := func(ev ir.Event) error { events = append(events, ev); return nil }
-		fstatus, ferr := p.Host.CallForward(callCtx, pluginID, reqJSON, fwdSink)
+		fres, ferr := p.Host.CallForwardResult(callCtx, pluginID, reqJSON, fwdSink)
 		if ferr == nil {
-			return fstatus, events, diags, nil
+			if ev, failed := pluginReplyFailure(fres); failed {
+				events = append(events, ev)
+			}
+			return fres.Status, events, diags, nil
 		}
 		if !errors.Is(ferr, pluginrt.ErrHookMissing) {
-			return fstatus, nil, diags, fmt.Errorf("pipeline: plugin %q forward: %w", pluginID, ferr)
+			return fres.Status, nil, diags, fmt.Errorf("pipeline: plugin %q forward: %w", pluginID, ferr)
 		}
 		// Export vanished between probe and call (reload): fall
 		// through to the frame surface below.
@@ -1293,12 +1318,17 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 				return 0, diags, err
 			}
 		}
-		fstatus, ferr := p.Host.CallForward(callCtx, pluginID, reqJSON, sink)
+		fres, ferr := p.Host.CallForwardResult(callCtx, pluginID, reqJSON, sink)
 		if ferr == nil {
-			return fstatus, diags, nil
+			if ev, failed := pluginReplyFailure(fres); failed {
+				if serr := sink(ev); serr != nil {
+					return fres.Status, diags, serr
+				}
+			}
+			return fres.Status, diags, nil
 		}
 		if !errors.Is(ferr, pluginrt.ErrHookMissing) {
-			return fstatus, diags, fmt.Errorf("pipeline: plugin %q forward: %w", pluginID, ferr)
+			return fres.Status, diags, fmt.Errorf("pipeline: plugin %q forward: %w", pluginID, ferr)
 		}
 		// Export vanished between probe and call (reload): fall
 		// through to the frame surface below. The synth was

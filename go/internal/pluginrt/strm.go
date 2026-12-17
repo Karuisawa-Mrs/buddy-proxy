@@ -48,6 +48,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moejs"
@@ -446,10 +447,10 @@ func (h *Host) HasHook(pluginID, hook string) bool {
 //	    CallStream passes to forwardStream per frame).
 //	  - emit(eventJSON) hands one translated event back to the
 //	    host, exactly as in CallStream — the same emit function is
-//	    also installed as host.<MASKED_USER_ID_001>eam.emit for the duration of
-//	    the call, and events decode through the same <MASKED_USER_ID_001>eamState
-//	    path (malformed event = ErrBadEventFrame, sink error stops
-//	    the call and bubbles verbatim).
+//	    also installed as host.stream.emit for the duration of the
+//	    call, and events decode through the same streamState path
+//	    (malformed event = ErrBadEventFrame, sink error stops the
+//	    call and bubbles verbatim).
 //	  - The hook's return value is read for its {status} field
 //	    (the plugins' documented {status, upstreamMaxTokens,
 //	    upstreamError?} reply); a missing/unparseable status reads
@@ -460,13 +461,43 @@ func (h *Host) HasHook(pluginID, hook string) bool {
 //	    under one CallTimeout window (forward does its own fetch
 //	    internally, so per-frame windows make no sense here).
 //
-// No forward export: ErrHookMissing (wrapped) — never silent, so
-// the caller can degrade to forwardStream deliberately. The
-// account for host.store comes from WithAccount(ctx), as with
-// CallStream.
+// CallForward is the status-only compatibility wrapper; CallForwardResult
+// returns the complete ForwardResult reply.
+//
+// No forward export: ErrHookMissing (wrapped) — never silent, so the
+// caller can degrade to forwardStream deliberately. The account for
+// host.store comes from WithAccount(ctx), as with CallStream.
 func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte, sink func(ir.Event) error) (int, error) {
+	res, err := h.CallForwardResult(ctx, pluginID, reqJSON, sink)
+	if err != nil {
+		return 0, err
+	}
+	return res.Status, nil
+}
+
+// ForwardResult is the complete return reply of a plugin's forward hook:
+// {status?, queued?, upstreamError?: {status?, message?, businessCode?}}.
+// Plugins that self-fetch upstream sometimes report a queue or an upstream
+// error declaratively in the return object without emitting a KError event;
+// these fields carry that fact so the pipeline can normalize it instead of
+// losing it to the status-only legacy surface.
+type ForwardResult struct {
+	Status          int
+	Queued          bool
+	UpstreamStatus  int
+	UpstreamCode    string
+	UpstreamMessage string
+	// HasUpstreamError distinguishes an absent upstreamError from one that
+	// carries only a code/message (or a 200 business-error envelope).
+	HasUpstreamError bool
+}
+
+// CallForwardResult runs the forward hook and reads its complete return
+// reply. Status defaults to 200 (the emitted events are the reply payload);
+// queued and the upstreamError object are read when present.
+func (h *Host) CallForwardResult(ctx context.Context, pluginID string, reqJSON []byte, sink func(ir.Event) error) (ForwardResult, error) {
 	if sink == nil {
-		return 0, errors.New("pluginrt: CallForward: nil sink")
+		return ForwardResult{}, errors.New("pluginrt: CallForward: nil sink")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -475,17 +506,17 @@ func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte,
 	e, ok := h.byID[pluginID]
 	h.mu.RUnlock()
 	if !ok {
-		return 0, fmt.Errorf("%w: %q", ErrPluginNotFound, pluginID)
+		return ForwardResult{}, fmt.Errorf("%w: %q", ErrPluginNotFound, pluginID)
 	}
 	if e.state() != StateActive {
 		if e.plugin.Err != nil {
-			return 0, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.state(), e.plugin.Err)
+			return ForwardResult{}, fmt.Errorf("pluginrt: plugin %q is %s: %w", pluginID, e.state(), e.plugin.Err)
 		}
-		return 0, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.state())
+		return ForwardResult{}, fmt.Errorf("pluginrt: plugin %q is %s", pluginID, e.state())
 	}
 	hk, err := e.mod.Hook("forward")
 	if err != nil {
-		return 0, fmt.Errorf("%w: plugin %q hook %q: %v", ErrHookMissing, pluginID, "forward", err)
+		return ForwardResult{}, fmt.Errorf("%w: plugin %q hook %q: %v", ErrHookMissing, pluginID, "forward", err)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, h.callTimeout())
@@ -493,7 +524,7 @@ func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte,
 
 	pr, err := h.checkout(callCtx, e)
 	if err != nil {
-		return 0, fmt.Errorf("pluginrt: plugin %q runtime: %w", pluginID, err)
+		return ForwardResult{}, fmt.Errorf("pluginrt: plugin %q runtime: %w", pluginID, err)
 	}
 	pr.holder.ctx = callCtx
 	pr.holder.accountID = accountFromContext(ctx)
@@ -506,11 +537,11 @@ func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte,
 	merged["stream"] = map[string]any{"emit": emitVal}
 	if err := pr.rt.SetGlobal("host", merged); err != nil {
 		h.returnRuntime(pr, true)
-		return 0, fmt.Errorf("pluginrt: plugin %q forward: install host.stream: %w", pluginID, err)
+		return ForwardResult{}, fmt.Errorf("pluginrt: plugin %q forward: install host.stream: %w", pluginID, err)
 	}
-	finish := func(discard bool, status int, ferr error) (int, error) {
+	finish := func(discard bool, out ForwardResult, ferr error) (ForwardResult, error) {
 		h.finishStream(pr, st, discard)
-		return status, ferr
+		return out, ferr
 	}
 
 	var reqVal moejs.Value
@@ -519,7 +550,7 @@ func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte,
 	} else {
 		v, perr := pr.rt.ParseJSON(reqJSON)
 		if perr != nil {
-			return finish(false, 0, fmt.Errorf("pluginrt: plugin %q forward: req: %w", pluginID, perr))
+			return finish(false, ForwardResult{}, fmt.Errorf("pluginrt: plugin %q forward: req: %w", pluginID, perr))
 		}
 		reqVal = v
 	}
@@ -530,31 +561,79 @@ func (h *Host) CallForward(ctx context.Context, pluginID string, reqJSON []byte,
 	if err != nil {
 		h.finishStream(pr, st, discardAfter(err))
 		if st.fatal != nil {
-			return 0, st.fatal
+			return ForwardResult{}, st.fatal
 		}
-		return 0, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "forward", err)
+		return ForwardResult{}, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "forward", err)
 	}
 	if st.fatal != nil {
-		return finish(false, 0, st.fatal)
+		return finish(false, ForwardResult{}, st.fatal)
 	}
 	if pstate, result, isPromise := moejs.PromiseResult(res); isPromise {
 		switch pstate {
 		case moejs.PromiseFulfilled:
 			res = result
 		case moejs.PromiseRejected:
-			return finish(false, 0, fmt.Errorf("pluginrt: plugin %q hook %q rejected: %s",
+			return finish(false, ForwardResult{}, fmt.Errorf("pluginrt: plugin %q hook %q rejected: %s",
 				pluginID, "forward", rejectReason(pr.rt, result)))
 		default:
-			return finish(true, 0, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "forward", ErrHookPending))
+			return finish(true, ForwardResult{}, fmt.Errorf("pluginrt: plugin %q hook %q: %w", pluginID, "forward", ErrHookPending))
 		}
 	}
-	status := 200
+	out := ForwardResult{Status: 200}
 	if res.IsObject() {
-		if v, gerr := pr.rt.Get(res, "status"); gerr == nil && v.IsNumber() {
-			if n := v.AsNumber(); n > 0 {
-				status = int(n)
-			}
+		readForwardReply(pr.rt, res, &out)
+	}
+	return finish(false, out, nil)
+}
+
+// readForwardReply fills out from the plugin forward hook's return object:
+// status (default 200), queued bool, and the upstreamError object's
+// status/message plus businessCode (falling back to a legacy string code).
+func readForwardReply(rt *moejs.Runtime, res moejs.Value, out *ForwardResult) {
+	if v, err := rt.Get(res, "status"); err == nil && v.IsNumber() {
+		if n := v.AsNumber(); n > 0 {
+			out.Status = int(n)
 		}
 	}
-	return finish(false, status, nil)
+	if v, err := rt.Get(res, "queued"); err == nil && v.IsBool() {
+		out.Queued = v.AsBool()
+	}
+	ue, err := rt.Get(res, "upstreamError")
+	if err != nil || !ue.IsObject() {
+		return
+	}
+	out.HasUpstreamError = true
+	if v, err := rt.Get(ue, "status"); err == nil && v.IsNumber() {
+		if n := v.AsNumber(); n > 0 {
+			out.UpstreamStatus = int(n)
+		}
+	}
+	if v, err := rt.Get(ue, "message"); err == nil && v.IsString() {
+		out.UpstreamMessage = v.AsString().GoString()
+	}
+	code := ""
+	if v, err := rt.Get(ue, "businessCode"); err == nil {
+		code = scalarText(v)
+	}
+	if code == "" {
+		if v, err := rt.Get(ue, "code"); err == nil {
+			code = scalarText(v)
+		}
+	}
+	out.UpstreamCode = code
+}
+
+func scalarText(v moejs.Value) string {
+	switch {
+	case v.IsString():
+		return strings.TrimSpace(v.AsString().GoString())
+	case v.IsNumber():
+		n := v.AsNumber()
+		if n == float64(int64(n)) {
+			return strconv.FormatInt(int64(n), 10)
+		}
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	default:
+		return ""
+	}
 }
