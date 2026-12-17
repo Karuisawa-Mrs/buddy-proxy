@@ -433,7 +433,7 @@ func TestOpencodeGoAdminLoginDeviceFlowThroughPlatformPlugin(t *testing.T) {
 	fake := newLoginTestFake(func(r loginTestReq) (int, string) {
 		switch r.Path {
 		case "/console/auth/device/code":
-			return 200, `{"device_code":"og-dev-1","user_code":"OG-CODE-1","verification_uri":"https://opencode.ai/device","verification_uri_complete":"https://opencode.ai/device?code=OG-CODE-1","expires_in":300,"interval":5}`
+			return 200, `{"device_code":"og-dev-1","user_code":"OG-CODE-1","verification_uri_complete":"/console/device?user_code=OG-CODE-1&client_id=opencode-cli","expires_in":300,"interval":5}`
 		case "/console/auth/device/token":
 			if approved.Load() == 1 {
 				return 200, `{"access_token":"og-at-not-real","refresh_token":"og-rt-not-real","expires_in":3600,"org_id":"org-not-real"}` // privacy:allow — 编造的样例
@@ -485,6 +485,9 @@ func TestOpencodeGoAdminLoginDeviceFlowThroughPlatformPlugin(t *testing.T) {
 	sess := begin.Msg.GetSession()
 	if sess.GetMethod() != "device" || sess.GetStatus() != "pending" || sess.GetUserCode() != "OG-CODE-1" {
 		t.Fatalf("opencode-go begin session = %+v, want pending device OG-CODE-1", sess)
+	}
+	if got := sess.GetAuthorizationUrl(); got != "https://opencode.ai/console/device?user_code=OG-CODE-1&client_id=opencode-cli" {
+		t.Fatalf("opencode-go authorizationUrl = %q, want absolute opencode.ai URL", got)
 	}
 	pending, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
 	if err != nil {

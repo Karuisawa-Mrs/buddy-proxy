@@ -123,6 +123,25 @@ test("① begin 回 user_code/verification_uri", async () => {
   assert.equal(seen[0].init.headers["User-Agent"], "opencode/cli");
 });
 
+test("① b 相对 verification_uri_complete 规范化为 opencode.ai 绝对地址", async () => {
+  const host = stubHost({
+    fetchImpl: async () =>
+      json(200, {
+        device_code: "dev-rel",
+        user_code: "ABCD-1234",
+        verification_uri_complete: "/console/device?user_code=ABCD-1234&client_id=opencode-cli",
+        expires_in: 600,
+        interval: 5,
+      }),
+  });
+  __bindHost(host);
+  const ticket = await loginFlow.begin(host, { accountId: ACCOUNT_ID });
+  assert.equal(
+    ticket.authorizationUrl,
+    "https://opencode.ai/console/device?user_code=ABCD-1234&client_id=opencode-cli"
+  );
+});
+
 test("② poll pending 回等待、success 落会话格", async () => {
   const store = new Map();
   let pollCalls = 0;

@@ -311,6 +311,14 @@ async function postForm(host, url, values) {
 // OAuth Device Grant（设计 3.6 实测形状；loginFlow 三步照 minimax 先例）
 // ---------------------------------------------------------------------------
 
+// 上游可能回相对地址（如 /console/device?...）；面板里的 <a href> 会把它
+// 拼到网关自己的 origin 上。一律以 device/code 端点所在 origin 解析成绝对 URL。
+function absoluteVerificationUri(raw) {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return "";
+  return new URL(s, DEVICE_CODE_URL).toString();
+}
+
 // 3.6：begin POST /console/auth/device/code
 // {client_id:"opencode-cli", supports_org_scope:true} →
 // {device_code, user_code, verification_uri_complete, expires_in, interval}。
@@ -323,9 +331,10 @@ async function startDeviceAuthorization(host) {
   const body = r.body;
   const userCode = typeof body.user_code === "string" ? body.user_code : "";
   const deviceCode = typeof body.device_code === "string" ? body.device_code : "";
-  const verificationUri =
+  const verificationUri = absoluteVerificationUri(
     (typeof body.verification_uri === "string" ? body.verification_uri : "") ||
-    (typeof body.verification_uri_complete === "string" ? body.verification_uri_complete : "");
+      (typeof body.verification_uri_complete === "string" ? body.verification_uri_complete : "")
+  );
   const expiresInSec = typeof body.expires_in === "number" ? body.expires_in : DEFAULT_EXPIRES_IN_SEC;
   const intervalSec = typeof body.interval === "number" ? body.interval : DEFAULT_POLL_INTERVAL_MS / 1000;
   if (!deviceCode || !userCode || !verificationUri) {
@@ -336,7 +345,7 @@ async function startDeviceAuthorization(host) {
     userCode,
     verificationUri,
     ...(typeof body.verification_uri_complete === "string"
-      ? { verificationUriComplete: body.verification_uri_complete }
+      ? { verificationUriComplete: absoluteVerificationUri(body.verification_uri_complete) }
       : {}),
     expiresInSec,
     intervalSec,
@@ -381,7 +390,7 @@ export const loginFlow = {
     const auth = await startDeviceAuthorization(host);
     return {
       method: "device",
-      authorizationUrl: auth.verificationUriComplete ?? auth.verificationUri,
+      authorizationUrl: auth.verificationUriComplete || auth.verificationUri,
       userCode: auth.userCode,
       expiresAtMs: nowOf(host) + auth.expiresInSec * 1000,
       message: "请在浏览器中打开上方链接并完成授权，之后此处会自动显示为已登录。",
