@@ -146,8 +146,12 @@ message Upstream {
   // 空缺最大号（44）之后的下一个（原单值 plugin_id 改数组，字段号不变）。
   repeated string plugin_ids = 45;
   // 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
-  // 非空时必须是 http/https 绝对 URL；模拟端预置行不适用（恒空）。
+  // 非空时必须是 http/https 绝对 URL；插件注册的平台行不适用（恒空）。
   string models_url = 46;
+  // 平台由插件注册（插件清单声明了该平台的 id 与 kind）。插件未提供的字段
+  // （地址、模型接口、注入头、模型目录、共性参数开关）面板不展示也不提交；
+  // 这个判据不取决于插件是否提供 forward。
+  bool plugin_registered = 47;
 }
 
 // 一个平台插件的状态。插件是平台这一层的声明：登记了哪些能力、缺了哪些、
@@ -694,7 +698,7 @@ message OpenPlatform {
   // 上次拉目录的时刻（Unix 毫秒）。0 = 没拉过。
   int64 models_fetched_at_ms = 7;
   // 这个平台用哪一类适配器（kind 注册表里的那一个）：openai / qiniu / xinghuo /
-  // sensenova / intern-ai / tokenrhythm。建平台时定下，之后不能改。
+  // sensenova / intern-ai / tokenrhythm。建平台时确定，创建后不可修改。
   string kind = 9;
   // 转发时要注入的头（有序）。值里可以写 {session-id}，网关用请求自己的会话
   // 标识填进去；别的 {...} 一律当字面量。空 = 只按客户端头透传。
@@ -721,19 +725,18 @@ message HeaderTemplateList {
 message AddPlatformRequest {
   string id = 1;
   string label = 2;
-  // 方言类的平台必须给；预置的模拟客户端类忽略这一格（地址由模拟端定）。
+  // 方言类的平台必须给；插件注册的平台类忽略这一格（地址不由调用方提供）。
   string base_url = 3;
   // 哪一类。两种取值都收：
   //
   //   方言（openai / anthropic，空串当 openai）：id 与地址都由调用方填。
-  //   预置的模拟客户端（minimax / qoder / workbuddy）：id 只能是那一类预置的
-  //   id（minimax / qoder / qoder-cn / workbuddy-cn / workbuddy-global），
-  //   地址与区域照预置来。
+  //   插件注册的平台（minimax / qoder / workbuddy 等）：id 只能是插件清单
+  //   声明的平台 id，地址与区域按注册信息生成。
   string kind = 4;
   // 建平台时就带的注入头（见 HeaderTemplate）。空 = 不注入。
   repeated HeaderTemplate headers = 6;
   // 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
-  // 非空时必须是 http/https 绝对 URL。模拟客户端类忽略这一格（同 base_url 口径）。
+  // 非空时必须是 http/https 绝对 URL。插件注册的平台类忽略这一格（同 base_url 口径）。
   string models_url = 7;
   reserved 5;
   reserved "quota_plugin";
@@ -748,7 +751,7 @@ message AddPlatformResponse {
 // 改一个开放平台。
 //
 // base_url 带 presence：没给 = 别动这一格。没有 presence 时「没给」与「给了空串」
-// 在线上是同一份字节，只改一部分字段的调用方（只改名字的面板、对模拟客户端平台
+// 在线上是同一份字节，只改一部分字段的调用方（只改名字的面板、对插件注册平台
 // 故意不发地址的面板）就会把没送的格清掉。
 //
 // label 与 base_url 空串要拒（平台必须有名字与地址）。模型目录不在这里改：目录
@@ -768,7 +771,7 @@ message UpdatePlatformRequest {
   optional bool traits_from_common = 7;
   // 模型接口的完整 URL（整段替换，不拼接）。没给 = 别动这一格；给了空串 = 清空，
   // 回默认行为：base_url + /models。给了非空必须是 http/https 绝对 URL。
-  // 模拟客户端类忽略这一格（同 base_url 口径）。
+  // 插件注册的平台类忽略这一格（同 base_url 口径）。
   optional string models_url = 9;
   // 注入头。没给 = 别动这一格；给了空列表 = 清空。
   HeaderTemplateList headers = 8;
@@ -888,12 +891,12 @@ message PlatformKind {
   string label = 2;
   // 建平台时给这个地址占位；用户可以改。
   string default_base_url = 3;
-  // 这一条是「方言」还是「预置的模拟客户端」。
-  // dialect = 用户自己加的平台（选的是报文格式）；simulated = 从预置里挑一个。
+  // 这一条是「方言」还是「插件注册的平台」。
+  // dialect = 用户自建的平台（选的是报文格式）；plugin = 插件清单注册的平台。
   string category = 5;
-  // 预置平台建出来的 id（方言类为空串：id 由用户填）。
+  // 插件注册平台建出来的 id（方言类为空串：id 由用户填）。
   string preset_id = 6;
-  // 预置平台的区域（cn / global / 空串）。方言类为空串。
+  // 插件注册平台的区域（cn / global / 空串）。方言类为空串。
   string region = 7;
   reserved 8;
   reserved "default_quota_plugin";
@@ -989,7 +992,7 @@ message UsageEvent {
   string agent_model = 5;
   // 谁发来的请求，从请求头认出来的：pi、opencode、dsh……
   string agent = 6;
-  // 这次请求是由哪个模拟客户端发出去的（模拟端）。
+  // 这次请求是由哪个客户端发出去的。
   string client = 7;
   int64 prompt_tokens = 8;
   int64 completion_tokens = 9;

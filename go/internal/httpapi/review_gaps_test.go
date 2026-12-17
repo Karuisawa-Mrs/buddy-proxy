@@ -70,15 +70,6 @@ func TestKindRegistryInvariants(t *testing.T) {
 		if !kinds.IsRegistered(k) {
 			t.Fatalf("kind %q in All() but IsRegistered false", k)
 		}
-		if !kinds.IsDialect(k) && !kinds.IsSimulated(k) && !kinds.IsOpenPlatform(k) {
-			t.Fatalf("kind %q in All() but belongs to no group", k)
-		}
-		if kinds.IsDialect(k) && kinds.IsSimulated(k) {
-			t.Fatalf("kind %q is both dialect and simulated", k)
-		}
-		if kinds.IsSimulated(k) && kinds.IsOpenPlatform(k) {
-			t.Fatalf("kind %q is both simulated and open-platform", k)
-		}
 	}
 	for _, k := range wantRegistered {
 		if !seen[k] {
@@ -113,9 +104,6 @@ func TestKindRegistryInvariants(t *testing.T) {
 		if kinds.IsOpenPlatform(k) {
 			t.Fatalf("kind %q must not be openPlatform", k)
 		}
-	}
-	if kinds.IsSimulated("") {
-		t.Fatalf("empty kind must not be simulated")
 	}
 	if kinds.IsRegistered("bogus") {
 		t.Fatalf("bogus kind must not be registered")

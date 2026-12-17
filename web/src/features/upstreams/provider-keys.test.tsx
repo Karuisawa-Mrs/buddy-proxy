@@ -68,6 +68,7 @@ function upstream(
     accountCount: accounts.length,
     // 插件播种行：plugin_ids 挂着 dialect 插件。缺省空数组会被页面当成用户自建行（开放平台），
     // providerKeyAccess 走开放平台那条路给任何 kind 发推理格，挡不住会话型四家。
+    pluginRegistered: ['minimax', 'qoder', 'workbuddy', 'zcode'].includes(kind),
     pluginIds: [kind],
     accounts,
   })
@@ -586,7 +587,7 @@ describe('凭据的入口按这一类的格子给', () => {
     )
     await user.click(await screen.findByRole('button', { name: 'API Key' }))
 
-    expect(await screen.findByText('讯飞星火 API Key')).toBeInTheDocument()
+    expect(await screen.findByText('讯飞星火的凭据')).toBeInTheDocument()
     await user.type(await screen.findByLabelText('推理 Key'), 'sk-xinghuo-one')
     await user.click(screen.getByRole('button', { name: '保存' }))
 

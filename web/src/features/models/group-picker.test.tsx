@@ -27,6 +27,7 @@ function upstream(
     credential?: CredentialState
     modelCount?: number
     pluginIds?: string[]
+    pluginRegistered?: boolean
   } = {}
 ) {
   return create(UpstreamSchema, {
@@ -36,6 +37,7 @@ function upstream(
     state: options.state ?? UpstreamState.READY,
     modelCount: options.modelCount ?? 0,
     pluginIds: options.pluginIds ?? [],
+    pluginRegistered: options.pluginRegistered ?? false,
     credential: create(CredentialStatusSchema, {
       status: options.credential ?? CredentialState.AUTHENTICATED,
       kind: 'session',
@@ -282,6 +284,7 @@ describe('上游组下拉', () => {
             upstream('qoder-cn', 'Qoder 中国区', {
               modelCount: 6,
               pluginIds: ['qoder-cn'],
+              pluginRegistered: true,
             }),
             upstream('plain', 'Plain 平台', { modelCount: 0 }),
           ],

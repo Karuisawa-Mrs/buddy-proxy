@@ -176,7 +176,7 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	if st != nil {
 		registerScannedPlugins(context.Background(), st, host, pluginsDirs(cfg.dataDir), cfg.dataDir, log)
 		pruneSeededPlatformsWithoutForward(context.Background(), st, host, log)
-		seedActiveSimulatedPlugins(context.Background(), st, host, log)
+		seedActivePluginPlatforms(context.Background(), st, host, log)
 		if err := admin.BackfillPlatformPluginIDs(context.Background(), st, host); err != nil {
 			log.Warn("platform plugin backfill failed", "error", err.Error())
 		}
@@ -1079,9 +1079,9 @@ func pluginSourcePaths(ctx context.Context, dataDir string, st *store.Store, log
 	return paths
 }
 
-// seedActiveSimulatedPlugins plants platform rows for every FORWARD plugin
-// the table currently enables (step \u2463), using each plugin's manifest.
-func seedActiveSimulatedPlugins(ctx context.Context, st *store.Store, host *pluginrt.Host, log *slog.Logger) {
+// seedActivePluginPlatforms plants platform rows for every enabled plugin
+// that declares a platform (step \u2463), using each plugin's manifest.
+func seedActivePluginPlatforms(ctx context.Context, st *store.Store, host *pluginrt.Host, log *slog.Logger) {
 	for _, pl := range host.List() {
 		if pl.State != pluginrt.StateActive {
 			continue

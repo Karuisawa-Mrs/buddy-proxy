@@ -390,7 +390,7 @@ export function updateOpenPlatform(
   }
   const label = patch.label === undefined ? row.label : String(patch.label).trim();
   if (!label) return { ok: false, code: "PLATFORM_LABEL_MISSING", message: "label is empty" };
-  // 模拟客户端的地址由预置定死（它是那个客户端的身份，改了会话就接不上）：
+  // 插件注册平台的地址由注册信息提供（属于平台身份，不可修改）：
   // 面板上改个名字会送来空 base_url，那不是「把地址清空」而是要改别的格 —— 拿
   // 它去过非空校验，连改名都改不动。所以这一类不管请求里那一格，照库里存着。
   const simulated = isSimulatedClientKind(row.kind);

@@ -35,43 +35,29 @@ export function platformKindsFrom(query: {
 }
 
 /**
- * 这一条是不是「预置平台」形状（kind 注册表里带 presetId 的那一类）。
- *
- * 分类判据只看形状字段（presetId 非空），不再看已停报的 category：
- * category 字段保留字段号但服务端停止上报，面板据此分组已下线。
- * 两族 kind 会重名（`qoder` 预置与将来同名方言），故身份认 presetId
- * 与 kind 两样合起来，不按名字猜族。
+ * 这一条是不是插件注册的平台（kind 清单里带 presetId 的那一类）。
+ * 身份同时匹配 presetId 与 kind，避免同 kind 的多区域平台重名。
  */
-export function isSimulatedKind(item: PlatformKind): boolean {
+export function isPluginPlatformKind(item: PlatformKind): boolean {
   return item.presetId !== ''
 }
 
 /**
- * 下拉里这一条的身份。
- *
- * 方言用 kind：它是「往上讲谁的格式」，一个 kind 一条。预置平台用 presetId：
- * 一个 kind 名下可能有好几个平台（Qoder 的全球区与中国区 kind 都是 `qoder`），
- * 拿 kind 当身份两个 Qoder 就分不开、下拉里只能剩一个。
+ * 下拉里这一条的身份：方言使用 kind，插件注册平台使用 presetId。
  */
 export function platformKindValue(item: PlatformKind): string {
-  return isSimulatedKind(item) && item.presetId ? item.presetId : item.kind
+  return isPluginPlatformKind(item) && item.presetId ? item.presetId : item.kind
 }
 
-/**
- * 这个平台是哪一条预置（模拟客户端）。对不上就是 undefined。
- *
- * 认的是 id 与 kind 两样：id 是客户端路径里那一段，也是预置的身份；kind 再核
- * 一遍 —— 用户可以把预置平台删掉、再用同一个 id 建一个方言平台，那时这个 id
- * 已经不是模拟客户端了。清单没到手就说不准，一律 undefined。
- */
-export function simulatedPresetOf(
+/** 这个平台是哪一条插件注册平台；对不上返回 undefined。 */
+export function pluginPlatformPresetOf(
   list: PlatformKindList,
   platform: { id: string; kind: string }
 ): PlatformKind | undefined {
   if (list.status !== 'ready') return undefined
   return list.kinds.find(
     (item) =>
-      isSimulatedKind(item) &&
+      isPluginPlatformKind(item) &&
       item.presetId === platform.id &&
       item.kind === platform.kind
   )
@@ -88,15 +74,6 @@ function findKind(
 
 /**
  * 「类型：xxx」这一行摆什么，不摆就返回 null。
- *
- * 弹窗（改平台时的只读那一行）与卡片（平台那一行的配置）共用这一处判据 ——
- * 同一份数据不能两套说法：
- *
- *   清单还在加载 / 取不到   null：说不出名字，raw 值也不摆
- *   命中一条预置的模拟客户端 它给的名字（同一个 kind 下可能有好几个平台，靠 id 认）
- *   清单到手、登记了这一条  它给的 label
- *   清单到手、没登记        raw kind：服务端加了这个方言、面板旧了，摆出来
- *   kind 本身是空串         null：没有类型可说
  */
 export function platformKindReadout(
   list: PlatformKindList,
@@ -105,7 +82,7 @@ export function platformKindReadout(
   const kind = platform.kind
   if (!kind) return null
   if (list.status !== 'ready') return null
-  const preset = simulatedPresetOf(list, platform)
+  const preset = pluginPlatformPresetOf(list, platform)
   if (preset) return preset.label
   return findKind(list, kind)?.label || kind
 }
@@ -171,7 +148,7 @@ export function platformKindHint(list: PlatformKindList): string | null {
  * 这一行摆不摆刷新模型目录按钮。
  *
  * 判据只有一个：这个平台是不是开放平台（服务端给的 `is_open_platform` 那一格）。
- * 开放平台的目录一律从上游拉，所以都摆这个按钮；模拟客户端的目录归代码，不摆。
+ * 开放平台的目录从上游拉取；插件注册平台的目录由插件提供，不显示该按钮。
  */
 export function refreshModelsControl(isOpenPlatform: boolean): boolean {
   return isOpenPlatform === true

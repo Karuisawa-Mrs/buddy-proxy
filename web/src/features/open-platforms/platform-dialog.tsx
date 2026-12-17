@@ -23,7 +23,6 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { describeErrorText } from '@/lib/errors'
-import { platformPluginFacts } from '@/lib/server-data'
 import type { PlatformKind } from '@/gen/agentfacade/admin/v1/admin_pb'
 import {
   platformKindHint,
@@ -53,7 +52,7 @@ export type AddPlatformSubmit = {
   modelsUrl?: string
   /** 用哪一类适配器（清单里的一个 kind）。 */
   kind: string
-  /** 转发时注入的头（有序）：开放平台每次带完整列表，模拟客户端不带这一格。 */
+  /** 转发时注入的头（有序）：开放平台每次携带完整列表，插件注册平台不提交该字段。 */
   headers?: HeaderField[]
   /** 选填 api_key：填了就在同一次保存里连建账号并写入（AddPlatform→AddAccount→SetProviderKeys）。 */
   apiKey?: string
@@ -65,17 +64,17 @@ export type AddPlatformSubmit = {
  * 契约里 UpdatePlatform 没有 kind 这一格：类型建完就改不了，所以这里不带它 ——
  * 不是「带上但 hook 会挑掉」，是这一单本身就没有。
  *
- * 地址对模拟客户端是不适用的一格（归代码）：那一族提交时这一格
+ * 插件注册平台不提交地址字段：该字段不出现，而不是出现为空串。
  * **不出现**，不是出现但为空串。
  */
 export type UpdatePlatformSubmit = {
   id: string
   label: string
-  /** 模拟客户端不带这一格（地址归代码）。 */
+  /** 插件注册平台不提交该字段。 */
   baseUrl?: string
   /**
    * 模型清单接口：编辑时原样带当前值（空串 = 清空、回落默认），
-   * 模拟客户端不带这一格（目录归代码）。
+   * 插件注册平台不提交该字段。
    */
   modelsUrl?: string
   /**
@@ -87,7 +86,7 @@ export type UpdatePlatformSubmit = {
   traitsFromCommon?: boolean
   /**
    * 转发时注入的头（有序）：开放平台每次保存都发完整列表（含空列表 = 清空）。
-   * 模拟客户端不带这一格。
+   * 插件注册平台不提交该字段。
    */
   headers?: HeaderField[]
 }
@@ -115,7 +114,7 @@ type Draft = {
    */
   baseUrlEdited: boolean
   /**
-   * 选中的那一条（见 `platformKindValue`：方言看 kind，模拟客户端看 presetId）。
+   * 选中的那一条（见 `platformKindValue`：方言使用 kind，插件注册平台使用 presetId）。
    * 改平台时没有这一格 —— 类型建完就改不了。
    */
   choice: string
@@ -151,28 +150,22 @@ export type KindOption = {
 
 export function kindOptionsFrom(
   kinds: PlatformKind[],
-  plugins: readonly {
-    id: string
-    state: number
-    platforms: readonly { platformId: string; label: string; base_url?: string; baseUrl?: string }[]
-  }[]
+  plugins: readonly { id: string; state: number }[]
 ): KindOption[] {
   const options: KindOption[] = []
   for (const item of kinds) {
-    if (item.presetId) continue
-    options.push({ value: item.kind, label: item.label, kind: item })
-  }
-  for (const plugin of plugins) {
-    // 停用插件名下的预置条目不进下拉：建行入口跟着开关走。
-    if (plugin.state === PluginStateValue.OFF) continue
-    for (const entry of plugin.platforms) {
-      const baseUrl = entry.baseUrl ?? (entry as { base_url?: string }).base_url ?? ''
-      options.push({
-        value: entry.platformId,
-        label: entry.label,
-        preset: { platformId: entry.platformId, label: entry.label, baseUrl },
-      })
+    if (!item.presetId) {
+      options.push({ value: item.kind, label: item.label, kind: item })
+      continue
     }
+    const plugin = plugins.find((p) => p.id === item.presetId)
+    if (plugin && plugin.state === PluginStateValue.OFF) continue
+    options.push({
+      value: item.presetId,
+      label: item.label,
+      kind: item,
+      preset: { platformId: item.presetId, label: item.label, baseUrl: '' },
+    })
   }
   return options
 }
@@ -183,7 +176,7 @@ export function kindOptionsFrom(
  * 模型清单。修改是整单提交 —— 名字、地址、模型目录一起发过去，
  * 空串表示清空。
  *
- * 选到模拟客户端时只有名字一格是能填的：id、地址、区域都是那个客户端的身份
+ * 插件注册平台仅可编辑名字；其余字段由插件注册信息提供，面板不展示也不提交。
  * （改了会话就接不上），面板不摆那几格，提交时按预置填。
  *
  * id 能不能用、地址是不是网址，面板先用自己手头的数据判（平台列表、账号
@@ -318,12 +311,8 @@ export function PlatformDialog({
     [kinds, plugins]
   )
   const chosen = kindOptions.find((item) => item.value === draft.choice)
-  // 选中的那一条是预置条目（platforms 条目拼出来的）时才算「模拟客户端」形状。
   const chosenPreset = chosen?.preset
-  // 改的时候认预置：按行本身挂的插件认（挂着 dialect 插件 = 插件播种行）。
-  const seeded = platform
-    ? platformPluginFacts(platform, plugins).seeded
-    : false
+  const seeded = platform?.pluginRegistered === true
   const preset = platform
     ? seeded
       ? {
@@ -336,18 +325,12 @@ export function PlatformDialog({
     ? {
         presetId: chosenPreset.platformId,
         label: chosenPreset.label,
-        kind:
-          kinds.status === 'ready'
-            ? (kinds.kinds.find(
-                (item) => item.presetId === chosenPreset.platformId
-              )?.kind ?? '')
-            : '',
+        kind: chosen?.kind?.kind ?? '',
       }
     : undefined
-  // 判据吃行本身：挂着 dialect 插件 = 插件播种行（地址归插件，不摆也不送）；
-  // 其余 = 开放行（开放平台那套）。新增时看选中的下拉条目是不是预置条目。
-  const simulated = preset !== undefined || seeded
-  const fixedId = simulated ? (preset?.presetId || platform?.id || '') : ''
+  // 插件注册的平台只展示插件提供的字段；判据来自后端的 plugin_registered。
+  const pluginPlatform = preset !== undefined
+  const fixedId = pluginPlatform ? (preset?.presetId || platform?.id || '') : ''
   // 清单现在怎么了：三档各一句（加载中 / 取不到 / 一条也没有）。有得选的时候
   // 这一行不摆；占位符与这行从同一处取，两处说法一致。
   const kindOptionHint = platformKindHint(kinds)
@@ -370,11 +353,11 @@ export function PlatformDialog({
   )
   // 提交前就能说清的那几件错：id 空/格式/自用/被占，名字空，地址空/不是网址。
   const problems = platformProblems({
-    // 改平台时 id 改不了；模拟客户端的 id 由预置定，两处都不判这一格。
-    id: editing || simulated ? undefined : draft.id,
+    // 改平台时 id 不可修改；插件注册平台的 id 由注册信息决定，同样不校验此字段。
+    id: editing || pluginPlatform ? undefined : draft.id,
     label: draft.label,
-    // 模拟客户端的地址归代码，不摆也不判。
-    baseUrl: simulated ? undefined : draft.baseUrl,
+    // 插件注册平台不提交地址字段，也不校验此字段。
+    baseUrl: pluginPlatform ? undefined : draft.baseUrl,
     takenIds,
     accountIds,
   })
@@ -391,10 +374,10 @@ export function PlatformDialog({
   }
   // 有一格不对就不发请求：那些错在保存前就看得见。
   // 注入头只做最轻的同步检查：name / value 非空。其余判据（token、换行、长度、
-  // 条数）交服务端，机器码由 describeErrorText 翻人话显示在弹窗里。模拟客户端
+  // 条数）交服务端，机器码由 describeErrorText 翻人话显示在弹窗里。插件注册平台
   // 不摆这一区，也不拿它的空值挡保存。
   const headersIncomplete =
-    !simulated &&
+    !pluginPlatform &&
     draft.headers.some(
       (item) => item.name.trim() === '' || item.value.trim() === ''
     )
@@ -441,11 +424,11 @@ export function PlatformDialog({
   /**
    * 换一条类型。
    *
-   * 地址是空的时候用这一类的默认地址占位（模拟客户端的地址由模拟端定，留空）。
+   * 地址为空时以该类型默认地址作为占位（插件注册平台的地址为空）。
    * 名字没被用户改过时跟着换成这一条的名字：换一条预置却留着上一条的名字，
    * 建出来就是一个名字对不上的平台。
    *
-   * 离开预置那一族（模拟客户端 → 方言）时 id 清掉：那格在预置那边是不摆的，
+   * 离开插件注册平台切换到方言时清空 id：该字段在插件注册平台下不展示，
    * 草稿里留着的东西跟现在选中的类型没关系 —— 提交上去就成了一个用户没填过
    * 的 id。
    */
@@ -453,20 +436,20 @@ export function PlatformDialog({
     const option = kindOptions.find((item) => item.value === value)
     setDraft((prev) => {
       const previous = kindOptions.find((item) => item.value === prev.choice)
-      const simulated = option?.preset !== undefined
-      const leavingPreset = !simulated && previous?.preset !== undefined
+      const pluginPlatform = option?.preset !== undefined
+      const leavingPreset = !pluginPlatform && previous?.preset !== undefined
       return {
         ...prev,
         choice: value,
         id: leavingPreset ? '' : prev.id,
-        baseUrl: simulated
+        baseUrl: pluginPlatform
           ? ''
           : prev.baseUrlEdited
             ? prev.baseUrl
             : (option?.kind?.defaultBaseUrl ?? ''),
         label: prev.labelEdited
           ? prev.label
-          : simulated
+          : pluginPlatform
             ? (option?.label ?? '')
             : '',
       }
@@ -501,9 +484,8 @@ export function PlatformDialog({
         id: draft.id.trim(),
         label: draft.label.trim(),
       }
-      // 模拟客户端的地址归代码：这一格整格不出现。发空串是「清空
-      // 那一格」的意思，会把库里原来那份抹掉。
-      if (simulated) {
+      // 插件注册的平台不提交插件未提供的字段。
+      if (pluginPlatform) {
         onSubmit(shared)
         return
       }
@@ -529,18 +511,18 @@ export function PlatformDialog({
     // 新增：kind 走注册表条目；预置条目（platforms 拼的）id 由条目定死，
     // kind 回注册表里 presetId 对得上的那一条。api_key 选填并进这一单。
     const add: AddPlatformSubmit = {
-      id: simulated ? fixedId : draft.id.trim(),
+      id: pluginPlatform ? fixedId : draft.id.trim(),
       label: draft.label.trim(),
-      baseUrl: simulated ? '' : draft.baseUrl.trim(),
-      // 模型接口：填了整段用它，空 = 后端取 baseUrl + /models；模拟客户端不带这一格。
-      ...(simulated ? {} : { modelsUrl: (draft.modelsUrl ?? '').trim() }),
+      baseUrl: pluginPlatform ? '' : draft.baseUrl.trim(),
+      // 模型接口：填了整段用它，空 = 后端取 baseUrl + /models；插件注册平台不提交这一格。
+      ...(pluginPlatform ? {} : { modelsUrl: (draft.modelsUrl ?? '').trim() }),
       kind:
         chosen?.kind?.kind ??
         (kinds.status === 'ready'
           ? (kinds.kinds.find((item) => item.presetId === fixedId)?.kind ?? '')
           : ''),
-      // 开放平台每次都发完整列表（空 = 没配）；模拟客户端这一格整格不出现。
-      ...(simulated
+      // 开放平台每次都发完整列表（空 = 没配）；插件注册平台不提交这一格。
+      ...(pluginPlatform
         ? {}
         : {
             headers: draft.headers.map((item) => ({
@@ -564,13 +546,11 @@ export function PlatformDialog({
                 })
               : t('openPlatforms.addTitle')}
           </DialogTitle>
-          <DialogDescription>
-            {simulated
-              ? t('openPlatforms.editHintSimulated')
-              : editing
-                ? t('openPlatforms.editHintAddress')
-                : t('openPlatforms.addHint')}
-          </DialogDescription>
+          {editing ? null : (
+            <DialogDescription>
+              {t('openPlatforms.addHint')}
+            </DialogDescription>
+          )}
         </DialogHeader>
 
         <div className='grid gap-4'>
@@ -614,9 +594,9 @@ export function PlatformDialog({
             </div>
           )}
 
-          {/* 模板表里是第三方厂商的地址与名字：先填三格再改。模拟客户端的
+          {/* 模板表里是第三方厂商的地址与名字：先填三格再改。插件注册平台的
               id 与地址由预置定，用不上这一块。 */}
-          {editing || simulated ? null : (
+          {editing || pluginPlatform ? null : (
             <div className='grid gap-2'>
               <Label htmlFor='platform-template-search'>
                 {t('openPlatforms.templateSearchLabel')}
@@ -662,17 +642,12 @@ export function PlatformDialog({
             </div>
           )}
 
-          {simulated ? (
-            // 模拟客户端的 id 是它自己的身份（客户端路径里那一段）：只摆出来，
-            // 不给改 —— 改了就认不出是哪一个客户端了。
+          {pluginPlatform ? (
             <div className='grid gap-2'>
               <p className='text-sm font-medium'>
                 {t('openPlatforms.platformIdLabel')}
               </p>
               <p className='font-mono text-sm'>{fixedId}</p>
-              <p className='text-xs text-muted-foreground'>
-                {t('openPlatforms.clientPath', { id: fixedId })}
-              </p>
             </div>
           ) : (
             <div className='grid gap-2'>
@@ -699,11 +674,11 @@ export function PlatformDialog({
                   {shown('id')}
                 </p>
               ) : null}
-              <p className='text-xs text-muted-foreground'>
-                {editing
-                  ? t('openPlatforms.platformIdEditHint')
-                  : t('openPlatforms.platformIdAddHint')}
-              </p>
+              {editing ? (
+                <p className='text-xs text-muted-foreground'>
+                  {t('openPlatforms.platformIdEditHint')}
+                </p>
+              ) : null}
             </div>
           )}
 
@@ -733,8 +708,8 @@ export function PlatformDialog({
             ) : null}
           </div>
 
-          {/* 地址：模拟客户端的发到哪由模拟端定（库里那个是空串），不摆这一格。 */}
-          {simulated ? null : (
+          {/* 地址：插件注册平台不展示该字段。 */}
+          {pluginPlatform ? null : (
             <div className='grid gap-2'>
               <Label htmlFor='platform-base-url'>
                 {t('openPlatforms.addressLabel')}
@@ -763,8 +738,8 @@ export function PlatformDialog({
               ) : null}
             </div>
           )}
-          {/* 模型接口：可选整段地址；留空 = 默认（平台地址 + /models）。模拟客户端的目录归代码，不摆这一格。 */}
-          {simulated ? null : (
+          {/* 模型接口：可选整段地址；留空 = 默认（平台地址 + /models）。插件注册平台不提交该字段。 */}
+          {pluginPlatform ? null : (
             <div className='grid gap-2'>
               <Label htmlFor='platform-models-url'>
                 {t('openPlatforms.modelsUrlLabel')}
@@ -779,7 +754,7 @@ export function PlatformDialog({
           )}
           {/* api_key 选填格（新增开放平台时）：不填只建平台行；填了在同一次
               保存里连建账号并写入这把 key（前端连调三步，无新 RPC）。 */}
-          {!editing && !simulated ? (
+          {!editing && !pluginPlatform ? (
             <div className='grid gap-2'>
               <Label htmlFor='platform-api-key'>
                 {t('openPlatforms.apiKeyLabel')}
@@ -798,10 +773,10 @@ export function PlatformDialog({
             </div>
           ) : null}
 
-          {/* 注入头：只有开放平台有这一区（模拟客户端的请求指纹归代码）。
+          {/* 注入头：开放平台展示该区域，插件注册平台不展示。
               顺序就是发送顺序，上行按钮改顺序，末尾追加新行，删光保存 = 清空。
               只查 name/value 非空，其余交给服务端拒并把机器码翻人话。 */}
-          {simulated ? null : (
+          {pluginPlatform ? null : (
             <div className='grid gap-2'>
               <Label>{t('openPlatforms.headersLabel')}</Label>
               <p className='text-xs text-muted-foreground'>
@@ -878,9 +853,9 @@ export function PlatformDialog({
 
           {editing ? (
             <>
-              {/* 模型目录不由用户管：开放平台的目录一律从上游拉，模拟客户端的
+              {/* 模型目录不由用户管理：开放平台从上游拉取，插件注册平台的
                   目录归代码。两族都只留一句说清，没有开关也没有文本域。 */}
-              {simulated ? (
+              {pluginPlatform ? (
                 <p className='text-sm text-muted-foreground'>
                   {t('openPlatforms.catalogCodeOnly')}
                 </p>
@@ -891,8 +866,8 @@ export function PlatformDialog({
               )}
 
               {/* 共性表：只有目录归上游的开放平台才有「平台没报的参数」这回事。
-                  模拟客户端的参数归代码，不摆这一格。 */}
-              {simulated ? null : (
+                  参数由插件注册信息提供，不展示该字段。 */}
+              {pluginPlatform ? null : (
                 <div className='grid gap-2'>
                   <div className='flex items-center gap-2'>
                     <Switch

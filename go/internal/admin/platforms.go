@@ -514,16 +514,16 @@ func (s *service) UpdatePlatform(
 	if t := strings.TrimSpace(req.Msg.GetLabel()); t != "" {
 		label = t
 	}
-	simulated := s.isPluginKind(row.Kind)
+	pluginPlatform := s.isPluginKind(row.Kind)
 	baseURL := row.BaseURL
-	if !simulated && req.Msg.BaseUrl != nil {
+	if !pluginPlatform && req.Msg.BaseUrl != nil {
 		baseURL = strings.TrimSpace(*req.Msg.BaseUrl)
 		if err := checkBaseURL(baseURL); err != nil {
 			return nil, err
 		}
 	}
 	modelsURLVal := row.ModelsURL
-	if !simulated && req.Msg.ModelsUrl != nil {
+	if !pluginPlatform && req.Msg.ModelsUrl != nil {
 		modelsURLVal = strings.TrimSpace(*req.Msg.ModelsUrl)
 		if err := checkModelsURL(modelsURLVal); err != nil {
 			return nil, err
@@ -870,7 +870,7 @@ func (s *service) pluginProviderKinds() []providerKindMeta {
 
 // ListPlatformKinds answers the create-platform choices (TS
 // platformKindChoices): the three dialect kinds first, then the
-// visible simulated-client presets. Order is part of the contract.
+// visible plugin-registered platform presets. Order is part of the contract.
 func (s *service) ListPlatformKinds(
 	ctx context.Context,
 	req *connect.Request[adminv1.ListPlatformKindsRequest],
@@ -891,7 +891,7 @@ func (s *service) ListPlatformKinds(
 			region = strings.TrimSpace(m.Regions[0])
 		}
 		out.Kinds = append(out.Kinds, &adminv1.PlatformKind{
-			Kind: m.Kind, Label: m.Label, Category: "simulated",
+			Kind: m.Kind, Label: m.Label, Category: "plugin",
 			PresetId: m.ID, Region: region,
 		})
 	}

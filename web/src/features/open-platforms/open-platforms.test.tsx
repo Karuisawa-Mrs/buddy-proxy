@@ -86,6 +86,7 @@ function template(
     accountCount: 1,
     hasEnabledAccount: true,
     pluginIds: ['minimax'],
+    pluginRegistered: true,
     accounts: [],
   }
   return create(UpstreamSchema, Object.assign(base, overrides))

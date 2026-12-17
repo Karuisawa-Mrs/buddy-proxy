@@ -834,10 +834,14 @@ type Upstream struct {
 	// 空缺最大号（44）之后的下一个（原单值 plugin_id 改数组，字段号不变）。
 	PluginIds []string `protobuf:"bytes,45,rep,name=plugin_ids,json=pluginIds,proto3" json:"plugin_ids,omitempty"`
 	// 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
-	// 非空时必须是 http/https 绝对 URL；模拟端预置行不适用（恒空）。
-	ModelsUrl     string `protobuf:"bytes,46,opt,name=models_url,json=modelsUrl,proto3" json:"models_url,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// 非空时必须是 http/https 绝对 URL；插件注册的平台行不适用（恒空）。
+	ModelsUrl string `protobuf:"bytes,46,opt,name=models_url,json=modelsUrl,proto3" json:"models_url,omitempty"`
+	// 平台由插件注册（插件清单声明了该平台的 id 与 kind）。插件未提供的字段
+	// （地址、模型接口、注入头、模型目录、共性参数开关）面板不展示也不提交；
+	// 这个判据不取决于插件是否提供 forward。
+	PluginRegistered bool `protobuf:"varint,47,opt,name=plugin_registered,json=pluginRegistered,proto3" json:"plugin_registered,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Upstream) Reset() {
@@ -1134,6 +1138,13 @@ func (x *Upstream) GetModelsUrl() string {
 		return x.ModelsUrl
 	}
 	return ""
+}
+
+func (x *Upstream) GetPluginRegistered() bool {
+	if x != nil {
+		return x.PluginRegistered
+	}
+	return false
 }
 
 // 一个平台插件的状态。插件是平台这一层的声明：登记了哪些能力、缺了哪些、
@@ -4345,7 +4356,7 @@ type OpenPlatform struct {
 	// 上次拉目录的时刻（Unix 毫秒）。0 = 没拉过。
 	ModelsFetchedAtMs int64 `protobuf:"varint,7,opt,name=models_fetched_at_ms,json=modelsFetchedAtMs,proto3" json:"models_fetched_at_ms,omitempty"`
 	// 这个平台用哪一类适配器（kind 注册表里的那一个）：openai / qiniu / xinghuo /
-	// sensenova / intern-ai / tokenrhythm。建平台时定下，之后不能改。
+	// sensenova / intern-ai / tokenrhythm。建平台时确定，创建后不可修改。
 	Kind string `protobuf:"bytes,9,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 转发时要注入的头（有序）。值里可以写 {session-id}，网关用请求自己的会话
 	// 标识填进去；别的 {...} 一律当字面量。空 = 只按客户端头透传。
@@ -4541,19 +4552,18 @@ type AddPlatformRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Label string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
-	// 方言类的平台必须给；预置的模拟客户端类忽略这一格（地址由模拟端定）。
+	// 方言类的平台必须给；插件注册的平台类忽略这一格（地址不由调用方提供）。
 	BaseUrl string `protobuf:"bytes,3,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
 	// 哪一类。两种取值都收：
 	//
 	//   方言（openai / anthropic，空串当 openai）：id 与地址都由调用方填。
-	//   预置的模拟客户端（minimax / qoder / workbuddy）：id 只能是那一类预置的
-	//   id（minimax / qoder / qoder-cn / workbuddy-cn / workbuddy-global），
-	//   地址与区域照预置来。
+	//   插件注册的平台（minimax / qoder / workbuddy 等）：id 只能是插件清单
+	//   声明的平台 id，地址与区域按注册信息生成。
 	Kind string `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 建平台时就带的注入头（见 HeaderTemplate）。空 = 不注入。
 	Headers []*HeaderTemplate `protobuf:"bytes,6,rep,name=headers,proto3" json:"headers,omitempty"`
 	// 模型接口的完整 URL（整段替换，不拼接）。空串 = 走默认行为：base_url + /models。
-	// 非空时必须是 http/https 绝对 URL。模拟客户端类忽略这一格（同 base_url 口径）。
+	// 非空时必须是 http/https 绝对 URL。插件注册的平台类忽略这一格（同 base_url 口径）。
 	ModelsUrl     string `protobuf:"bytes,7,opt,name=models_url,json=modelsUrl,proto3" json:"models_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4678,7 +4688,7 @@ func (x *AddPlatformResponse) GetPlatform() *OpenPlatform {
 // 改一个开放平台。
 //
 // base_url 带 presence：没给 = 别动这一格。没有 presence 时「没给」与「给了空串」
-// 在线上是同一份字节，只改一部分字段的调用方（只改名字的面板、对模拟客户端平台
+// 在线上是同一份字节，只改一部分字段的调用方（只改名字的面板、对插件注册平台
 // 故意不发地址的面板）就会把没送的格清掉。
 //
 // label 与 base_url 空串要拒（平台必须有名字与地址）。模型目录不在这里改：目录
@@ -4695,7 +4705,7 @@ type UpdatePlatformRequest struct {
 	TraitsFromCommon *bool `protobuf:"varint,7,opt,name=traits_from_common,json=traitsFromCommon,proto3,oneof" json:"traits_from_common,omitempty"`
 	// 模型接口的完整 URL（整段替换，不拼接）。没给 = 别动这一格；给了空串 = 清空，
 	// 回默认行为：base_url + /models。给了非空必须是 http/https 绝对 URL。
-	// 模拟客户端类忽略这一格（同 base_url 口径）。
+	// 插件注册的平台类忽略这一格（同 base_url 口径）。
 	ModelsUrl *string `protobuf:"bytes,9,opt,name=models_url,json=modelsUrl,proto3,oneof" json:"models_url,omitempty"`
 	// 注入头。没给 = 别动这一格；给了空列表 = 清空。
 	Headers       *HeaderTemplateList `protobuf:"bytes,8,opt,name=headers,proto3" json:"headers,omitempty"`
@@ -5422,12 +5432,12 @@ type PlatformKind struct {
 	Label string `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
 	// 建平台时给这个地址占位；用户可以改。
 	DefaultBaseUrl string `protobuf:"bytes,3,opt,name=default_base_url,json=defaultBaseUrl,proto3" json:"default_base_url,omitempty"`
-	// 这一条是「方言」还是「预置的模拟客户端」。
-	// dialect = 用户自己加的平台（选的是报文格式）；simulated = 从预置里挑一个。
+	// 这一条是「方言」还是「插件注册的平台」。
+	// dialect = 用户自建的平台（选的是报文格式）；plugin = 插件清单注册的平台。
 	Category string `protobuf:"bytes,5,opt,name=category,proto3" json:"category,omitempty"`
-	// 预置平台建出来的 id（方言类为空串：id 由用户填）。
+	// 插件注册平台建出来的 id（方言类为空串：id 由用户填）。
 	PresetId string `protobuf:"bytes,6,opt,name=preset_id,json=presetId,proto3" json:"preset_id,omitempty"`
-	// 预置平台的区域（cn / global / 空串）。方言类为空串。
+	// 插件注册平台的区域（cn / global / 空串）。方言类为空串。
 	Region        string `protobuf:"bytes,7,opt,name=region,proto3" json:"region,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6093,7 +6103,7 @@ type UsageEvent struct {
 	AgentModel string `protobuf:"bytes,5,opt,name=agent_model,json=agentModel,proto3" json:"agent_model,omitempty"`
 	// 谁发来的请求，从请求头认出来的：pi、opencode、dsh……
 	Agent string `protobuf:"bytes,6,opt,name=agent,proto3" json:"agent,omitempty"`
-	// 这次请求是由哪个模拟客户端发出去的（模拟端）。
+	// 这次请求是由哪个客户端发出去的。
 	Client           string `protobuf:"bytes,7,opt,name=client,proto3" json:"client,omitempty"`
 	PromptTokens     int64  `protobuf:"varint,8,opt,name=prompt_tokens,json=promptTokens,proto3" json:"prompt_tokens,omitempty"`
 	CompletionTokens int64  `protobuf:"varint,9,opt,name=completion_tokens,json=completionTokens,proto3" json:"completion_tokens,omitempty"`
@@ -9743,7 +9753,7 @@ var File_agentfacade_admin_v1_admin_proto protoreflect.FileDescriptor
 
 const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
-	" agentfacade/admin/v1/admin.proto\x12\x14agentfacade.admin.v1\"\xb5\x0e\n" +
+	" agentfacade/admin/v1/admin.proto\x12\x14agentfacade.admin.v1\"\xe2\x0e\n" +
 	"\bUpstream\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x12\n" +
@@ -9788,7 +9798,8 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"plugin_ids\x18- \x03(\tR\tpluginIds\x12\x1d\n" +
 	"\n" +
-	"models_url\x18. \x01(\tR\tmodelsUrlJ\x04\b\x17\x10\x18J\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bJ\x04\b\x1d\x10\x1eJ\x04\b\x1e\x10\x1fJ\x04\b\x15\x10\x16J\x04\b\x16\x10\x17R\x10is_open_platformR\bfrom_rowR\vmodels_autoR\rmodels_sourceR\x14models_from_upstreamR\fstate_reasonR\fquota_plugin\"\xa3\x01\n" +
+	"models_url\x18. \x01(\tR\tmodelsUrl\x12+\n" +
+	"\x11plugin_registered\x18/ \x01(\bR\x10pluginRegisteredJ\x04\b\x17\x10\x18J\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bJ\x04\b\x1d\x10\x1eJ\x04\b\x1e\x10\x1fJ\x04\b\x15\x10\x16J\x04\b\x16\x10\x17R\x10is_open_platformR\bfrom_rowR\vmodels_autoR\rmodels_sourceR\x14models_from_upstreamR\fstate_reasonR\fquota_plugin\"\xa3\x01\n" +
 	"\fPluginStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1e\n" +
 	"\n" +

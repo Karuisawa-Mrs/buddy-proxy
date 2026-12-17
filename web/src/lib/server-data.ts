@@ -119,32 +119,16 @@ export function invalidateServerData(
 }
 
 /**
-/**
- * 平台行在面板上显不显示：后端全量返回，藏行只由插件开关定。
- *
- * - 行 `plugin_ids` 为空（用户自建行）永不藏。
- * - 只有挂了 FORWARD（dialect 播种）插件的行才受插件开关影响：挂着的插件
- *   没有任何 ACTIVE（全部 OFF）时藏掉。任一插件不在登记表里（清单还没到）
- *   时当作可见，登记表未到手不能把行藏掉。
- * - 只挂 QUOTA/LOGIN 插件的开放平台行永不被插件开关藏掉：推理凭据在平台
- *   行上，插件关了平台照样能接。
- *
- * 判据只此一处：平台页渲染、插件页匹配、弹窗下拉都吃它，不各造词表。
+ * 平台行是否显示：用户自建行（plugin_ids 为空）与开放平台行始终显示；
+ * 插件注册的平台行仅在关联插件全部停用时隐藏（插件清单未到时按显示处理）。
  */
 export function platformVisibleFor(
-  row: Pick<Upstream, 'pluginIds'>,
+  row: Pick<Upstream, 'pluginIds' | 'pluginRegistered'>,
   plugins: readonly Pick<Plugin, 'id' | 'state' | 'capabilities'>[]
 ): boolean {
   const ids = row.pluginIds ?? []
   if (ids.length === 0) return true
-  const seeded = ids.some((id) =>
-    plugins.some(
-      (item) =>
-        item.id === id && item.capabilities.includes(PluginCapability.FORWARD)
-    )
-  )
-  if (!seeded) return true
-  // 变异点：只看第一个插件 OFF 就藏，会让「第一个 OFF、后面有 ACTIVE」的行消失。
+  if (!row.pluginRegistered) return true
   return ids.some((id) => {
     const plugin = plugins.find((item) => item.id === id)
     return plugin === undefined || plugin.state !== PluginState.OFF
@@ -152,31 +136,26 @@ export function platformVisibleFor(
 }
 
 /**
- * 行上挂的插件里与面板判定有关的那几件事（凭据格、登录按钮、播种行分流共用一处）：
+ * 平台关联插件的派生事实。
  *
- * - `seeded`：挂着带 FORWARD 能力的插件（dialect 播种行）。这一类走 kind 声明
- *   那条路，地址与目录归插件；其余（只挂 QUOTA 插件、或什么都不挂）是开放行。
- * - `quotaPlugin`：`plugin_ids` 遍历顺序里第一个带 QUOTA 能力的插件（凭据格的
- *   插件段吃它的 Plugin.fields/label）。没有命中的就 undefined（无插件段）。
- * - `canLogin`：挂着的插件里任一带 LOGIN 能力。
+ * - `pluginPlatform`：平台由插件清单注册（后端 plugin_registered）；其未由插件
+ *   提供的字段不在面板展示或提交。
+ * - `quotaPlugin`：第一个带 QUOTA 能力的关联插件（凭据格使用其 fields/label）。
+ * - `canLogin`：存在启用中且带 LOGIN 能力的关联插件。
  */
 export function platformPluginFacts(
-  row: Pick<Upstream, 'pluginIds'>,
+  row: Pick<Upstream, 'pluginIds' | 'pluginRegistered'>,
   plugins: readonly Plugin[]
-): { seeded: boolean; quotaPlugin?: Plugin; canLogin: boolean } {
+): { pluginPlatform: boolean; quotaPlugin?: Plugin; canLogin: boolean } {
   const byId = pluginsById(plugins)
   const attached = (row.pluginIds ?? [])
     .map((id) => byId.get(id))
     .filter((plugin): plugin is Plugin => plugin !== undefined)
   return {
-    seeded: attached.some((plugin) =>
-      plugin.capabilities.includes(PluginCapability.FORWARD)
-    ),
+    pluginPlatform: row.pluginRegistered,
     quotaPlugin: attached.find((plugin) =>
       plugin.capabilities.includes(PluginCapability.QUOTA)
     ),
-    // 插件停用了就不给登录入口：后端 loginPlugins 只收 ACTIVE 的插件，
-    // 按钮却按能力表判的话会留着一个点了必报「没有登录方式」的按钮。
     canLogin: attached.some(
       (plugin) =>
         plugin.state !== PluginState.OFF &&

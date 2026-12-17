@@ -200,7 +200,7 @@ function readyAccountsReason(upstream: Upstream, t: TFunction): string {
 /**
  * 上游页：平台列表 + 账号管理。
  *
- * 平台是表里的行（播种的模拟客户端与自建的开放平台都是），它的 id 是请求路径
+ * 平台是表里的行（插件注册的平台与自建平台），其 id 是请求路径
  * 里那一段：名字改得了、平台删得掉，id 改不了。能改的还有生效策略。账号是 provider
  * 表里的行：一个平台下可以有好几个，各自的凭据、开关、额度各归各。
  */
@@ -321,7 +321,7 @@ export function UpstreamsPage() {
     return providerKeyAccess({
       kind: upstream.kind,
       // 开放平台 = 非播种行（行上没有 dialect 插件）；播种行走 kind 声明那条路。
-      isOpenPlatform: !facts.seeded,
+      isOpenPlatform: !facts.pluginPlatform,
       platformLabel: upstream.label || upstream.id,
       // 凭据格吃 plugin_ids 里命中 QUOTA 能力的插件的 Plugin.fields（无命中则只有推理 key 一格）。
       quotaPluginFields: facts.quotaPlugin?.fields ?? [],
@@ -340,7 +340,7 @@ export function UpstreamsPage() {
     addingKeyAccess?.status === 'ready' ? addingKeyAccess.layout.fields : []
   const startAddAccount = (upstream: Upstream) => {
     const facts = platformPluginFacts(upstream, allPlugins)
-    if (facts.seeded && facts.canLogin) {
+    if (facts.pluginPlatform && facts.canLogin) {
       // 插件登录平台：先建行拿到账号 id，直接开这个账号的插件登录。
       addAccount.mutate(
         { platform: upstream.id, alias: '' },
@@ -356,7 +356,7 @@ export function UpstreamsPage() {
       )
       return
     }
-    if (!facts.seeded) {
+    if (!facts.pluginPlatform) {
       setAddingKey(upstream)
       return
     }
@@ -418,7 +418,7 @@ export function UpstreamsPage() {
                   // 刷新模型目录摆不摆：开放平台（非 dialect 播种行）目录从上游拉；
                   // dialect 播种行的目录归插件，不摆。
                   const refreshControl = refreshModelsControl(
-                    !platformPluginFacts(upstream, allPlugins).seeded
+                    !platformPluginFacts(upstream, allPlugins).pluginPlatform
                   )
                   return (
                     <Fragment key={upstream.id}>
@@ -467,7 +467,7 @@ export function UpstreamsPage() {
                               </span>
                               {/* 开放平台的配置：模型目录。额度在账号表的额度列，
                                   不写在平台名字下面。 */}
-                              {!platformPluginFacts(upstream, allPlugins).seeded ? (
+                              {!platformPluginFacts(upstream, allPlugins).pluginPlatform ? (
                                 <OpenPlatformFacts
                                   upstream={upstream}
                                   refresh={refreshOutcomes[upstream.id]}
@@ -538,7 +538,7 @@ export function UpstreamsPage() {
                               {t('upstreams.edit')}
                             </Button>
                             {/* 刷新模型目录只给开放平台：开放平台的目录一律从
-                                上游拉，模拟客户端的目录归代码。 */}
+                                上游拉取，插件注册平台的目录由插件提供。 */}
                             {refreshControl ? (
                               <Button
                                 size='sm'

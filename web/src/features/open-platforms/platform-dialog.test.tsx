@@ -124,7 +124,7 @@ const presetPlugins = [
   }),
 ]
 /**
- * 表里的一个预置的模拟客户端。
+ * 表里的一个插件注册平台。
  *
  * 播种出来的那一行：挂着 dialect 插件（plugin_ids 非空）—— 地址与额度插件归代码，
  * 面板不摆也不往上送。
@@ -136,6 +136,7 @@ const simulatedPlatform = create(UpstreamSchema, {
   baseUrl: '',
   models: ['MiniMax-M2'],
   pluginIds: ['minimax'],
+  pluginRegistered: true,
   accounts: [],
 })
 
@@ -316,7 +317,7 @@ describe('新增平台：两族类型', () => {
     // id 只摆出来，不是输入框：客户端路径里那一段由预置定。
     expect(screen.queryByLabelText('平台 id')).not.toBeInTheDocument()
     expect(screen.getByText('minimax')).toBeInTheDocument()
-    expect(screen.getByText('客户端走的是 /minimax/v1')).toBeInTheDocument()
+    expect(screen.queryByText(/客户端走的是/)).not.toBeInTheDocument()
     // 地址由模拟端定，模板列表只对方言有意义。插件在弹窗里没有控件（按
     // 地址匹配，不是能选的一格）。
     expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
@@ -439,6 +440,7 @@ describe('改一个模拟客户端', () => {
       label: '我的 MiniMax',
       models: ['MiniMax-M2'],
       pluginIds: ['minimax'],
+      pluginRegistered: true,
       accounts: [],
     })
 
@@ -571,7 +573,7 @@ describe('改平台时怎么判是不是模拟客户端', () => {
     expect(screen.queryByLabelText('模型目录')).not.toBeInTheDocument()
     // 说清这一格为什么没有。
     expect(
-      screen.getByText('模型目录由代码提供，不能改。')
+      screen.getByText('模型目录由代码提供。')
     ).toBeInTheDocument()
   })
 
@@ -587,7 +589,7 @@ describe('改平台时怎么判是不是模拟客户端', () => {
       screen.getByText('模型目录由平台提供，用刷新按钮重新拉取。')
     ).toBeInTheDocument()
     expect(
-      screen.queryByText('模型目录由代码提供，不能改。')
+      screen.queryByText('模型目录由代码提供。')
     ).not.toBeInTheDocument()
   })
 })
@@ -943,7 +945,7 @@ describe('自动填充模型参数', () => {
 
     expect(toggle()).not.toBeChecked()
     expect(
-      screen.getByText('平台没报的能力参数按模型 id 从共性表取')
+      screen.getByText('接口未获取的参数从共性表获取')
     ).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '保存' }))
@@ -1003,7 +1005,7 @@ describe('自动填充模型参数', () => {
       screen.queryByRole('switch', { name: '自动填充模型参数' })
     ).not.toBeInTheDocument()
     expect(
-      screen.queryByText('平台没报的能力参数按模型 id 从共性表取')
+      screen.queryByText('接口未获取的参数从共性表获取')
     ).not.toBeInTheDocument()
   })
 

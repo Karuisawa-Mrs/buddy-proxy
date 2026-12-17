@@ -81,14 +81,14 @@ export function baseUrlProblem(value: string): string | null {
  * 这一份草稿提交前有什么不对。
  *
  * 只判界面上此刻摆着的那几格：`undefined` 表示这一格不摆（不判），空串表示
- * 摆了但没填（要报）。模拟客户端的 id 由预置定、地址归代码，那两格不摆；
+ * 摆了但没填（要报）。插件注册平台的 id 与地址由注册信息提供，那两格不摆；
  * 改平台时 id 改不了，也不判。
  */
 export function platformProblems(input: {
   /** 平台 id：改平台时 id 改不了，传 undefined 跳过这一格。 */
   id?: string
   label: string
-  /** 地址：模拟客户端的地址归代码，传 undefined 跳过这一格。 */
+  /** 地址：插件注册平台由注册信息提供地址，传 undefined 跳过这一格。 */
   baseUrl?: string
   takenIds: readonly string[]
   accountIds: readonly string[]

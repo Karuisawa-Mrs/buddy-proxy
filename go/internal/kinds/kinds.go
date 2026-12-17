@@ -47,15 +47,6 @@ var dialectKinds = map[string]bool{
 	Responses: true,
 }
 
-// simulatedKinds are the simulated-client kinds carried by SIMULATED_CLIENTS
-// presets (TS platform-catalog.ts).
-var simulatedKinds = map[string]bool{
-	"minimax":   true,
-	"qoder":     true,
-	"workbuddy": true,
-	"zcode":     true,
-}
-
 // legacyVendorKinds are Go-legacy platform plugin kinds that TS stores as
 // kind "openai" platform plugins (kept accepted through IsKnown only).
 var legacyVendorKinds = map[string]bool{
@@ -118,12 +109,6 @@ func IsDialect(kind string) bool {
 	return dialectKinds[k] || k == Gemini
 }
 
-// IsSimulated reports whether kind names a simulated-client preset family.
-// Exact registry spelling; the empty string is not simulated.
-func IsSimulated(kind string) bool {
-	return simulatedKinds[kind]
-}
-
 // IsOpenPlatform mirrors TS ProviderKind.openPlatform: true for the three
 // compatible-platform dialect kinds (openai/anthropic/responses). Exact TS
 // kindOf lookup semantics.
@@ -153,11 +138,6 @@ func DialectKinds() []string {
 	return []string{Anthropic, OpenAI, Responses}
 }
 
-// SimulatedKinds returns the simulated-client kind names (stable order).
-func SimulatedKinds() []string {
-	return []string{"minimax", "qoder", "workbuddy", "zcode"}
-}
-
 // OpenPlatformKinds returns the TS openPlatform dialect kind names (stable order).
 func OpenPlatformKinds() []string {
 	return []string{Anthropic, OpenAI, Responses}
@@ -174,6 +154,6 @@ func LegacyKinds() []string {
 func All() []string {
 	out := make([]string, 0, 7)
 	out = append(out, DialectKinds()...)
-	out = append(out, SimulatedKinds()...)
+	out = append(out, "minimax", "qoder", "workbuddy", "zcode")
 	return out
 }

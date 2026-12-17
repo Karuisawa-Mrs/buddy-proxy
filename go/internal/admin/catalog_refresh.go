@@ -7,7 +7,7 @@ package admin
 // lib/router/catalog-routes.ts 的 refreshOpenPlatformCatalogQuietly /
 // bootstrap 的启动轮询：
 //   - 目录过期（now - fetchedAt >= 30min，OPEN_PLATFORM_CATALOG_TTL_MS）
-//     才拉；模拟客户端族（isSimulatedKind）的目录由代码给出，跳过。
+//     才拉；插件注册平台的目录由插件提供，跳过。
 //   - 同平台同时只拉一轮（inFlight 去重，后来者跟着这一轮走）；拉不到
 //     之后退避 5 分钟（FAILURE_BACKOFF_MS），手动 force 跳过退避。
 //   - 这一轮从不向上抛：库开不了、写不回去都归一成一条 WARN 日志，

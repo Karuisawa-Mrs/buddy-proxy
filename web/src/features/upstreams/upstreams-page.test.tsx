@@ -43,7 +43,7 @@ vi.mock('sonner', () => ({
   Toaster: () => null,
 }))
 
-/** 一个模拟客户端平台：表里有行，地址与目录归代码。 */
+/** 一个插件注册的平台：表里有行，地址与目录由插件提供。 */
 function platform(
   overrides: Partial<MessageInitShape<typeof UpstreamSchema>> = {}
 ) {
@@ -59,6 +59,7 @@ function platform(
     hasEnabledAccount: true,
     // 播种出来的平台行归 dialect 插件：plugin_ids 非空，能改能删，目录归插件。
     pluginIds: ['minimax'],
+    pluginRegistered: true,
     accounts: [
       create(AccountSchema, {
         id: 'minimax',
@@ -106,6 +107,7 @@ function codeOnly(
 ) {
   return platform({
     id: 'ghost',
+    pluginRegistered: false,
     kind: 'ghost',
     label: '只有代码的平台',
     pluginIds: [],
@@ -127,15 +129,15 @@ function codeOnly(
 function platformKinds() {
   return [
     create(PlatformKindSchema, {
-      kind: 'minimax',
-      label: 'MiniMax Code',
-      presetId: 'minimax',
-      category: 'simulated',
-    }),
-    create(PlatformKindSchema, {
       kind: 'openai',
       label: 'OpenAI 兼容',
       category: 'open',
+    }),
+    create(PlatformKindSchema, {
+      kind: 'minimax',
+      label: 'MiniMax Code',
+      presetId: 'minimax',
+      category: 'plugin',
     }),
   ]
 }

@@ -234,6 +234,7 @@ func (s *service) ListUpstreams(
 					ModelsFetchedAtMs: models.FetchedAt,
 					TraitsFromCommon:  p.TraitsFromCommon,
 					PluginIds:         p.PluginIDs,
+					PluginRegistered:  s.isPluginKind(p.Kind),
 				}
 				if !s.isPluginKind(p.Kind) {
 					for _, t := range parseStoredHeaders(p.Headers) {
@@ -261,6 +262,7 @@ func (s *service) ListUpstreams(
 				BaseUrl:          r.BaseURL,
 				ModelsUrl:        r.ModelsURL,
 				PluginIds:        r.PluginIDs,
+				PluginRegistered: s.isPluginKind(r.Kind),
 				TraitsFromCommon: r.TraitsFromCommon,
 			}
 			if !s.isPluginKind(r.Kind) {
@@ -295,8 +297,8 @@ func (s *service) ListUpstreams(
 	// 各平台的额度结论（TS getUpstreamsViews 的 quota 那一格）：平台级
 	// 合并一行，从各账号的 quota:<accountId> 快照读（quota_refresh.go）。
 	// 额度面不看推理方言（kind）：kind=responses / anthropic 的行只要地址
-	// 命中插件声明照样填额度结论；只有模拟客户端预置行跳过——它们没有
-	// 额度接口（TS kind.quotas 空：isSimulatedKind），额度面留零。
+	// 命中插件声明照样填额度结论；插件注册的平台行跳过——它们没有额度接口，
+	// 额度面留零。
 	cooldowns := map[string]store.CooldownRow{}
 	if bst != nil {
 		if rows, err := bst.Cooldowns(ctx); err == nil {

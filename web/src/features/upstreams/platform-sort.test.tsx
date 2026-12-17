@@ -38,6 +38,7 @@ function platform(
     accountCount: 1,
     hasEnabledAccount: true,
     pluginIds: ['minimax'],
+    pluginRegistered: true,
     accounts: [
       create(AccountSchema, {
         id,

@@ -166,7 +166,7 @@ export function useAddPlatform() {
  * 一律从上游拉），额度插件按地址匹配（都不是用户填的格），所以这一单里
  * 没有这两摊。
  *
- * 模拟客户端的地址归代码：那种平台调用方整格不给（`undefined`）
+ * 插件注册平台不提交地址：调用方整格不给（`undefined`）
  * —— 给空串在这条 RPC 上就是「清空那一格」（合同里 string 没有 presence 位，
  * 约定写在 `UpdatePlatformRequest` 的注释里）。不给的那格这里不往消息里放。
  *
@@ -189,7 +189,7 @@ export function useUpdatePlatform() {
       traitsFromCommon?: boolean
       /**
        * 注入头完整列表：没给 = 这一格别动；给了空列表 = 清空。
-       * 开放平台每次保存都带，模拟客户端这一族不带。
+       * 开放平台每次保存都带，插件注册平台不带。
        */
       headers?: HeaderField[]
     }) => {

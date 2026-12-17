@@ -12,7 +12,7 @@ package admin
 //	① QUOTA 面只认地址：行 base_url 对上 quota.baseUrls 之一
 //	   （sameQuotaBase，见 baseURLMatches）。kind（推理方言）不参与——额度与
 //	   推理无关（2026-12-15 拍板）：kind=responses / anthropic 的行地址命中
-//	   时同样挂 quota 插件。模拟端预置行 base_url 为空，地址腿天然不中。
+//	   时同样挂 quota 插件。插件注册平台行 base_url 为空，地址匹配不命中。
 //	② FORWARD（dialect）面认 kind + 地址：行 kind 命中插件 manifest.kind，
 //	   且行 base_url 对上 defaultBaseUrl，或行本身是该插件的预置行
 //	   （preset id 表命中）。

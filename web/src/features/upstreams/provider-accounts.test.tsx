@@ -84,6 +84,7 @@ function platform(accounts: Account[]): Upstream {
     hasEnabledAccount: accounts.some((row) => row.enabled),
     // 插件播种行：plugin_ids 挂 dialect 插件，登记表按它查 LOGIN 能力与可见性。
     pluginIds: ['minimax'],
+    pluginRegistered: true,
     accounts,
   })
 }

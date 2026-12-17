@@ -266,7 +266,7 @@ describe('上游页的状态徽章', () => {
     expect(screen.getByText('凭据被拒绝：重新登录')).toBeInTheDocument()
     expect(
       screen.getByText(
-        '上游把模型排进队列，暂时发不出去：这里改不了什么，等它自己放行'
+        '上游将模型排入队列，暂时无法发送，需等待上游放行。'
       )
     ).toBeInTheDocument()
     // 徽标说「正在登录」一次；原因句不再重复同一句。

@@ -97,8 +97,14 @@ func TestListUpstreamsCarriesPlatformLabelAndHeaders(t *testing.T) {
 	if sim.GetLabel() != "模拟平台" {
 		t.Fatalf("模拟行的 label 仍应回平台行值，实 %q", sim.GetLabel())
 	}
+	if gw.GetPluginRegistered() {
+		t.Fatal("my-gateway 不应标记为插件注册平台")
+	}
+	if !sim.GetPluginRegistered() {
+		t.Fatal("sim-one 应标记为插件注册平台")
+	}
 	if len(sim.GetHeaders()) != 0 {
-		t.Fatalf("模拟客户端那一族 headers 应为空，实 %v", sim.GetHeaders())
+		t.Fatalf("插件注册平台 headers 应为空，实 %v", sim.GetHeaders())
 	}
 }
 
