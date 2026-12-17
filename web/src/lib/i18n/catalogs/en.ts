@@ -995,7 +995,7 @@ export const en: Record<keyof typeof zh, string> = {
   'credentialKind.pluginHint': 'One credential required by quota plugin “{{label}}”',
   'credentialKind.kindsFailed':
     'Account types are unavailable, so the credential layout is unknown: {{message}}',
-  'providerKeys.hint': 'Leave a field empty to clear that credential.',
+  'providerKeys.hint': 'Leave a field empty to keep that credential unchanged.',
   'providerKeys.cancel': 'Cancel',
   'providerKeys.save': 'Save',
 

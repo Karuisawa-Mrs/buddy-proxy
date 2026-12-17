@@ -30,8 +30,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1008,80 +1010,285 @@ func fetchModelListDetailed(ctx context.Context, base, key, kind string) (fetche
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fetchedModels{}, fmt.Errorf("models list: HTTP %d", resp.StatusCode)
 	}
-	var payload struct {
-		Data []map[string]any `json:"data"`
+	var root any
+	if err := json.NewDecoder(resp.Body).Decode(&root); err != nil {
+		return fetchedModels{}, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	entries, err := parseModelListEntries(root)
+	if err != nil {
 		return fetchedModels{}, err
 	}
 	out := fetchedModels{ids: []string{}, traits: map[string]modelTraits{}}
-	for _, item := range payload.Data {
-		id, _ := item["id"].(string)
-		id = strings.TrimSpace(id)
-		if id == "" {
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if entry.id == "" || seen[entry.id] {
 			continue
 		}
-		out.ids = append(out.ids, id)
-		if t := traitsFromUpstreamModel(item); len(t) > 0 {
-			out.traits[id] = t
+		seen[entry.id] = true
+		out.ids = append(out.ids, entry.id)
+		if len(entry.traits) > 0 {
+			out.traits[entry.id] = entry.traits
 		}
 	}
-	out.ids = normalizeModelNames(out.ids)
 	return out, nil
 }
 
-// traitsFromUpstreamModel picks the recognized trait fields off one
-// upstream model object (TS traitsFromUpstreamModel in
-// open-platforms.ts / modelsOf): context/maxOutput numbers, bool
-// reasoning/toolCall, string arrays for efforts, credits/billing when
-// present. Unknown keys are dropped.
-func traitsFromUpstreamModel(item map[string]any) modelTraits {
-	t := modelTraits{}
-	num := func(dst string, keys ...string) {
-		for _, k := range keys {
-			switch v := item[k].(type) {
-			case float64:
-				if v >= 0 {
-					t[dst] = v
+// parsedModelEntry is one model from an upstream /models answer (TS ParsedModel).
+type parsedModelEntry struct {
+	id     string
+	traits modelTraits
+}
+
+// upstreamTraitPaths mirrors TS lib/upstream/open-platform-catalog.ts TRAIT_PATHS.
+// Each key lists candidate JSON paths in priority order; `a[].b` means "try
+// every element of array a". credits are deliberately not listed (the upstream
+// calls multiplier / per-million price / credits all "price"; guessing units
+// would be wrong).
+var upstreamTraitPaths = map[string][]string{
+	"contextWindow": {
+		"context_length",
+		"max_context_length",
+		"limit.context",
+		"input_modalities[].supported_inputs.max_context_length.value",
+		"context_window",
+		"max_input_tokens",
+	},
+	"maxOutputTokens": {
+		"max_output_tokens",
+		"max_output_length",
+		"max_completion_tokens",
+		"max_tokens",
+		"limit.output",
+	},
+	"reasoning": {
+		"supports_reasoning",
+		"capabilities.reasoning.supported",
+	},
+	"toolCall": {
+		"supports_tools",
+		"capabilities.tools.supported",
+	},
+	"efforts": {
+		"capabilities.reasoning.effort",
+		"supported_efforts",
+		"supportedEfforts",
+	},
+	"defaultEffort": {
+		"default_effort",
+		"reasoning.effort",
+	},
+	"modalitiesInput":  {"modalities.input"},
+	"modalitiesOutput": {"modalities.output"},
+}
+
+// parseModelListEntries accepts both upstream list shapes (TS parseModelList):
+// { data: [{ id }] } and { models: [{ name }] }.
+func parseModelListEntries(root any) ([]parsedModelEntry, error) {
+	body, ok := root.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("models list: unrecognized payload")
+	}
+	var rawList []any
+	if v, ok := body["data"].([]any); ok {
+		rawList = v
+	} else if v, ok := body["models"].([]any); ok {
+		rawList = v
+	} else {
+		return nil, fmt.Errorf("models list: unrecognized payload")
+	}
+	out := make([]parsedModelEntry, 0, len(rawList))
+	for _, entry := range rawList {
+		id := ""
+		var item any
+		switch x := entry.(type) {
+		case string:
+			id = strings.TrimSpace(x)
+		case map[string]any:
+			item = x
+			if s, ok := x["id"].(string); ok {
+				id = s
+			}
+			if strings.TrimSpace(id) == "" {
+				if s, ok := x["name"].(string); ok {
+					id = s
 				}
-				return
-			case string:
-				var f float64
-				if _, err := fmt.Sscan(v, &f); err == nil && f >= 0 {
-					t[dst] = f
+			}
+			id = strings.TrimSpace(id)
+		}
+		if id == "" {
+			continue
+		}
+		var traits modelTraits
+		if item != nil {
+			traits = traitsFromUpstreamEntry(item)
+		}
+		out = append(out, parsedModelEntry{id: id, traits: traits})
+	}
+	return out, nil
+}
+
+// upstreamPathValue walks one TS trait path (`.` separated, `[]` wildcard).
+func upstreamPathValue(root any, path string) (any, bool) {
+	current := []any{root}
+	for _, segment := range strings.Split(path, ".") {
+		wildcard := strings.HasSuffix(segment, "[]")
+		key := strings.TrimSuffix(segment, "[]")
+		next := []any{}
+		for _, node := range current {
+			m, ok := node.(map[string]any)
+			if !ok {
+				continue
+			}
+			value, ok := m[key]
+			if !ok || value == nil {
+				continue
+			}
+			if wildcard {
+				if arr, ok := value.([]any); ok && len(arr) > 0 {
+					next = append(next, arr...)
 				}
-				return
+			} else {
+				next = append(next, value)
+			}
+		}
+		if len(next) == 0 {
+			return nil, false
+		}
+		current = next
+	}
+	return current[0], true
+}
+
+func upstreamTraitNumber(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		if !math.IsNaN(n) && !math.IsInf(n, 0) && n >= 0 {
+			return n, true
+		}
+	case float32:
+		f := float64(n)
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
+			return f, true
+		}
+	case int:
+		if n >= 0 {
+			return float64(n), true
+		}
+	case int64:
+		if n >= 0 {
+			return float64(n), true
+		}
+	case json.Number:
+		if f, err := n.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
+			return f, true
+		}
+	case string:
+		if strings.TrimSpace(n) != "" {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil &&
+				!math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
+				return f, true
 			}
 		}
 	}
-	num("contextWindow", "contextWindow", "context_length", "contextLength", "maxModelLen")
-	num("maxOutputTokens", "maxOutputTokens", "max_output_tokens", "maxCompletionTokens")
-	if v, ok := item["reasoning"].(bool); ok {
+	return 0, false
+}
+
+func firstUpstreamTraitNumber(root any, paths []string) (float64, bool) {
+	for _, path := range paths {
+		v, ok := upstreamPathValue(root, path)
+		if !ok {
+			continue
+		}
+		if f, ok := upstreamTraitNumber(v); ok {
+			return f, true
+		}
+	}
+	return 0, false
+}
+
+func firstUpstreamTraitBool(root any, paths []string) (bool, bool) {
+	for _, path := range paths {
+		v, ok := upstreamPathValue(root, path)
+		if !ok {
+			continue
+		}
+		if b, ok := v.(bool); ok {
+			return b, true
+		}
+	}
+	return false, false
+}
+
+func firstUpstreamTraitString(root any, paths []string) (string, bool) {
+	for _, path := range paths {
+		v, ok := upstreamPathValue(root, path)
+		if !ok {
+			continue
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s), true
+		}
+	}
+	return "", false
+}
+
+func firstUpstreamTraitStringList(root any, paths []string) ([]string, bool) {
+	for _, path := range paths {
+		v, ok := upstreamPathValue(root, path)
+		if !ok {
+			continue
+		}
+		arr, ok := v.([]any)
+		if !ok {
+			continue
+		}
+		out := []string{}
+		seen := map[string]bool{}
+		for _, raw := range arr {
+			name := ""
+			if s, ok := raw.(string); ok {
+				name = strings.TrimSpace(s)
+			} else if raw != nil {
+				name = strings.TrimSpace(fmt.Sprint(raw))
+			}
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// traitsFromUpstreamEntry ports TS traitsFromEntry: only fields the upstream
+// actually reported are kept; 0 / false / [] are explicit answers and kept.
+func traitsFromUpstreamEntry(entry any) modelTraits {
+	t := modelTraits{}
+	if v, ok := firstUpstreamTraitNumber(entry, upstreamTraitPaths["contextWindow"]); ok {
+		t["contextWindow"] = v
+	}
+	if v, ok := firstUpstreamTraitNumber(entry, upstreamTraitPaths["maxOutputTokens"]); ok {
+		t["maxOutputTokens"] = v
+	}
+	if v, ok := firstUpstreamTraitBool(entry, upstreamTraitPaths["reasoning"]); ok {
 		t["reasoning"] = v
 	}
-	if v, ok := item["toolCall"].(bool); ok {
-		t["toolCall"] = v
-	} else if v, ok := item["tool_call"].(bool); ok {
+	if v, ok := firstUpstreamTraitBool(entry, upstreamTraitPaths["toolCall"]); ok {
 		t["toolCall"] = v
 	}
-	if arr, ok := item["effortOptions"].([]any); ok {
-		strs := []string{}
-		for _, e := range arr {
-			if s, ok := e.(string); ok {
-				strs = append(strs, s)
-			}
-		}
-		if len(strs) > 0 {
-			t["efforts"] = strs
-		}
+	if v, ok := firstUpstreamTraitStringList(entry, upstreamTraitPaths["efforts"]); ok {
+		t["efforts"] = v
 	}
-	if v, ok := item["credits"]; ok {
-		if f, ok := v.(float64); ok && f >= 0 {
-			t["credits"] = f
-		}
+	if v, ok := firstUpstreamTraitStringList(entry, upstreamTraitPaths["modalitiesInput"]); ok {
+		t["modalitiesInput"] = v
 	}
-	if v, ok := item["billing"].(map[string]any); ok && len(v) > 0 {
-		t["billing"] = v
+	if v, ok := firstUpstreamTraitStringList(entry, upstreamTraitPaths["modalitiesOutput"]); ok {
+		t["modalitiesOutput"] = v
+	}
+	if v, ok := firstUpstreamTraitString(entry, upstreamTraitPaths["defaultEffort"]); ok {
+		t["defaultEffort"] = v
 	}
 	return t
 }

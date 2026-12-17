@@ -44,7 +44,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -761,7 +760,7 @@ func (s *service) quotaFieldsOf(row store.ProviderRow) []quotaFieldDecl {
 			continue
 		}
 		for _, base := range q.BaseURLs {
-			if base != row.BaseURL {
+			if !baseURLMatches(row.BaseURL, base) {
 				continue
 			}
 			var out []quotaFieldDecl
@@ -816,10 +815,12 @@ func (s *service) SetProviderKeys(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	kind := ""
+	infer := ""
 	ownerID := upstreamID
 	platformID := upstreamID
 	if found {
 		kind = s.kindOfMergedRow(row.Platform, row.Kind)
+		infer = s.inferWithForRow(row)
 		platformID = row.Platform
 	} else {
 		// Panel handed back a platform id (its first account's id
@@ -827,6 +828,7 @@ func (s *service) SetProviderKeys(
 		// or the platform row itself.
 		if m, ok := s.manifestForPlatform(upstreamID); ok {
 			kind, platformID = strings.ToLower(strings.TrimSpace(m.Kind)), m.ID
+			infer = strings.ToLower(strings.TrimSpace(m.InferWith))
 		} else if prow, ok2, err2 := st.GetPlatform(ctx, upstreamID); err2 != nil {
 			return nil, connect.NewError(connect.CodeInternal, err2)
 		} else if ok2 {
@@ -835,11 +837,14 @@ func (s *service) SetProviderKeys(
 			row.BaseURL = prow.BaseURL
 		}
 	}
+	if infer == "" {
+		infer = inferWithOf(kind)
+	}
 
 	// Dynamic-field kinds (open platforms: inference key + plugin
 	// fields) validate the slot count before writing anything — a short
 	// array would silently clear the missing plugin slots.
-	if inferWithOf(kind) == "api_key" {
+	if infer == "api_key" {
 		fields := s.quotaFieldsOf(row)
 		if len(keys) < 1+len(fields) {
 			names := []string{"推理 Key"}
@@ -858,7 +863,7 @@ func (s *service) SetProviderKeys(
 		return connect.NewResponse(&adminv1.SetProviderKeysResponse{Count: int32(count)}), nil
 	}
 
-	if noKeyKinds[kind] {
+	if noKeyKinds[kind] || infer == "session" {
 		note := ""
 		if kind == "minimax" {
 			note = "it logs in, there is no key to write"
@@ -879,8 +884,10 @@ func (s *service) SetProviderKeys(
 // writeKeySlots writes the key-only slots positionally: slot 0 → the
 // inference key row (:key, kind "key", {"apiKey": v}); slot i>0 → plugin
 // field i-1's row (:<name>, kind "account", {"value": v}). An empty slot
-// deletes its row (clearing a key is a write of that slot, never a
-// logout). Returns slots written. Session/login rows are not touched.
+// leaves that credential untouched (the panel cannot read back secrets, so
+// submitting a blank field must mean "unchanged", never "delete"); to remove
+// a credential the account itself is deleted. Returns slots written.
+// Session/login rows are not touched.
 func (s *service) writeKeySlots(
 	ctx context.Context,
 	st accountStore,
@@ -890,10 +897,10 @@ func (s *service) writeKeySlots(
 ) (int, error) {
 	count := 0
 	// Slot 0: inference key.
-	if err := writeSecretValue(ctx, st, keySecretID(accountID, "key"), "key", "apiKey", keys[0]); err != nil {
-		return count, err
-	}
 	if keys[0] != "" {
+		if err := writeSecretValue(ctx, st, keySecretID(accountID, "key"), "key", "apiKey", keys[0]); err != nil {
+			return count, err
+		}
 		count++
 	}
 	for i, f := range fields {
@@ -901,23 +908,22 @@ func (s *service) writeKeySlots(
 		if i+1 < len(keys) {
 			v = keys[i+1]
 		}
-		if err := writeSecretValue(ctx, st, keySecretID(accountID, f.Name), "account", "value", v); err != nil {
-			return count, err
-		}
 		if v != "" {
+			if err := writeSecretValue(ctx, st, keySecretID(accountID, f.Name), "account", "value", v); err != nil {
+				return count, err
+			}
 			count++
 		}
 	}
 	return count, nil
 }
 
-// writeSecretValue sets one {"<field>": value} secret row, or deletes it
-// when value is empty (TS writeOpenPlatformKey/writePluginField).
+// writeSecretValue sets one {"<field>": value} secret row. Empty values are
+// ignored by the caller; this helper performs an upsert for a non-empty value.
 func writeSecretValue(ctx context.Context, st accountStore, id, kind, field, value string) error {
 	v := strings.TrimSpace(value)
 	if v == "" {
-		_, err := st.DeleteSecret(ctx, id)
-		return err
+		return nil
 	}
 	raw, err := json.Marshal(map[string]string{field: v})
 	if err != nil {
@@ -1208,39 +1214,11 @@ func fetchModelList(ctx context.Context, base, key string) ([]string, error) {
 }
 
 func fetchModelListKind(ctx context.Context, base, key, kind string) ([]string, error) {
-	url := base
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	fetched, err := fetchModelListDetailed(ctx, base, key, kind)
 	if err != nil {
 		return nil, err
 	}
-	for name, value := range catalogAuthHeaders(kind, key) {
-		req.Header.Set(name, value)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("models list: HTTP %d", resp.StatusCode)
-	}
-	var payload struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(payload.Data))
-	for _, m := range payload.Data {
-		if m.ID != "" {
-			out = append(out, m.ID)
-		}
-	}
-	return out, nil
+	return fetched.ids, nil
 }
 
 // testInferenceKey asks the platform for its model list with the stored

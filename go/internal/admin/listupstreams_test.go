@@ -11,6 +11,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,5 +151,105 @@ func TestListUpstreamsCarriesPlatformModels(t *testing.T) {
 	}
 	if gw.GetModelsFetchedAtMs() != models.FetchedAt {
 		t.Fatalf("modelsFetchedAtMs 应原样回平台行的值，实 %d", gw.GetModelsFetchedAtMs())
+	}
+}
+
+// TestListUpstreamsModelCountAndListModelsIncludeOverrides pins custom
+// model overrides on a platform whose fetched catalog is empty: ListModels
+// must publish them and ListUpstreams.modelCount must count them (the
+// panel's GroupPicker reads modelCount).
+func TestListUpstreamsModelCountAndListModelsIncludeOverrides(t *testing.T) {
+	svc, _, st := seedPluginTable(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "ov-platform", Label: "Override 平台", BaseURL: "https://api.example.com/v1",
+		Models: emptyModelsJSON(), Kind: "openai", Headers: "[]",
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert platform: %v", err)
+	}
+	if err := st.UpsertProvider(ctx, store.ProviderRow{
+		ID: "ov-acct", Platform: "ov-platform", Alias: "ov-acct", Enabled: true,
+		Weight: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	if err := st.UpsertOverrides(ctx, "ov-platform", []store.OverrideRow{
+		{PlatformID: "ov-platform", ModelID: "custom-a", Data: `{"displayName":"Custom A"}`},
+		{PlatformID: "ov-platform", ModelID: "custom-b", Data: `{"displayName":"Custom B"}`},
+	}); err != nil {
+		t.Fatalf("upsert overrides: %v", err)
+	}
+
+	upResp, err := svc.ListUpstreams(ctx, connect.NewRequest(&adminv1.ListUpstreamsRequest{}))
+	if err != nil {
+		t.Fatalf("ListUpstreams: %v", err)
+	}
+	var gotCount int32 = -1
+	for _, up := range upResp.Msg.GetUpstreams() {
+		if up.GetId() == "ov-platform" {
+			gotCount = up.GetModelCount()
+		}
+	}
+	if gotCount != 2 {
+		t.Fatalf("modelCount = %d, want 2 (override-only models counted)", gotCount)
+	}
+
+	modelsResp, err := svc.ListModels(ctx, connect.NewRequest(&adminv1.ListModelsRequest{UpstreamId: "ov-platform"}))
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	got := map[string]string{}
+	for _, m := range modelsResp.Msg.GetModels() {
+		got[m.GetId()] = m.GetDisplayName()
+	}
+	if len(got) != 2 || got["custom-a"] != "Custom A" || got["custom-b"] != "Custom B" {
+		t.Fatalf("ListModels = %v, want custom-a/custom-b overrides", got)
+	}
+}
+
+// TestSetProviderKeysKeepsBlankSlotsAndWritesQuotaFields pins the
+// non-destructive credential write: leaving the inference key blank while
+// filling quota-plugin fields must keep the existing inference key and
+// write the plugin fields (the panel cannot echo secrets back).
+func TestSetProviderKeysKeepsBlankSlotsAndWritesQuotaFields(t *testing.T) {
+	svc, _, st := seedPluginTable(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "qv-platform", Label: "Quota 平台",
+		BaseURL: "https://synth-quota.example/v1", Models: emptyModelsJSON(),
+		Kind: "openai", Headers: "[]", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert platform: %v", err)
+	}
+	if err := st.UpsertProvider(ctx, store.ProviderRow{
+		ID: "qv-acct", Platform: "qv-platform", Alias: "qv-acct", Enabled: true,
+		Weight: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	if err := st.UpsertSecret(ctx, keySecretID("qv-acct", "key"), "key", `{"apiKey":"sk-old"}`); err != nil { // privacy:allow — 编造的样例
+		t.Fatalf("upsert key: %v", err)
+	}
+
+	resp, err := svc.SetProviderKeys(ctx, connect.NewRequest(&adminv1.SetProviderKeysRequest{
+		UpstreamId: "qv-acct",
+		Keys:       []string{"", "cookie-new"}, // privacy:allow — 编造的样例
+	}))
+	if err != nil {
+		t.Fatalf("SetProviderKeys: %v", err)
+	}
+	if resp.Msg.GetCount() != 1 {
+		t.Fatalf("count = %d, want 1 (only the cookie slot written)", resp.Msg.GetCount())
+	}
+	keyRec, found, err := st.GetSecret(ctx, keySecretID("qv-acct", "key"))
+	if err != nil || !found || !strings.Contains(keyRec.Data, "sk-old") { // privacy:allow — 编造的样例
+		t.Fatalf("existing inference key was cleared: found=%v data=%q err=%v", found, keyRec.Data, err)
+	}
+	cookieRec, found, err := st.GetSecret(ctx, keySecretID("qv-acct", "cookie"))
+	if err != nil || !found || !strings.Contains(cookieRec.Data, "cookie-new") { // privacy:allow — 编造的样例
+		t.Fatalf("quota field not written: found=%v data=%q err=%v", found, cookieRec.Data, err)
 	}
 }

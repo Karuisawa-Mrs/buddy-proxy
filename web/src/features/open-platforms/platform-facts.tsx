@@ -48,7 +48,7 @@ function modelLine(upstream: Upstream): string {
       ? formatLocalMoment(upstream.modelsFetchedAtMs)
       : i18n.t('openPlatforms.neverFetched')
   return i18n.t('openPlatforms.modelsLine', {
-    count: upstream.models.length,
+    count: upstream.modelCount > 0 ? upstream.modelCount : upstream.models.length,
     at,
   })
 }

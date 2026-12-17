@@ -979,7 +979,7 @@ export const zh = {
   'credentialKind.title': '{{label}}的凭据',
   'credentialKind.pluginHint': '额度插件「{{label}}」要的一段凭据',
   'credentialKind.kindsFailed': '账号类型取不到，凭据格子数不确定：{{message}}',
-  'providerKeys.hint': '留空的格子表示清掉那一段。',
+  'providerKeys.hint': '留空的格子保持不变。',
   'providerKeys.cancel': '取消',
   'providerKeys.save': '保存',
 

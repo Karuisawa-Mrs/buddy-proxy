@@ -94,7 +94,7 @@ describe('登录反馈与凭据说法（英文）', () => {
     )
 
     expect(
-      screen.getByText('Leave a field empty to clear that credential.')
+      screen.getByText('Leave a field empty to keep that credential unchanged.')
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
     await userEvent.setup({ delay: null }).click(screen.getByRole('button', { name: 'Save' }))

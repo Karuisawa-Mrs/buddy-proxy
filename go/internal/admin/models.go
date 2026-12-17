@@ -169,16 +169,46 @@ func (s *service) catalogGroupsOf(ctx context.Context, st modelsStore) (map[stri
 			prow := byID[platform]
 			models = dialectCatalogModels(parsePlatformModels(prow.Models))
 		}
-		if len(models) == 0 {
-			continue
-		}
 		overrides, err := s.readOverrides(ctx, st, platform)
 		if err != nil {
 			return nil, err
 		}
-		out[platform] = applyCatalogOverrides(models, overrides)
+		models = applyCatalogOverrides(models, overrides)
+		if len(models) == 0 {
+			continue
+		}
+		out[platform] = models
 	}
 	return out, nil
+}
+
+// catalogModelCountForPlatform is TS upstreamModelCount: the platform's
+// kind catalog for its first account (any enabled state), wrapped by
+// platform_model_override. Used by ListUpstreams.modelCount so the panel's
+// model counter and GroupPicker agree with ListModels.
+func (s *service) catalogModelCountForPlatform(ctx context.Context, st modelsStore, plat store.PlatformRow, accounts []store.ProviderRow) (int, error) {
+	if len(accounts) == 0 {
+		return 0, nil
+	}
+	kind := strings.ToLower(strings.TrimSpace(plat.Kind))
+	if kind == "" {
+		kind = s.credentialKindOf(accounts[0])
+	}
+	if kind == "" {
+		return 0, nil
+	}
+	var models []catalogModel
+	if s.isPluginKind(kind) {
+		models = s.pluginCatalogModels(ctx, kind, accounts[0])
+	} else {
+		models = dialectCatalogModels(parsePlatformModels(plat.Models))
+	}
+	overrides, err := s.readOverrides(ctx, st, plat.ID)
+	if err != nil {
+		return 0, err
+	}
+	models = applyCatalogOverrides(models, overrides)
+	return len(models), nil
 }
 
 // pluginCatalogModels calls the kind plugin's models hook (TS

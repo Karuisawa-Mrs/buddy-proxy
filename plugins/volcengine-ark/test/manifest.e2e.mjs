@@ -22,5 +22,8 @@ test("manifest：宿主解码结果与 fixtures/manifest.json 一致，登录走
       manifest.quota.fields.map((f) => f.name),
       ["access_key", "secret_key"],
     );
+    assert.ok(!session.plugin.capabilities.includes("forward"), "开放平台插件不应导出 forward");
+    assert.ok(session.plugin.capabilities.includes("login"));
+    assert.ok(session.plugin.capabilities.includes("quota"));
   });
 });

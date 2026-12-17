@@ -211,6 +211,7 @@ func (s *service) ListUpstreams(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	byPlatform := make(map[string]*adminv1.Upstream)
+	platformRowsByID := make(map[string]store.PlatformRow)
 	accountsByPlatform := make(map[string][]store.ProviderRow)
 	acctSt := s.accountStoreOf()
 	bst := s.benefitsStoreOf()
@@ -221,6 +222,7 @@ func (s *service) ListUpstreams(
 	if bst != nil {
 		if plats, perr := bst.ListPlatforms(ctx); perr == nil {
 			for _, p := range plats {
+				platformRowsByID[p.ID] = p
 				models := parsePlatformModels(p.Models)
 				up := &adminv1.Upstream{
 					Id:                p.ID,
@@ -312,6 +314,15 @@ func (s *service) ListUpstreams(
 				for _, raw := range q.Fields {
 					up.QuotaPluginFields = append(up.QuotaPluginFields, quotaFieldToProto(raw))
 				}
+			}
+		}
+		if ms := s.modelsStoreOf(); ms != nil {
+			plat, ok := platformRowsByID[up.Id]
+			if !ok {
+				plat = store.PlatformRow{ID: up.Id, Kind: up.Kind, Models: emptyModelsJSON()}
+			}
+			if n, err := s.catalogModelCountForPlatform(ctx, ms, plat, accountsByPlatform[up.Id]); err == nil {
+				up.ModelCount = int32(n)
 			}
 		}
 		up.State = upstreamStateOfAccounts(ctx, bst, accountsByPlatform[up.Id], credsByID, cooldowns)

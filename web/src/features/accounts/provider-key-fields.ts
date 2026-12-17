@@ -10,7 +10,7 @@ import i18n from '@/lib/i18n'
  *
  * 一格就是一段凭据，位置就是顺序：SetProviderKeys 的 keys[] 是按位置读的
  * （第一把是推理用的那把，后面几把按额度插件 fields 的顺序）。留空的那一格表示
- * 清掉它。
+ * 保持不变（面板读不回密钥原文，空提交不能等于删除）。
  *
  * 几格、各叫什么，由服务端的种类声明说（lib/upstream/provider-kinds.ts 的
  * CredentialPlan）：面板不再自己留一张按 kind 查的表。那一份两处写过一次，
@@ -161,16 +161,43 @@ export function providerKeyAccess(input: {
   // 开放平台先判：它的格子是「种类那一格 + 平台行带来的插件那几段」，
   // 不是照声明整份抄（声明里只有推理那一格）。
   if (input.isOpenPlatform) return openPlatformAccess(input, declared)
-  // 模板平台：格子由种类声明定死，不看额度插件。
-  if (!declared || declared.fields.length === 0) return { status: 'none' }
+  // 模板平台（含挂了 FORWARD 插件的平台行）：种类声明的格子 + 额度插件那几段。
+  // 额度插件段是位置化的凭据槽，平台行地址命中插件就应当能填（例如火山方舟的
+  // AK/SK），不能因为行是模板/播种行就丢掉；后端 SetProviderKeys 同样按这个
+  // 顺序读。
+  const fields: ProviderKeyField[] = declared?.fields?.length
+    ? declared.fields.map((field) => ({
+        ...field,
+        id: `${input.kind}-${field.id}`,
+      }))
+    : []
+  const quotaFields = input.quotaPluginFields ?? []
+  if (fields.length === 0 && quotaFields.length > 0) {
+    // 播种行 kind 为空、种类声明查不到时，推理 key 那一格仍然占第一个位置。
+    fields.push({
+      id: `${input.kind || 'plugin'}-key`,
+      label: i18n.t('credentialKind.api_key'),
+    })
+  }
+  for (const field of quotaFields) {
+    fields.push({
+      id: `${input.kind || 'plugin'}-plugin-${field.name}`,
+      label: field.label || field.name,
+      hint: i18n.t('credentialKind.pluginHint', {
+        label: input.quotaPluginLabel || '',
+      }),
+    })
+  }
+  if (fields.length === 0) return { status: 'none' }
   return {
     status: 'ready',
     layout: {
-      title: declared.title,
-      fields: declared.fields.map((field) => ({
-        ...field,
-        id: `${input.kind}-${field.id}`,
-      })),
+      title:
+        declared?.title ||
+        i18n.t('credentialKind.title', {
+          label: input.platformLabel || input.kind,
+        }),
+      fields,
     },
   }
 }

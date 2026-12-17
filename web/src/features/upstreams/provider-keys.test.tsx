@@ -1052,6 +1052,46 @@ describe('凭据弹窗按平台渲染格子', () => {
       screen.queryByLabelText('key（每行一把）')
     ).not.toBeInTheDocument()
   })
+  it('开放平台（火山方舟）：种类一格 + 额度插件 AK/SK 两格都在弹窗里', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: string[][] = []
+
+    renderWithClient({
+      client: clientOf(
+        platformOf('volcengine', 'openai', 'Volcengine Ark', {
+          pluginIds: ['volcengine-ark'],
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+          quotaPluginId: 'volcengine-ark',
+          quotaPluginLabel: '火山方舟套餐额度',
+          quotaPluginFields: [
+            create(QuotaPluginFieldSchema, {
+              name: 'access_key',
+              label: 'AccessKey ID（额度查询）',
+              secret: false,
+            }),
+            create(QuotaPluginFieldSchema, {
+              name: 'secret_key',
+              label: 'SecretAccessKey（额度查询）',
+              secret: true,
+            }),
+          ],
+        }),
+        sent
+      ),
+      children: <UpstreamsPage />,
+    })
+
+    await openDialog(user, 'volcengine')
+
+    expect(await screen.findByLabelText('推理 Key')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('AccessKey ID（额度查询）'), 'ak-1')
+    await user.type(screen.getByLabelText('SecretAccessKey（额度查询）'), 'sk-1')
+    await user.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => {
+      expect(sent).toEqual([['', 'ak-1', 'sk-1']])
+    })
+  })
 })
 
 /**

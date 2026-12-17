@@ -5,12 +5,12 @@ AgentFacade 的第三方平台插件，对接火山引擎方舟（Ark）数据�
 ## 目录
 
 ```
-index.js              插件本体：manifest + loginFlow + credential + forward/forwardStream + quotaProbe
+index.js              插件本体：manifest + loginFlow + credential + quotaProbe
 package.json          仅声明 agentfacade-plugin-test-sdk 开发依赖
 README.md             本文件
 fixtures/             假上游响应与 manifest 快照
 test/harness.mjs      薄封装（只经 agentfacade-plugin-test-sdk 启动真实 pluginrt 运行器）
-test/*.e2e.mjs        端到端测试（manifest / login / credential / forward / quota）
+test/*.e2e.mjs        端到端测试（manifest / login / credential / quota）
 ```
 
 ## 运行测试
@@ -46,11 +46,9 @@ npm test
 - `test(accountRef)` → 报会话状态（无会话 / 过期 / 可用），返回 `generation`。
 - `refresh(accountRef)` → 用会话里保存的 `clientId`（RFC 6749 §6：refresh 必须用签发时的 client_id）与 `refresh_token` 换新令牌；成功写回并 `generation+1`；失败不动会话、返回 `ok:false`。
 
-### forward / forwardStream
+### 推理转发
 
-- `forward(req, emit)` → POST `<baseUrl>/chat/completions`，`Authorization: Bearer <推理 API Key>`。请求体取 `req.body`，缺字段时从 IR 字段回填（`model` / `system` + `messages` 或 `input` / `tools` / `maxTokens` / `temperature` / `topP` / `stop`），强制带 `stream`。非 2xx 返回 `{status, upstreamError:{status,message,businessCode}}` 并 emit `Kind=12`。
-- `forwardStream(req, frame, emit)` / `onStreamEnd(req, emit)` → 把 OpenAI 兼容 SSE 帧（`choices[].delta.content` / `reasoning_content` / `tool_calls`、`finish_reason`、`usage`）翻译成 IR 事件：`0 Start`、`1 Text`、`2 Thinking`、`6 ToolStart`、`7 ToolArgs`、`10 Stop`、`11 Usage`。
-
+本插件是开放平台插件，不导出 `forward` / `forwardStream`：推理请求走宿主通用的 OpenAI 兼容方言转发（用平台行 `base_url` 与该账号的推理 API Key），插件只负责登录会话与控制面额度。
 ### quotaProbe
 
 入参 `{accountId, platform}`；输出 `{state, views:[{upstreamId, accountId, tokenPlan:{windows:[{label,kind,remainingPercent,resetsAt}]}}], recoverAt, message}`。
