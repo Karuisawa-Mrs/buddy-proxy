@@ -1,0 +1,7 @@
+{
+  "device_code": "og-dev-1",
+  "user_code": "OG-CODE-1",
+  "verification_uri_complete": "https://opencode.ai/console/device?user_code=OG-CODE-1&client_id=opencode-cli",
+  "expires_in": 600,
+  "interval": 5
+}

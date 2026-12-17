@@ -1,0 +1,13 @@
+{
+  "id": "zcode",
+  "api": "^1",
+  "version": "1.0.0",
+  "kind": "zcode",
+  "label": "ZCode",
+  "login": "browser",
+  "inferWith": "session",
+  "policies": ["single", "fallback"],
+  "defaultBaseUrl": "https://zcode.z.ai",
+  "allowedHosts": ["zcode.z.ai"],
+  "configGroups": [{ "prefix": "ZCODE_", "group": "zcode" }]
+}

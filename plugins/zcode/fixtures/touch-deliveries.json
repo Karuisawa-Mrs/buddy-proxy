@@ -1,0 +1,50 @@
+{
+  "code": 0,
+  "data": {
+    "deliveries": [
+      {
+        "campaign_id": "camp-1",
+        "priority": 5,
+        "resource_position": "banner",
+        "banner": {
+          "background": {
+            "args": {
+              "zcode_plan": {
+                "name": "活动包",
+                "starts_at": 1797336000,
+                "ends_at": 1798761600,
+                "entitlements": [
+                  {
+                    "entitlement_id": "ent-1",
+                    "show_name": "活动包",
+                    "grant_units": 500,
+                    "period": "month",
+                    "effective_at": 1797379200
+                  }
+                ]
+              }
+            }
+          },
+          "buttons": [
+            {
+              "action": {
+                "type": "claim_zcode_plan",
+                "args": { "plan_id": "plan-123" }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "campaign_id": "bad",
+        "priority": 1,
+        "resource_position": "banner",
+        "banner": {
+          "buttons": [
+            { "action": { "type": "claim_zcode_plan", "args": {} } }
+          ]
+        }
+      }
+    ]
+  }
+}

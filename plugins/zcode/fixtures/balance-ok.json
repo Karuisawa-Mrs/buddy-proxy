@@ -1,0 +1,21 @@
+{
+  "code": 0,
+  "data": {
+    "balances": [
+      {
+        "show_name": "Start Plan",
+        "meter": "tokens",
+        "unit_type": "token",
+        "capabilities": ["model:glm-5.3"],
+        "total_units": 1000,
+        "used_units": 200,
+        "remaining_units": 800,
+        "period_start": 1797336000,
+        "period_end": 1798761600,
+        "expires_at": 1798761600
+      }
+    ],
+    "plans": [],
+    "server_time": 1797336000
+  }
+}

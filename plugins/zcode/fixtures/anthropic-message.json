@@ -1,0 +1,19 @@
+{
+  "id": "msg_1",
+  "type": "message",
+  "role": "assistant",
+  "model": "glm-5.3",
+  "content": [
+    {
+      "type": "text",
+      "text": "开场白，::code-comment{file=\"a.ts\" start=\"1\" end=\"2\" title=\"尾巴\" body=\"正文\"} 收尾"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "usage": {
+    "input_tokens": 10,
+    "output_tokens": 3,
+    "cache_read_input_tokens": 5,
+    "cache_creation_input_tokens": 2
+  }
+}

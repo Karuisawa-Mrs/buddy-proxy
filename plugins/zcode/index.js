@@ -1514,7 +1514,9 @@ export async function forward(req, emit) {
   body.stream = Boolean(req?.stream);
   const sessionId = await upstreamSessionIdOf(host, req?.clientSessionId ?? "");
   const effort = req?.effort !== undefined ? req?.effort : effortOfReq(body);
-  const thinkingOff = asksThinkingOff(body);
+  const thinkingOff =
+    asksThinkingOff(body) ||
+    ["off", "disabled", "none"].includes(String(effort ?? "").trim().toLowerCase());
   const finalBody = buildZcodeBody(body, session, { effort, model: body.model, sessionId, thinkingOff });
 
   const headers = await modelHeaders(host, session, sessionId);
@@ -1525,7 +1527,7 @@ export async function forward(req, emit) {
   const text = respText(res);
   if (status === 401) {
     host.log?.warn?.(`[zcode] 上游 401 model=${body.model}：${text.slice(0, 500)}`);
-    throw new ZcodeError("zcode rejected the session", reloginHintText(), 401);
+    throw new ZcodeError(reloginHintText(), "auth", 401);
   }
   if (!respOk(res)) {
     const rejection = rejectionOf(status, res.headers, text);
@@ -1804,7 +1806,8 @@ export const credential = {
     const host = currentHost();
     if (!host) throw new ZcodeError("宿主未绑定 host，无法读取会话", "config", 500);
     const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "zcode");
-    const session = await loadSession(host, accountId);
+    const raw = await storeGet(host, sessionKey(accountId));
+    const session = hasToken(raw) ? raw : null;
     const state = sessionStatusOf(host, session).status;
     if (state === "authenticated") return { ok: true, message: "可用" };
     if (state === "expired") return { ok: false, message: "令牌已过期，需要重新登录" };
@@ -2195,10 +2198,22 @@ export const jobs = [
   },
 ];
 
+// 宿主周期任务按 dotted hook "jobs.run" 分发（admin/periodic.go）；数组本身没有 run 成员，
+// 这里挂一个委托到 jobs[0].run 的自身属性，让 jobs.run 与 jobs[0].run 都能到达。
+jobs.run = async function runClaimJob(accountRef) {
+  return jobs[0].run(accountRef);
+};
+
 // ---------------------------------------------------------------------------
 // 手动领取（claim-manual.ts 平移；导出给宿主接线，偏离条8）
 // ---------------------------------------------------------------------------
-async function fetchCaptchaConfig(host, accountId) {
+async function fetchCaptchaConfig(hostArg, accountRef) {
+  const host = resolveHostArg(hostArg);
+  if (!host) return { state: "missing", at: Date.now() };
+  const ref = accountRef && typeof accountRef === "object" ? accountRef : hostArg && typeof hostArg === "object" ? hostArg : {};
+  const accountId = String(
+    (typeof accountRef === "string" ? accountRef : "") || ref.accountId || ref.id || "zcode",
+  );
   const session = await loadSession(host, accountId);
   if (!session) return { state: "missing", at: nowOf(host) };
   const base = await baseOf(host);
@@ -2271,10 +2286,11 @@ export async function claimManual(accountRef, input) {
   if (!host?.http?.fetch) throw new ZcodeError("宿主未提供 host.http.fetch，无法手动领取", "config", 500);
   const providerId = String(accountRef?.accountId ?? accountRef?.id ?? "zcode");
   const startedAt = nowOf(host);
-  const planId = String(input?.planId ?? "").trim();
-  const campaignId = String(input?.campaignId ?? "").trim();
-  const captchaParam = String(input?.captchaVerifyParam ?? "").trim();
-  const captchaRegion = String(input?.captchaRegion ?? "").trim();
+  const spec = input && typeof input === "object" ? input : accountRef && typeof accountRef === "object" ? accountRef : {};
+  const planId = String(spec?.planId ?? "").trim();
+  const campaignId = String(spec?.campaignId ?? "").trim();
+  const captchaParam = String(spec?.captchaVerifyParam ?? "").trim();
+  const captchaRegion = String(spec?.captchaRegion ?? "").trim();
   const finish = (outcome, extra = {}) => ({
     outcome,
     code: null,
@@ -2394,18 +2410,14 @@ async function beginLogin(host, platform) {
   });
   const text = respText(r);
   if (!respOk(r)) {
-    throw new ZcodeError(`zcode login init failed (HTTP ${respStatus(r)})`, `ZCode 登录发起失败（HTTP ${respStatus(r)}）：${text.slice(0, 200)}`, 502);
+    throw new ZcodeError(`ZCode 登录发起失败（HTTP ${respStatus(r)}）：${text.slice(0, 200)}`, "upstream", 502);
   }
   const body = parseJson(text) ?? {};
   const data = body?.data ?? {};
   const flowId = String(data.flow_id ?? "");
   const authorizeUrl = String(data.authorize_url ?? "");
   if (!flowId || !authorizeUrl) {
-    throw new ZcodeError(
-      "zcode login init answered without a flow",
-      `ZCode 登录发起没有拿到 flow_id：${text.slice(0, 200)}`,
-      502,
-    );
+    throw new ZcodeError(`ZCode 登录发起没有拿到 flow_id：${text.slice(0, 200)}`, "upstream", 502);
   }
   return {
     flowId,

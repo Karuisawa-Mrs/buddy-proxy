@@ -1,0 +1,13 @@
+{
+  "name": "agentfacade-plugin-opencode-go",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode Go quota + device login plugin for AgentFacade",
+  "scripts": {
+    "test": "node --test test/*.e2e.mjs"
+  },
+  "devDependencies": {
+    "agentfacade-plugin-test-sdk": "file:../../tools/plugin-test-sdk"
+  }
+}

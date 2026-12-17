@@ -78,6 +78,11 @@ const DEVICE_TOKEN_URL = "https://opencode.ai/console/auth/device/token";
 // 设计 3.5/3.6：额度面 GET /console/api/go/status（x-org-id 头）。
 const GO_STATUS_URL = "https://opencode.ai/console/api/go/status";
 
+// host.config.get 覆盖键（测试/本地假上游用；默认值仍是上面的生产地址）。
+const DEVICE_CODE_URL_KEY = "OPENCODE_GO_DEVICE_CODE_URL";
+const DEVICE_TOKEN_URL_KEY = "OPENCODE_GO_DEVICE_TOKEN_URL";
+const GO_STATUS_URL_KEY = "OPENCODE_GO_STATUS_URL";
+
 // 设计 3.6：client_id 字面量（官方 opencode-cli 的 console client）。
 const CLIENT_ID = "opencode-cli";
 // 设计 3.6：UA 官方用 "opencode/cli" 版本无关形（console 接 VERSIONLESS UA），插件照发。
@@ -229,6 +234,37 @@ function nowOf(host) {
   return Number.isFinite(v) ? v : Date.now();
 }
 
+async function cfgString(host, key, dflt) {
+  const g = host?.config?.get;
+  if (typeof g !== "function") return dflt;
+  try {
+    const v = await g(key);
+    if (typeof v === "string") {
+      const t = v.trim();
+      return t === "" ? dflt : t;
+    }
+    if (v === null || v === undefined) return dflt;
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    if (typeof v === "object" && typeof v.value === "string") {
+      const t = v.value.trim();
+      return t === "" ? dflt : t;
+    }
+    return dflt;
+  } catch {
+    return dflt;
+  }
+}
+const bareUrl = (v) => String(v).replace(/\/+$/, "");
+async function deviceCodeUrlOf(host) {
+  return bareUrl(await cfgString(host, DEVICE_CODE_URL_KEY, DEVICE_CODE_URL));
+}
+async function deviceTokenUrlOf(host) {
+  return bareUrl(await cfgString(host, DEVICE_TOKEN_URL_KEY, DEVICE_TOKEN_URL));
+}
+async function goStatusUrlOf(host) {
+  return bareUrl(await cfgString(host, GO_STATUS_URL_KEY, GO_STATUS_URL));
+}
+
 // ---------------------------------------------------------------------------
 // 会话格（设计 3.6 同形面条：会话格形状照 minimax session:provider:<账号>）
 // ---------------------------------------------------------------------------
@@ -313,17 +349,18 @@ async function postForm(host, url, values) {
 
 // 上游可能回相对地址（如 /console/device?...）；面板里的 <a href> 会把它
 // 拼到网关自己的 origin 上。一律以 device/code 端点所在 origin 解析成绝对 URL。
-function absoluteVerificationUri(raw) {
+function absoluteVerificationUri(raw, baseUrl) {
   const s = typeof raw === "string" ? raw.trim() : "";
   if (!s) return "";
-  return new URL(s, DEVICE_CODE_URL).toString();
+  return new URL(s, baseUrl || DEVICE_CODE_URL).toString();
 }
 
 // 3.6：begin POST /console/auth/device/code
 // {client_id:"opencode-cli", supports_org_scope:true} →
 // {device_code, user_code, verification_uri_complete, expires_in, interval}。
 async function startDeviceAuthorization(host) {
-  const r = await postForm(host, DEVICE_CODE_URL, {
+  const deviceCodeUrl = await deviceCodeUrlOf(host);
+  const r = await postForm(host, deviceCodeUrl, {
     client_id: CLIENT_ID,
     supports_org_scope: "true",
   });
@@ -333,7 +370,8 @@ async function startDeviceAuthorization(host) {
   const deviceCode = typeof body.device_code === "string" ? body.device_code : "";
   const verificationUri = absoluteVerificationUri(
     (typeof body.verification_uri === "string" ? body.verification_uri : "") ||
-      (typeof body.verification_uri_complete === "string" ? body.verification_uri_complete : "")
+      (typeof body.verification_uri_complete === "string" ? body.verification_uri_complete : ""),
+    deviceCodeUrl,
   );
   const expiresInSec = typeof body.expires_in === "number" ? body.expires_in : DEFAULT_EXPIRES_IN_SEC;
   const intervalSec = typeof body.interval === "number" ? body.interval : DEFAULT_POLL_INTERVAL_MS / 1000;
@@ -345,7 +383,7 @@ async function startDeviceAuthorization(host) {
     userCode,
     verificationUri,
     ...(typeof body.verification_uri_complete === "string"
-      ? { verificationUriComplete: absoluteVerificationUri(body.verification_uri_complete) }
+      ? { verificationUriComplete: absoluteVerificationUri(body.verification_uri_complete, deviceCodeUrl) }
       : {}),
     expiresInSec,
     intervalSec,
@@ -360,7 +398,7 @@ async function startDeviceAuthorization(host) {
 // error 按 RFC 8628 码映射（slow_down/expired_token/access_denied；
 // authorization_pending 是 RFC 8628 的 pending 码，与 3.6 的 pending{error} 同义）。
 async function pollDeviceTokenOnce(host, auth) {
-  const r = await postForm(host, DEVICE_TOKEN_URL, {
+  const r = await postForm(host, await deviceTokenUrlOf(host), {
     grant_type: DEVICE_GRANT,
     device_code: auth.deviceCode,
     client_id: CLIENT_ID,
@@ -432,7 +470,7 @@ export const loginFlow = {
 const REFRESH_WINDOW_MS = 0; // 只在真过期时刷（expiresAtMs <= now），不提前刷（同 minimax ensure 先例的口径）。
 
 async function refreshSession(host, session, accountId) {
-  const r = await postForm(host, DEVICE_TOKEN_URL, {
+  const r = await postForm(host, await deviceTokenUrlOf(host), {
     grant_type: REFRESH_GRANT,
     refresh_token: session.refreshToken,
     client_id: CLIENT_ID,
@@ -521,7 +559,7 @@ export async function quotaProbe(accountRef) {
 
     // 设计 3.5/3.6：GET /console/api/go/status，带 Authorization: Bearer <access>
     // 与 x-org-id: <orgId>；UA 发 "opencode/cli"（3.6 版本无关形）。
-    const r = await host.http.fetch(GO_STATUS_URL, {
+    const r = await host.http.fetch(await goStatusUrlOf(host), {
       method: "GET",
       headers: {
         Accept: "application/json",

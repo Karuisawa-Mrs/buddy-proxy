@@ -1,0 +1,27 @@
+{
+  "code": 200,
+  "data": {
+    "records": [
+      {
+        "item_code": "pkg-a",
+        "item_name": "通用资源包",
+        "zone_name": "华东",
+        "total_surplus": 1000,
+        "month_used": 200,
+        "month_remain": 800,
+        "respack_unit": "k tokens",
+        "update_time": 1700000000
+      },
+      {
+        "item_code": "pkg-b",
+        "item_name": "推理资源包",
+        "zone_name": "华北",
+        "total_surplus": 500,
+        "month_used": 500,
+        "month_remain": 0,
+        "respack_unit": "k tokens",
+        "update_time": 1700000100
+      }
+    ]
+  }
+}

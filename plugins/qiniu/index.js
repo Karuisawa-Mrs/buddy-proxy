@@ -54,6 +54,8 @@ export const manifest = {
 // ---------------------------------------------------------------------------
 
 const PORTAL_BASE = "https://portal.qiniu.com";
+// host.config.get 覆盖键（测试/本地假上游用；默认值仍是上面的生产门户地址）。
+const PORTAL_BASE_KEY = "QINIU_PORTAL_BASE";
 const RESPACK_PATH = "/api/proxy/finance/janus/api/proxy/respack/v1/respack/month-overview";
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -291,6 +293,31 @@ function currentHost() {
   return boundHost;
 }
 
+async function cfgString(host, key, dflt) {
+  const g = host?.config?.get;
+  if (typeof g !== "function") return dflt;
+  try {
+    const v = await g(key);
+    if (typeof v === "string") {
+      const t = v.trim();
+      return t === "" ? dflt : t;
+    }
+    if (v === null || v === undefined) return dflt;
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    if (typeof v === "object" && typeof v.value === "string") {
+      const t = v.value.trim();
+      return t === "" ? dflt : t;
+    }
+    return dflt;
+  } catch {
+    return dflt;
+  }
+}
+async function portalBaseOf(host) {
+  const raw = await cfgString(host, PORTAL_BASE_KEY, PORTAL_BASE);
+  return String(raw).replace(/\/+$/, "");
+}
+
 function accountRefOf(accountRef) {
   const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "");
   const upstreamId = String(accountRef?.platform ?? accountRef?.upstreamId ?? accountId);
@@ -311,7 +338,7 @@ export async function quotaProbe(accountRef) {
     const cookie = await portalCookieOf(host, accountId);
     if (!cookie) return makeProbe("missing", "账号上没有门户 cookie，无法查询资源包");
 
-    const answer = await fetchQiniuQuota(host, cookie, PORTAL_BASE);
+    const answer = await fetchQiniuQuota(host, cookie, await portalBaseOf(host));
     if (!answer.ok) {
       // 门户说的话原样带过去：状态码在日志与面板上是最有用的一句。
       // reason 直接就是状态（TS stateOfReason 恒等）。

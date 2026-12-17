@@ -1,0 +1,13 @@
+{
+  "name": "agentfacade-plugin-zcode",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ZCode browser-login, quota, claim and Anthropic-forward plugin for AgentFacade",
+  "scripts": {
+    "test": "node --test test/*.e2e.mjs"
+  },
+  "devDependencies": {
+    "agentfacade-plugin-test-sdk": "file:../../tools/plugin-test-sdk"
+  }
+}
