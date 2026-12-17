@@ -384,6 +384,7 @@ func eventKinds(events []ir.Event) []ir.EventKind {
 }
 
 func kindsOf(events []ir.Event) []ir.EventKind { return eventKinds(events) }
+
 // TestTargetURLVersionFold pins the /v1 (and gemini /v1beta) fold in
 // targetURL: a platform row whose base already ends in the dialect's version
 // segment must not get it twice (e.g. base .../openai/v1 + responses ->
@@ -412,6 +413,24 @@ func TestTargetURLVersionFold(t *testing.T) {
 			body:       []byte(`{"model":"m","input":"你好"}`),
 			respBody:   responsesRespBody,
 			wantPath:   "/openai/v1/responses",
+		},
+		{
+			name:       "responses: base ends full /v1/responses does not double",
+			baseSuffix: "/v1/responses",
+			client:     dialect.DialectResponses,
+			upstream:   Upstream{Dialect: dialect.DialectResponses},
+			body:       []byte(`{"model":"m","input":"你好"}`),
+			respBody:   responsesRespBody,
+			wantPath:   "/v1/responses",
+		},
+		{
+			name:       "chat: base ends full /v1/chat/completions does not double",
+			baseSuffix: "/v1/chat/completions",
+			client:     dialect.DialectChat,
+			upstream:   Upstream{Dialect: dialect.DialectChat},
+			body:       []byte(chatReqBody),
+			respBody:   chatRespBody,
+			wantPath:   "/v1/chat/completions",
 		},
 		{
 			name:       "chat: base ends /v1 folds to single /v1",

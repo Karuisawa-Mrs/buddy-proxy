@@ -159,6 +159,7 @@ func TestE2ETargetURLVersionFoldGeminiAnthropic(t *testing.T) {
 	}{
 		{name: "base ends /v1 folds to single /v1/messages", baseSuffix: "/v1", wantPath: "/v1/messages"},
 		{name: "base without version appends /v1/messages once", baseSuffix: "", wantPath: "/v1/messages"},
+		{name: "base ends /v1/messages does not double", baseSuffix: "/v1/messages", wantPath: "/v1/messages"},
 	}
 	for _, tc := range anthropicCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -189,7 +189,8 @@ func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 	}
 	base := strings.TrimRight(u.Base, "/")
 	path := u.Path
-	if path == "" {
+	defaultPath := path == ""
+	if defaultPath {
 		path = upstreamPath(u.Dialect, stream)
 		// A platform row's base may already carry the dialect's version
 		// segment (e.g. ".../openai/v1"); the default path must not stack
@@ -221,6 +222,13 @@ func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 			return "", fmt.Errorf("pipeline: upstream path still contains {model} placeholder (no model in ctx; set WithPathModel or substitute Upstream.Path)")
 		}
 		path = strings.Replace(path, "{model}", model, 1)
+	}
+	if defaultPath && path != "" && strings.HasSuffix(base, path) {
+		// A platform row's base may already be the complete endpoint
+		// (e.g. anthropic ".../v1/messages", responses ".../v1/responses",
+		// or a substituted gemini generateContent path). Do not append the
+		// default endpoint a second time.
+		path = ""
 	}
 	return base + path, nil
 }
