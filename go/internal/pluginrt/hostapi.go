@@ -68,6 +68,14 @@ func (c *callHolder) callCtx() context.Context {
 	return context.Background()
 }
 
+// now returns the host clock: HostOptions.Now when injected, else wall clock.
+func (h *Host) now() time.Time {
+	if h.opts.Now != nil {
+		return h.opts.Now()
+	}
+	return time.Now()
+}
+
 // hostObject builds the `host` global value for this runtime.
 func (h *Host) hostObject(c *callHolder) map[string]any {
 	nf := func(name string, fn moejs.NativeFunc) moejs.NativeFunc { return fn }
@@ -140,7 +148,7 @@ func (h *Host) hostObject(c *callHolder) map[string]any {
 			"error": c.logFn("error"),
 		},
 		"now": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			return moejs.Int(time.Now().UnixMilli()), nil
+			return moejs.Int(h.now().UnixMilli()), nil
 		}),
 		"sleep": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			return c.sleep(r, args)

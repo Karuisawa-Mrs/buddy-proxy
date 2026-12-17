@@ -173,6 +173,10 @@ type HostOptions struct {
 	ConfigGet func(ctx context.Context, pluginID, key string) (json.RawMessage, error)
 	// Logger receives host.log.* and host diagnostics.
 	Logger *slog.Logger
+	// Now backs host.now(); nil means time.Now. It exists so test hosts can
+	// inject a controllable clock without changing production behavior.
+	// host.sleep still waits in real time regardless of Now.
+	Now func() time.Time
 	// AllowInternal permits host.http.fetch to loopback/private/link-
 	// local targets. Default false.
 	AllowInternal bool

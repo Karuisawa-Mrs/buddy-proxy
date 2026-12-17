@@ -1,0 +1,14 @@
+{
+  "name": "agentfacade-plugin-test-sdk",
+  "version": "0.1.0",
+  "description": "Test SDK for AgentFacade plugin repositories: drives the production pluginrt host through the agentfacade-plugin-test runner and provides a local fake upstream.",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "README.md"
+  ],
+  "license": "MIT"
+}
