@@ -1,0 +1,5 @@
+{"type":"message_start","message":{"id":"msg_mm_stream_1","model":"MiniMax-M3"}}
+{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"mm-ok"}}
+{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":10,"output_tokens":3,"cache_read_input_tokens":5,"cache_creation_input_tokens":2}}
+{"type":"message_stop"}

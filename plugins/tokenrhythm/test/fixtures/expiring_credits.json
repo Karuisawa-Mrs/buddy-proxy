@@ -1,0 +1,24 @@
+{
+  "code": 0,
+  "data": {
+    "summary": { "expiringBalanceCny": 20, "nextExpiryAt": "2030-06-01T00:00:00Z" },
+    "list": [
+      {
+        "id": "lot-1",
+        "source": "gift",
+        "sourceLabel": "赠金",
+        "remainingCny": 20,
+        "expiresAt": "2030-06-01T00:00:00Z",
+        "status": "available"
+      },
+      {
+        "id": "lot-2",
+        "source": "recharge",
+        "sourceLabel": "充值（永久）",
+        "remainingCny": 103.45,
+        "expiresAt": "2099-12-31T00:00:00Z",
+        "status": "available"
+      }
+    ]
+  }
+}

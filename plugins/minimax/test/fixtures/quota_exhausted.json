@@ -1,0 +1,42 @@
+{
+  "creditDetails": {
+    "details": [],
+    "base_resp": { "status_code": 0 }
+  },
+  "balance": {
+    "available_amount": 0,
+    "cash_balance": 0,
+    "voucher_balance": 0,
+    "credit_balance": 0,
+    "owed_amount": 0,
+    "base_resp": { "status_code": 0 }
+  },
+  "tokenPlan": {
+    "model_remains": [
+      {
+        "model_name": "MiniMax-M3",
+        "current_interval_total_percent": "100%",
+        "current_interval_used_percent": "100%",
+        "current_weekly_total_percent": "100%",
+        "current_weekly_used_percent": "100%",
+        "end_time": 1893459600000,
+        "weekly_end_time": 1893628800000,
+        "remains_time": 0,
+        "weekly_remains_time": 0
+      }
+    ],
+    "base_resp": { "status_code": 0 }
+  },
+  "workspaces": {
+    "data": {
+      "workspaces": [
+        { "workspace_id": "w1", "op_group_id": "g1", "selected": true }
+      ]
+    },
+    "base_resp": { "status_code": 0 }
+  },
+  "creditFallback": {
+    "token_plan_credit_fallback_enabled": false,
+    "base_resp": { "status_code": 0 }
+  }
+}

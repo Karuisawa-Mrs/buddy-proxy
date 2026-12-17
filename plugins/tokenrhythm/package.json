@@ -1,0 +1,13 @@
+{
+  "name": "agentfacade-plugin-tokenrhythm",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TokenRhythm plugin for AgentFacade (independent plugin repository root).",
+  "scripts": {
+    "test": "node --test test/*.e2e.mjs"
+  },
+  "devDependencies": {
+    "agentfacade-plugin-test-sdk": "file:../../../tools/plugin-test-sdk"
+  }
+}

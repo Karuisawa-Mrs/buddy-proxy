@@ -66,6 +66,21 @@ export const manifest = {
 // ---------------------------------------------------------------------------
 
 const API_BASE = "https://tokenrhythm.studio";
+// 配置覆盖键（TS config.ts 同名环境变量）：默认值同上，调用时经 host.config.get 读取。
+const API_BASE_KEY = "TOKENRHYTHM_API_BASE";
+async function configBase(host, key, dflt) {
+  let raw = null;
+  try {
+    raw = await host?.config?.get?.(key);
+  } catch {
+    raw = null;
+  }
+  const text = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+  return text === "" ? dflt : text;
+}
+async function apiBaseOf(host) {
+  return configBase(host, API_BASE_KEY, API_BASE);
+}
 const PERMANENT_AT = Date.parse("2099-12-31T00:00:00Z");
 
 // TS accounts.ts / credential-ids.ts 的行键写法（providerSecretId）。
@@ -228,9 +243,9 @@ class PlatformFailure extends Error {}
 
 // TS platform.ts requestUrl：没给 base 或给的就是默认那台，路径接在配置地址后；
 // 给了别的地址（平台行指到别处），按 URL 解析，以它的 origin 为根。
-function requestUrl(base, path) {
+function requestUrl(apiBase, base, path) {
   const other = String(base ?? "").trim();
-  if (!other || other === API_BASE) return `${API_BASE}${path}`;
+  if (!other || other === apiBase || other === API_BASE) return `${apiBase}${path}`;
   return new URL(path, other).toString();
 }
 
@@ -238,7 +253,8 @@ function requestUrl(base, path) {
 // 读路径：GET，带 cookie。写路径本插件不用（probe 只读）。
 // 成功返回信封的 data；失败按 TS 的分类抛错，由上层归状态。
 async function platformGet(host, path, session) {
-  const url = requestUrl(undefined, path);
+  const apiBase = await apiBaseOf(host);
+  const url = requestUrl(apiBase, undefined, path);
   let r;
   try {
     r = await host.http.fetch(url, {
@@ -357,7 +373,8 @@ async function saveCredential(host, accountId, patch) {
 // 正文给的是这个账号是谁。Set-Cookie 经宿主原语回传（headers 形由宿主定死，
 // 这里按数组 ["set-cookie"] 读；宿主桩与真宿主都须保住多值头）。
 async function requestLogin(host, accountId, account, password) {
-  const r = await host.http.fetch(`${API_BASE}/api/auth/login`, {
+  const apiBase = await apiBaseOf(host);
+  const r = await host.http.fetch(`${apiBase}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ account, password }),
@@ -641,11 +658,12 @@ export const loginFlow = {
   method: "password",
   label: "账号密码",
   async begin(host, _ctx) {
+    const nowHost = typeof host?.now === "function" ? host : currentHost();
     return {
       method: "password",
       authorizationUrl: "",
       userCode: "",
-      expiresAtMs: (host?.now?.() ?? Date.now()) + 5 * 60_000,
+      expiresAtMs: (nowHost?.now?.() ?? Date.now()) + 5 * 60_000,
       message: "在面板中填写账号与密码，然后点击「登录」。",
       state: {},
     };

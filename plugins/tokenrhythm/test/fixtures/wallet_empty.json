@@ -1,0 +1,12 @@
+{
+  "code": 0,
+  "data": {
+    "currency": "CNY",
+    "availableBalanceCny": 0,
+    "giftAvailableCny": 0,
+    "rechargeBalanceCny": 0,
+    "giftTotalCny": 0,
+    "giftStatus": "active",
+    "asOf": "2030-01-01T00:00:00Z"
+  }
+}

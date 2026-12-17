@@ -59,6 +59,25 @@ export const manifest = {
 
 const PLATFORM_BASE = "https://platform.sensenova.cn";
 const IAM_BASE = "https://iam.sensecoreapi.cn";
+// 配置覆盖键（TS config.ts 同名环境变量）：默认值同上，调用时经 host.config.get 读取。
+const PLATFORM_BASE_KEY = "SENSENOVA_PLATFORM_BASE";
+const IAM_BASE_KEY = "SENSENOVA_IAM_BASE";
+async function configBase(host, key, dflt) {
+  let raw = null;
+  try {
+    raw = await host?.config?.get?.(key);
+  } catch {
+    raw = null;
+  }
+  const text = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+  return text === "" ? dflt : text;
+}
+async function platformBaseOf(host) {
+  return configBase(host, PLATFORM_BASE_KEY, PLATFORM_BASE);
+}
+async function iamBaseOf(host) {
+  return configBase(host, IAM_BASE_KEY, IAM_BASE);
+}
 const CLIENT_ID = "nova";
 
 // TS credential-ids.ts providerSecretId(providerId, suffix) 的写法。
@@ -394,9 +413,9 @@ function pathnameOf(url) {
 
 // TS platform.ts consoleUrl：没给 base 或给的就是默认那台，路径接在配置地址后
 // （带 /lite 前缀）；给了别的地址按 URL 解析，以它的 origin 为根。
-function consoleUrl(base, path) {
+function consoleUrl(platformBase, base, path) {
   const other = String(base ?? "").trim();
-  if (!other || other === PLATFORM_BASE) return `${PLATFORM_BASE}/lite${path}`;
+  if (!other || other === platformBase) return `${platformBase}/lite${path}`;
   return new URL(`/lite${path}`, other).toString();
 }
 
@@ -435,7 +454,8 @@ async function requestJson(host, url, session, init = {}) {
 }
 
 async function consoleApi(host, path, session, init = {}) {
-  return requestJson(host, consoleUrl(init.base, path), session, init);
+  const platformBase = await platformBaseOf(host);
+  return requestJson(host, consoleUrl(platformBase, init.base, path), session, init);
 }
 
 // ---------------------------------------------------------------------------
@@ -499,8 +519,9 @@ function totalRemaining(pool) {
 }
 
 // TS quota.ts poolUsage：endpointBase 是控制台那一台的根。
-async function poolUsage(host, session, endpointBase = PLATFORM_BASE) {
-  const body = await consoleApi(host, "/console/v1/tokenplan/pool-usage", session, { base: endpointBase });
+async function poolUsage(host, session, endpointBase) {
+  const base = endpointBase ?? (await platformBaseOf(host));
+  const body = await consoleApi(host, "/console/v1/tokenplan/pool-usage", session, { base });
   return parsePoolUsage(body);
 }
 
@@ -701,7 +722,8 @@ async function followToCode(host, start, jar) {
 
 // 授权码换 token（TS auth/login.ts exchangeCode）。
 async function exchangeCode(host, code, codeVerifier, state) {
-  const r = await host.http.fetch(`${PLATFORM_BASE}/oauth2/token`, {
+  const platformBase = await platformBaseOf(host);
+  const r = await host.http.fetch(`${platformBase}/oauth2/token`, {
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
@@ -711,7 +733,7 @@ async function exchangeCode(host, code, codeVerifier, state) {
       ["grant_type", "authorization_code"],
       ["client_id", CLIENT_ID],
       ["code", code],
-      ["redirect_uri", PLATFORM_BASE],
+      ["redirect_uri", platformBase],
       ["code_verifier", codeVerifier],
       ["state", state],
     ]),
@@ -726,7 +748,8 @@ async function exchangeCode(host, code, codeVerifier, state) {
 
 // 用 refresh_token 换一份新会话并落库（TS auth/refresh.ts refreshSession）。
 async function refreshSession(host, session, accountId) {
-  const r = await host.http.fetch(`${PLATFORM_BASE}/oauth2/token`, {
+  const platformBase = await platformBaseOf(host);
+  const r = await host.http.fetch(`${platformBase}/oauth2/token`, {
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
@@ -758,6 +781,8 @@ async function refreshSession(host, session, accountId) {
 // 换一份会话，不落库（TS auth/login.ts loginSession）。
 // `remember` 说的是密码留不留：面板那条路不留（flow.ts submit 传 false）。
 async function loginSession(host, user, password, accountId, remember = true) {
+  const platformBase = await platformBaseOf(host);
+  const iamBase = await iamBaseOf(host);
   const storedRaw = await storedAccount(host, accountId);
   const creds = {
     user: user || storedRaw?.user || "",
@@ -773,9 +798,9 @@ async function loginSession(host, user, password, accountId, remember = true) {
 
   // 第 1 步：进 OAuth2 的门，门里给一个 login_challenge。
   const authUrl =
-    `${PLATFORM_BASE}/oauth2/auth?response_type=code&client_id=${encodeURIComponent(CLIENT_ID)}` +
+    `${platformBase}/oauth2/auth?response_type=code&client_id=${encodeURIComponent(CLIENT_ID)}` +
     `&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256` +
-    `&redirect_uri=${encodeURIComponent(PLATFORM_BASE)}` +
+    `&redirect_uri=${encodeURIComponent(platformBase)}` +
     `&scope=openid%20offline%20offline_access&state=${state}&lang=zh-CN`;
   const r1 = await hop(host, authUrl);
   jarRemember(cookies, r1, authUrl);
@@ -789,7 +814,7 @@ async function loginSession(host, user, password, accountId, remember = true) {
   }
 
   // 第 2 步：账号密码换一个「继续登录」的地址。
-  const r2 = await host.http.fetch(`${IAM_BASE}/iam/authn/v1/auth/nova/login`, {
+  const r2 = await host.http.fetch(`${iamBase}/iam/authn/v1/auth/nova/login`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -874,7 +899,7 @@ export async function quotaProbe(accountRef) {
     let usage;
     // 积分池在控制台上，控制台的地址是本插件自己的事（与推理地址无关）。
     try {
-      usage = await poolUsage(host, session, PLATFORM_BASE);
+      usage = await poolUsage(host, session);
     } catch (e) {
       return stateOfError(host, e);
     }
@@ -908,11 +933,12 @@ export const loginFlow = {
   method: "password",
   label: "账号密码",
   async begin(host, _ctx) {
+    const nowHost = typeof host?.now === "function" ? host : currentHost();
     return {
       method: "password",
       authorizationUrl: "",
       userCode: "",
-      expiresAtMs: (host?.now?.() ?? Date.now()) + 5 * 60_000,
+      expiresAtMs: (nowHost?.now?.() ?? Date.now()) + 5 * 60_000,
       message: "在面板中填写账号与密码，然后点击「登录」。",
       state: {},
     };

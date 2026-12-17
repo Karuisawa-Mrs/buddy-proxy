@@ -1,0 +1,27 @@
+{
+  "plan": { "id": "plan-1", "name": "专业版", "type": "paid" },
+  "pools": [
+    {
+      "id": "pool-1",
+      "name": "共享池",
+      "pool_type": "default",
+      "model_ids": ["SenseNova-V6"],
+      "window_5h": { "limit": 100, "used": 40, "remaining": 60, "reset_at": 1893459600 },
+      "window_7d": { "limit": 700, "used": 200, "remaining": 500, "reset_at": 1893628800 },
+      "grant_balance": 30,
+      "nearest_grant_expiry": 1896048000,
+      "nearest_grant_expiring_balance": 30
+    },
+    {
+      "id": "pool-2",
+      "name": "专用池",
+      "pool_type": "dedicated",
+      "model_ids": ["SenseNova-V6-Pro"],
+      "window_5h": { "limit": 50, "used": 10, "remaining": 40, "reset_at": 1893459600 },
+      "window_7d": { "limit": 350, "used": 100, "remaining": 250, "reset_at": 1893628800 },
+      "grant_balance": 0,
+      "nearest_grant_expiry": 0,
+      "nearest_grant_expiring_balance": 0
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "userInfo": {
+    "data": { "userInfo": { "realUserID": "real-user-fake-1" } }
+  },
+  "signinStatus": {
+    "data": {
+      "days": [
+        { "day_no": 1, "is_today": true, "status": 2, "points": 5 }
+      ]
+    }
+  },
+  "signinClaim": {
+    "data": {
+      "claim_result": 0,
+      "points": 10,
+      "panel": {
+        "days": [
+          { "day_no": 1, "is_today": true, "status": 3 }
+        ]
+      }
+    }
+  }
+}

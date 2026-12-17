@@ -1,0 +1,16 @@
+{
+  "plan": { "id": "plan-1", "name": "专业版", "type": "paid" },
+  "pools": [
+    {
+      "id": "pool-1",
+      "name": "共享池",
+      "pool_type": "default",
+      "model_ids": ["SenseNova-V6"],
+      "window_5h": { "limit": 100, "used": 100, "remaining": 0, "reset_at": 1893459600 },
+      "window_7d": { "limit": 700, "used": 700, "remaining": 0, "reset_at": 1893628800 },
+      "grant_balance": 0,
+      "nearest_grant_expiry": 0,
+      "nearest_grant_expiring_balance": 0
+    }
+  ]
+}

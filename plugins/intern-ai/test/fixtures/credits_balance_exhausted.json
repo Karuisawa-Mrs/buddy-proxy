@@ -1,0 +1,28 @@
+{
+  "code": 0,
+  "data": {
+    "available_credits": 0,
+    "active_package_count": 1,
+    "used": 100,
+    "access_status": 1,
+    "rpm_limit": 60,
+    "tpm_limit": 60000,
+    "calculated_at": "2030-01-01 00:00:00",
+    "usage_windows": {
+      "5h": {
+        "enabled": true,
+        "limit_credits": 50,
+        "remaining_credits": 0,
+        "used_credits": 50,
+        "next_recover_at": "2030-01-01 01:00:00"
+      },
+      "7d": {
+        "enabled": true,
+        "limit_credits": 500,
+        "remaining_credits": 0,
+        "used_credits": 500,
+        "next_recover_at": "2030-01-08 00:00:00"
+      }
+    }
+  }
+}

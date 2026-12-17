@@ -1,0 +1,6 @@
+{
+  "setCookie": "tr_session=tr-session-fake-1; Path=/; HttpOnly",
+  "body": {
+    "data": { "user": { "id": "u-1", "name": "Tester" } }
+  }
+}

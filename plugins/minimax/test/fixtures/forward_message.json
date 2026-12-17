@@ -1,0 +1,14 @@
+{
+  "id": "msg_mm_fake_1",
+  "type": "message",
+  "role": "assistant",
+  "model": "MiniMax-M3",
+  "content": [{ "type": "text", "text": "mm-cached-ok" }],
+  "stop_reason": "end_turn",
+  "usage": {
+    "input_tokens": 10,
+    "cache_read_input_tokens": 5,
+    "cache_creation_input_tokens": 2,
+    "output_tokens": 5
+  }
+}

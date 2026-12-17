@@ -70,6 +70,29 @@ export const manifest = {
 const SSO_BASE = "https://sso.openxlab.org.cn";
 const SSO_API_BASE = "https://sso.openxlab.org.cn/gw/uaa-be";
 const DISCOVERY_BASE = "https://discovery.intern-ai.org.cn";
+// 配置覆盖键（TS config.ts 同名环境变量）：默认值同上，调用时经 host.config.get 读取。
+const SSO_BASE_KEY = "INTERN_AI_SSO_BASE";
+const SSO_API_BASE_KEY = "INTERN_AI_SSO_API_BASE";
+const DISCOVERY_BASE_KEY = "INTERN_AI_DISCOVERY_BASE";
+async function configBase(host, key, dflt) {
+  let raw = null;
+  try {
+    raw = await host?.config?.get?.(key);
+  } catch {
+    raw = null;
+  }
+  const text = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+  return text === "" ? dflt : text;
+}
+async function ssoBaseOf(host) {
+  return configBase(host, SSO_BASE_KEY, SSO_BASE);
+}
+async function ssoApiBaseOf(host) {
+  return configBase(host, SSO_API_BASE_KEY, SSO_API_BASE);
+}
+async function discoveryBaseOf(host) {
+  return configBase(host, DISCOVERY_BASE_KEY, DISCOVERY_BASE);
+}
 const DISCOVERY_CLIENT_ID = "dagw07mkg1bazlxzoy31";
 const TOKEN_COOKIE = "uaa-token";
 // 浏览器 UA（TS auth/http.ts USER_AGENT）。平台对 UA 敏感，headless 会被判风控。
@@ -396,8 +419,8 @@ function consoleAuthHeaders(token, session) {
 
 // TS quota.ts consoleRoot： endpointBase 是默认那台就连前缀一起用；
 // 是别处只取 origin。
-function consoleRoot(endpointBase) {
-  return endpointBase === DISCOVERY_BASE ? endpointBase : new URL(endpointBase).origin;
+function consoleRoot(endpointBase, discoveryBase) {
+  return endpointBase === discoveryBase ? endpointBase : new URL(endpointBase).origin;
 }
 
 async function consoleApi(host, base, path, session, token, init = {}) {
@@ -504,14 +527,18 @@ function parseCreditPack(row) {
 }
 
 // TS quota.ts balance：endpointBase 是 Discovery 那一台的根。
-async function readBalance(host, session, token, endpointBase = DISCOVERY_BASE) {
-  const data = await consoleApi(host, consoleRoot(endpointBase), "/api/tokenplan/v1/credits/balance", session, token);
+async function readBalance(host, session, token, endpointBase) {
+  const discoveryBase = await discoveryBaseOf(host);
+  const base = endpointBase ?? discoveryBase;
+  const data = await consoleApi(host, consoleRoot(base, discoveryBase), "/api/tokenplan/v1/credits/balance", session, token);
   return parseBalance(data);
 }
 
 // TS quota.ts creditPacks。
-async function readCreditPacks(host, session, token, endpointBase = DISCOVERY_BASE, query = {}) {
-  const data = await consoleApi(host, consoleRoot(endpointBase), "/api/tokenplan/v1/credits/packages", session, token, {
+async function readCreditPacks(host, session, token, endpointBase, query = {}) {
+  const discoveryBase = await discoveryBaseOf(host);
+  const base = endpointBase ?? discoveryBase;
+  const data = await consoleApi(host, consoleRoot(base, discoveryBase), "/api/tokenplan/v1/credits/packages", session, token, {
     query,
   });
   const record = jsonObjectOf(data);
@@ -733,7 +760,8 @@ function encryptSecret(host, pubKeyPem, account, secret) {
 
 // 拿登录用的 RSA 公钥（TS auth/sso.ts ssoPublicKey）。
 async function ssoPublicKey(host) {
-  const r = await host.http.fetch(`${SSO_API_BASE}/api/v1/cipher/getPubKey`, {
+  const ssoApiBase = await ssoApiBaseOf(host);
+  const r = await host.http.fetch(`${ssoApiBase}/api/v1/cipher/getPubKey`, {
     method: "POST",
     headers: { "content-type": "application/json", Accept: "application/json", "User-Agent": USER_AGENT },
     body: JSON.stringify({ type: "login", from: "browser" }),
@@ -748,16 +776,18 @@ async function ssoPublicKey(host) {
 
 // 账号密码换 SSO 会话 cookie（TS auth/sso.ts ssoLogin）。这一步要人机校验。
 async function ssoLogin(host, account, password, captcha) {
+  const ssoBase = await ssoBaseOf(host);
+  const ssoApiBase = await ssoApiBaseOf(host);
   const pubKey = await ssoPublicKey(host);
   const encrypted = encryptSecret(host, pubKey, account, password);
-  const r = await host.http.fetch(`${SSO_API_BASE}/api/v1/login/byAccount`, {
+  const r = await host.http.fetch(`${ssoApiBase}/api/v1/login/byAccount`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       Accept: "application/json",
       "User-Agent": USER_AGENT,
-      Origin: SSO_BASE,
-      Referer: `${SSO_BASE}/login`,
+      Origin: ssoBase,
+      Referer: `${ssoBase}/login`,
       ...captchaHeaders(captcha),
     },
     body: JSON.stringify(ssoLoginBody(account, encrypted)),
@@ -776,15 +806,17 @@ async function ssoLogin(host, account, password, captcha) {
 
 // 换一个应用授权码（TS auth/sso.ts ssoAuthorizationCode）。
 async function ssoAuthorizationCode(host, cookie, clientId) {
-  const r = await host.http.fetch(`${SSO_API_BASE}/api/v1/internal/auth`, {
+  const ssoBase = await ssoBaseOf(host);
+  const ssoApiBase = await ssoApiBaseOf(host);
+  const r = await host.http.fetch(`${ssoApiBase}/api/v1/internal/auth`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       Accept: "application/json",
       "User-Agent": USER_AGENT,
       Cookie: cookie,
-      Origin: SSO_BASE,
-      Referer: `${SSO_BASE}/oauth`,
+      Origin: ssoBase,
+      Referer: `${ssoBase}/oauth`,
     },
     body: JSON.stringify({ clientId }),
   });
@@ -801,14 +833,15 @@ const DISCOVERY_AUTH_PATH = "/api/user-center/v1/users/auth";
 
 // 授权码换 Discovery 子站的 token（TS auth/login.ts exchangeCode）。
 async function exchangeCode(host, code) {
-  const r = await host.http.fetch(`${DISCOVERY_BASE}${DISCOVERY_AUTH_PATH}`, {
+  const discoveryBase = await discoveryBaseOf(host);
+  const r = await host.http.fetch(`${discoveryBase}${DISCOVERY_AUTH_PATH}`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       Accept: "application/json",
       "User-Agent": USER_AGENT,
-      Origin: DISCOVERY_BASE,
-      Referer: `${DISCOVERY_BASE}/`,
+      Origin: discoveryBase,
+      Referer: `${discoveryBase}/`,
     },
     body: JSON.stringify({ code }),
   });
@@ -926,7 +959,7 @@ export async function quotaProbe(accountRef) {
     let balance;
     // 墨点在 Discovery 的控制台上，控制台的地址是本插件自己的事。
     try {
-      balance = await readBalance(host, session, token, DISCOVERY_BASE);
+      balance = await readBalance(host, session, token);
     } catch (e) {
       return stateOfError(host, e);
     }
@@ -934,7 +967,7 @@ export async function quotaProbe(accountRef) {
     // 批次是补充信息：问不到照样报余额，只是少几行批次。
     let packs = null;
     try {
-      packs = await readCreditPacks(host, session, token, DISCOVERY_BASE);
+      packs = await readCreditPacks(host, session, token);
     } catch (e) {
       try {
         host.log?.warn?.(`[intern-ai] 墨点批次查询失败：${e instanceof Error ? e.message : String(e)}`);
@@ -985,12 +1018,15 @@ export const loginFlow = {
   method: "token",
   label: "书生·端砚",
   async begin(host, _ctx) {
+    const nowHost = host && typeof host.config?.get === "function" ? host : currentHost();
+    const ssoBase = await ssoBaseOf(nowHost);
+    const nowMs = typeof nowHost?.now === "function" ? nowHost.now() : Date.now();
     return {
       method: "token",
-      authorizationUrl: `${SSO_BASE}/login`,
+      authorizationUrl: `${ssoBase}/login`,
       userCode: "",
       // 人在浏览器里登录、打开开发者工具、复制 token，都要时间：半小时够。
-      expiresAtMs: (host?.now?.() ?? Date.now()) + 30 * 60 * 1000,
+      expiresAtMs: nowMs + 30 * 60 * 1000,
       message: LOGIN_MESSAGE,
       state: {},
     };

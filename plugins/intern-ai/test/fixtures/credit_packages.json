@@ -1,0 +1,33 @@
+{
+  "code": 0,
+  "data": {
+    "packages": [
+      {
+        "pkg_id": "pkg-1",
+        "issued_at": "2030-01-01 00:00:00",
+        "cycle_type": "monthly",
+        "current_cycle": { "start_at": "2030-01-01 00:00:00", "end_at": "2030-02-01 00:00:00" },
+        "total_credits": 200,
+        "remaining_credits": 120,
+        "status": "available",
+        "income_expense_type": "gift",
+        "remark": "月度赠送",
+        "effective_at": "2030-01-01 00:00:00",
+        "expire_at": "2030-02-01 00:00:00"
+      },
+      {
+        "pkg_id": "pkg-expired",
+        "issued_at": "2029-12-01 00:00:00",
+        "cycle_type": "monthly",
+        "current_cycle": { "start_at": "2029-12-01 00:00:00", "end_at": "2029-12-31 00:00:00" },
+        "total_credits": 100,
+        "remaining_credits": 0,
+        "status": "expired",
+        "income_expense_type": "gift",
+        "remark": "过期包",
+        "effective_at": "2029-12-01 00:00:00",
+        "expire_at": "2029-12-31 00:00:00"
+      }
+    ]
+  }
+}
