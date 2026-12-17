@@ -1728,6 +1728,24 @@ function zcodeClaimNoteOf(claim) {
 
 // quotaProbe 钩子（TS kind.ts zcodeQuotas/outOfCredits/recoverAt 的平移，统一形状 §3.1）。
 // health 退役：老 health 导出删除，额度面走 quotaProbe。
+// health 钩子（TS health.ts 的平移）：一轮两格——quota 结论 + claim 结论。
+export async function health(accountRef) {
+  const host = currentHost();
+  const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "zcode");
+  const missingCell = () => ({ quota: vendorMissing(host ?? { now: () => Date.now() }), claim: null });
+  if (!host) return missingCell();
+  try {
+    const quota = await quotaOnce(host, accountId);
+    const claim = await loadClaimSnapshot(host, accountId);
+    return { quota, claim };
+  } catch (e) {
+    try {
+      host.log?.warn?.(`[zcode] health ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {}
+    return missingCell();
+  }
+}
+
 export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "zcode");

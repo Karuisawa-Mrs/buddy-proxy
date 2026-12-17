@@ -241,6 +241,34 @@ func (s *service) refreshQuotaRows(
 			continue
 		}
 		kind := snapshotKindOf(platform, row)
+		if isVendorHealthKind(kind) {
+			if healthPlugin := findVendorHealthPlugin(lister, kind); healthPlugin != "" {
+				scopeRows = append(scopeRows, healthScopeRow{kind: kind, accountID: row.ID})
+				wg.Add(1)
+				sem <- struct{}{}
+				go func(row store.ProviderRow, platform store.PlatformRow, kind, pluginID string) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					defer func() {
+						if r := recover(); r != nil {
+							partial.markMissed(row.ID)
+							slog.Warn("vendor health probe panicked; account skipped", "account", row.ID, "kind", kind, "panic", fmt.Sprint(r))
+						}
+					}()
+					value, err := callVendorHealth(ctx, caller, pluginID, row, platform)
+					if err != nil {
+						partial.markMissed(row.ID)
+						slog.Warn("vendor health probe failed; account skipped", "account", row.ID, "kind", kind, "error", err.Error())
+						return
+					}
+					derived := quotaProbeFromHealth(kind, value, platform.Region)
+					if !partial.recordHealthRow(kind, row.ID, value, derived) {
+						partial.markMissed(row.ID)
+					}
+				}(row, platform, kind, healthPlugin)
+				continue
+			}
+		}
 		pluginBucket := kind == openPlatformKindName
 		scopeRows = append(scopeRows, healthScopeRow{
 			kind:         kind,

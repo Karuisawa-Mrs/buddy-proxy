@@ -781,6 +781,47 @@ function minimaxTokenPlanView(planValue) {
       },
     ]);
 }
+// health 钩子（TS health.ts minimaxHealth.refresh 的平移：余额、套餐额度、
+// 判定值、积分明细、自动消耗开关）。
+export async function health(accountRef) {
+  const host = currentHost();
+  const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "minimax");
+  const nowMs = host ? nowOf(host) : Date.now();
+  const missingCell = () => ({
+    balance: null,
+    tokenPlan: null,
+    balanceProbe: vendorMissing(host ?? { now: () => nowMs }),
+    tokenPlanProbe: vendorMissing(host ?? { now: () => nowMs }),
+    credits: null,
+    points: { amount: null, at: nowMs },
+    creditFallbackEnabled: { enabled: null, at: nowMs },
+  });
+  if (!host) return missingCell();
+  try {
+    const session = await loadSession(host, accountId);
+    if (!session) return missingCell();
+    const cred = credentialOf(host, session);
+    const region = await regionOf(host, cred.region);
+    const ledger = await fetchLedger(host, cred.accessToken, region, nowOf(host));
+    const balance = await fetchBalance(host, cred.accessToken, region);
+    const tokenPlan = await fetchTokenPlan(host, cred.accessToken, region);
+    return {
+      balance: balance.state === "ok" ? balance.value : null,
+      tokenPlan: tokenPlan.state === "ok" ? tokenPlan.value : null,
+      balanceProbe: balance,
+      tokenPlanProbe: tokenPlan,
+      credits: ledger,
+      points: { amount: pointsFromLedger(ledger, nowOf(host)), at: nowOf(host) },
+      creditFallbackEnabled: { enabled: await fetchCreditFallback(host, cred.accessToken, region, nowOf(host)), at: nowOf(host) },
+    };
+  } catch (e) {
+    try {
+      host.log?.warn?.(`[minimax] health ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {}
+    return missingCell();
+  }
+}
+
 
 export async function quotaProbe(accountRef) {
   const host = currentHost();

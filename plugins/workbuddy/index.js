@@ -1183,6 +1183,25 @@ function makeProbe(state, message, extra = {}) {
 
 // quotaProbe 钩子（TS kind.ts workbuddyQuotas 的平移，统一形状 §3.1）。
 // health 退役：老 health 导出删除，额度面走 quotaProbe；签到格 checkedIn 不进额度面。
+// health 钩子（TS health.ts WorkBuddySnapshotEntry 的写入形 {credits, resources}）。
+export async function health(accountRef) {
+  const host = currentHost();
+  const accountId = accountIdOf(accountRef);
+  const regionHint = typeof accountRef === "object" && accountRef !== null ? accountRef.region : undefined;
+  if (!host) return { credits: null, resources: vendorMissing({ now: () => Date.now() }) };
+  try {
+    const credits = await fetchCreditsProbe(host, accountId, regionHint);
+    const resources = await fetchResourcesProbe(host, accountId, regionHint);
+    return {
+      credits: credits.state === "ok" ? credits.value : null,
+      resources,
+    };
+  } catch (e) {
+    logWarn(host, `[workbuddy] health ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
+    return { credits: null, resources: vendorMissing(host) };
+  }
+}
+
 export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = accountIdOf(accountRef);

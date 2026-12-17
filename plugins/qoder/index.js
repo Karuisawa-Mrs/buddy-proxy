@@ -991,6 +991,27 @@ function makeProbe(state, message, extra = {}) {
 
 // quotaProbe 钩子（TS kind.ts qoderQuotas/outOfCredits 的平移，统一形状 §3.1）。
 // health 退役：老 health 导出删除，额度面走 quotaProbe；account/whitelist 格不进额度面。
+// health 钩子（TS health.ts：account + credits probe 同轮；形状 {account, credits, quota}）。
+export async function health(accountRef) {
+  const host = currentHost();
+  const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "qoder");
+  const missingCell = () => ({ account: undefined, credits: null, quota: vendorMissing(host ?? { now: () => Date.now() }) });
+  if (!host?.http?.fetch) return missingCell();
+  let account;
+  try {
+    account = await checkAccountHealth(host, accountId);
+  } catch (e) {
+    const session = await loadSession(host, accountId);
+    account = { region: session ? regionKeyOf(session.region) : "global", usable: false, reason: e instanceof Error ? e.message : String(e) };
+  }
+  const probe = await fetchQoderCredits(host, accountId);
+  return {
+    account,
+    credits: probe.state === "ok" ? probe.value : null,
+    quota: probe,
+  };
+}
+
 export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "qoder");
