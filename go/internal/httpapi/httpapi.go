@@ -1581,8 +1581,12 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 		} else {
 			tokens := tokenTotals{anthropic: isAnthropicDialect(up.Dialect)}
 			aStart := time.Now()
+			var kerrs []ir.Event
 			fstatus, diags, err := pipe.ForwardStream(ctx, clientDialect, body, up, func(ev ir.Event) error {
 				tokens.observe(ev)
+				if ev.Kind == ir.KError {
+					kerrs = append(kerrs, ev)
+				}
 				select {
 				case events <- ev:
 					return nil
@@ -1591,6 +1595,11 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 				}
 			})
 			logDiags(log, clientDialect, up.Dialect, diags)
+			if err == nil {
+				if perr := pluginForwardFailure(fstatus, kerrs); perr != nil {
+					err = perr
+				}
+			}
 			ferr = err
 			s.recordAttempt(ctx, meta, staticUsageTarget(up), aStart, statusOrOK(fstatus, ferr), ferr, tokens)
 		}
@@ -1623,6 +1632,27 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 		// receive would block the handler forever). Empty Stream:
 		// still answer SSE; the encoder emits its closing frames.
 		errRead = true
+	} else if first.Kind == ir.KError {
+		// The very first event is a terminal KError and nothing has been
+		// committed to the client yet: this stream failed. Drain the rest so
+		// the producer can publish its final error and close events, then
+		// answer with the real failure status/body instead of a 200 SSE that
+		// would render the failure as ordinary content.
+		for range events {
+		}
+		err := <-errCh
+		if err == nil {
+			err = pluginForwardFailure(0, []ir.Event{first})
+		}
+		if err == nil {
+			err = fmt.Errorf("upstream stream error: %s", first.Text)
+		}
+		if me, ok := modelErrorOf(err); ok {
+			writeModelError(w, me)
+			return
+		}
+		s.writeForwardErr(w, err)
+		return
 	} else {
 		pull.pending = &first
 	}
