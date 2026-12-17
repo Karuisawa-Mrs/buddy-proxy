@@ -491,6 +491,10 @@ export async function forward(req, emit) {
   if (req.maxTokens > 64) throw new Error("maxTokens too big " + req.maxTokens);
   const text = req.input && req.input[0] && req.input[0].Parts && req.input[0].Parts[0] && req.input[0].Parts[0].Text;
   if (text !== "hello sim") throw new Error("wrong prompt " + text);
+  const chat = req.messages && req.messages[0];
+  if (!chat || chat.role !== "user" || chat.content !== "hello sim") {
+    throw new Error("missing chat messages " + JSON.stringify(req.messages));
+  }
   emit({ Kind: 1, Text: "sim-pong" });
   emit({ Kind: 11, Usage: { Input: 5, Output: 2 } });
   emit({ Kind: 10, Stop: "stop" });

@@ -1099,6 +1099,14 @@ func pluginRequestJSON(req *ir.Request, clientDialect, upstreamDialect dialect.D
 		"clientDialect":   string(clientDialect),
 		"upstreamDialect": string(upstreamDialect),
 	}
+	// messages is the chat-normalized wire shape for plugins whose forward
+	// builders expect messages/tools rather than the IR input cell (minimax,
+	// qoder, zcode, workbuddy all consume req.messages). System stays in the
+	// top-level "system" key — Anthropic-style messages only allow user and
+	// assistant roles, and each plugin adds its own system segment.
+	if messages, err := pluginChatMessages(req); err == nil && len(messages) > 0 && string(messages) != "null" {
+		payload["messages"] = messages
+	}
 	if req.Temp != nil {
 		payload["temperature"] = *req.Temp
 	}
@@ -1113,6 +1121,36 @@ func pluginRequestJSON(req *ir.Request, clientDialect, upstreamDialect dialect.D
 		return nil, fmt.Errorf("pipeline: plugin %q request: %w", pluginID, err)
 	}
 	return b, nil
+}
+
+// pluginChatMessages renders the request messages through the chat encoder
+// and returns the wire messages array (without system/developer turns; the
+// caller carries system separately).
+func pluginChatMessages(req *ir.Request) (json.RawMessage, error) {
+	cp := *req
+	cp.System = ""
+	cp.Messages = nil
+	for _, m := range req.Messages {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role == "system" || role == "developer" {
+			continue
+		}
+		cp.Messages = append(cp.Messages, m)
+	}
+	if len(cp.Messages) == 0 {
+		return nil, nil
+	}
+	body, _, err := dialect.NewEncoder(dialect.DialectChat).EncodeRequest(&cp)
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Messages json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed.Messages, nil
 }
 
 // pluginUpstream resolves the host-side fetch target for one plugin
