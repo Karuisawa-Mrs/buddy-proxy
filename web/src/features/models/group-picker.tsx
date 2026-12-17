@@ -2,6 +2,8 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 import { useUpstreams } from '@/features/upstreams/api'
+import { usePlugins } from '@/features/open-platforms/api'
+import { platformVisibleFor } from '@/lib/server-data'
 import {
   UPSTREAM_STATE_HINTS,
   isUpstreamReady,
@@ -57,8 +59,16 @@ function optionText(upstream: Upstream): string {
 export function GroupPicker({ value, onChange, id }: GroupPickerProps) {
   const { t } = useTranslation()
   const upstreams = useUpstreams()
-
-  const all = upstreams.data?.upstreams ?? []
+  const plugins = usePlugins()
+  // 插件平台在插件停用时不进下拉：与平台页共用同一条可见性判据。
+  // 没有模型的普通平台照常列出（写着「没有模型」），选得到也改得掉。
+  const all = useMemo(
+    () =>
+      (upstreams.data?.upstreams ?? []).filter((upstream) =>
+        platformVisibleFor(upstream, plugins.data?.plugins ?? [])
+      ),
+    [upstreams.data, plugins.data]
+  )
   const ordered = useMemo(() => {
     const ready = all.filter((u) => isUpstreamReady(u.state))
     const rest = all.filter((u) => !isUpstreamReady(u.state))

@@ -232,8 +232,11 @@ check(
 );
 const bySubagent = bySession.bySubagent.map((b) => b.key).sort();
 check(
-  "按子代理分组是「agent 名 @ 父会话」",
-  bySubagent.some((k) => k === "reviewer @ ses-parent"),
+  "按子代理分组只认明确带父会话标识的请求",
+  bySubagent.length === 2 &&
+    bySubagent.includes("reviewer @ ses-parent") &&
+    bySubagent.includes("reviewer @ ses-1") &&
+    !bySubagent.some((k) => k === "be-match" || k === "未知"),
   JSON.stringify(bySubagent),
 );
 

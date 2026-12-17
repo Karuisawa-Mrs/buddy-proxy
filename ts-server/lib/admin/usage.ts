@@ -234,12 +234,14 @@ export function usageSummary(
     agentNames.set(agentKey, agentName);
     // 子代理：父会话 + agent 名。agent 名跨项目可能重名（两个项目都有
     // researcher），父会话是项目内的，所以这一维才说得清是谁的哪个 agent。
-    const subagentKey = event.parentSessionId
-      ? `${event.agentName || "未知"} @ ${event.parentSessionId}`
-      : agentKey;
-    const subagent = subagents.get(subagentKey) ?? emptyTotals();
-    addToTotals(subagent, event);
-    subagents.set(subagentKey, subagent);
+    // 子代理统计只认明确带了父会话标识的请求：没有父会话标记的请求
+    // 不算子代理。
+    if (event.parentSessionId) {
+      const subagentKey = `${event.agentName || "未知"} @ ${event.parentSessionId}`;
+      const subagent = subagents.get(subagentKey) ?? emptyTotals();
+      addToTotals(subagent, event);
+      subagents.set(subagentKey, subagent);
+    }
   }
 
   // 从大到小：令牌多的排前面。天数那一份按日期排 —— 它是一条时间线。

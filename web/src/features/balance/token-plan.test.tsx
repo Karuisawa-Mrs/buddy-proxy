@@ -1,7 +1,6 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import {
   BalanceSummarySchema,
   GetBalanceResponseSchema,
@@ -29,11 +28,9 @@ function clientWith(upstreamId: string, quotas: UpstreamQuota[]) {
   })
 }
 
-/** 摆页面并点开这个平台那一行。 */
+/** 等这个平台那一行的明细出现。 */
 async function openPlatform(upstreamId: string) {
-  await userEvent
-    .setup({ delay: null })
-    .click(await screen.findByRole('button', { name: new RegExp(`^${upstreamId}`) }))
+  await screen.findByRole('listitem', { name: `${upstreamId} 额度行` })
 }
 
 /** 一个带套餐额度窗口的账号：每模型两窗拆两条（kind=interval/weekly）。 */

@@ -1,13 +1,10 @@
 import { RefreshCw } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { PageShell } from '@/components/layout/page-shell'
 import { ErrorState } from '@/components/async-state'
-import {
-  Card,
-  CardContent,
-} from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import {
   balanceKeys,
@@ -16,6 +13,7 @@ import {
 } from '@/features/balance/api'
 import {
   groupQuotasByPlatform,
+  platformHasQuotaData,
   type PlatformQuotas,
 } from '@/features/balance/platform-quotas'
 import {
@@ -26,14 +24,6 @@ import {
 import { useUpstreams } from '@/features/upstreams/api'
 import { useOrderedPlatforms } from '@/lib/platform-order'
 import type { UpstreamQuota } from '@/gen/agentfacade/admin/v1/admin_pb'
-
-/**
- * 收起时最多摆几个平台。
- *
- * 平台多的机器一屏放不下：收起时只摆前几个（次序照平台自己的排序），
- * 其余的收在「展开全部」后面。
- */
-const ROW_LIMIT = 5
 
 /** 额度页上的一行：平台清单里的一家，加它这一趟的额度查询。 */
 type PlatformRow = {
@@ -56,7 +46,7 @@ function platformOf(
   )
 }
 
-/** 一行平台额度：还没回来摆骨架，崩了报错，到手了给摘要行。 */
+/** 一行平台额度：还没回来摆骨架，崩了报错，到手了给摘要与明细。 */
 function PlatformRowEntry({ row, refreshing }: { row: PlatformRow; refreshing: boolean }) {
   const { upstreamId, title, query } = row
   if (query.isPending) {
@@ -84,22 +74,16 @@ function PlatformRowEntry({ row, refreshing }: { row: PlatformRow; refreshing: b
 }
 
 /**
- * 额度页：一个平台一行，收起时只给摘要，点开看各账号的明细。
+ * 额度页：有额度数据的平台全部平铺，每个平台直接展示账号明细。
  *
- * 行集合来自平台清单（`ListUpstreams`），额度（`GetBalance`）按平台并进去。
- * 左连接：平台一条额度都没回、或者根本没有账号，它照样有一行 —— 额度页不该
- * 因为「那一趟答复里没有它」就把一个平台漏掉。
- *
- * 余额、积分与套餐额度分别列示：单位不同，任何地方都不相加。
+ * 行集合来自平台清单（`ListUpstreams`），额度（`GetBalance`）按平台并进去；
+ * 没有额度数据的平台不展示，出错与加载中的平台仍保留位置。
  */
 export function BalancePage() {
   const { t } = useTranslation()
-  // 平台清单：行集合由它定，次序也是它的。
   const platforms = useUpstreams()
   const refresh = useRefreshBalance('')
   const queryClient = useQueryClient()
-  /** 平台多的时候，收起只摆前几个；这一位是「其余的都摆出来」。 */
-  const [showAll, setShowAll] = useState(false)
 
   // 平台清单：行集合由它定；次序照操作者自己排的那一份（平台页上拖出来的）。
   const platformList = useOrderedPlatforms(
@@ -141,7 +125,7 @@ export function BalancePage() {
   }
 
   // 一行一个平台：平台清单是左表，额度按 id 并进去。
-  const rows: PlatformRow[] = platformList.map(
+  const baseRows: PlatformRow[] = platformList.map(
     (upstream, index) => ({
       upstreamId: upstream.id,
       // 面板别处都是「有名字写名字，没名字写 id」。
@@ -149,8 +133,16 @@ export function BalancePage() {
       query: queries[index],
     }),
   )
-  const visible = showAll ? rows : rows.slice(0, ROW_LIMIT)
-  const hiddenCount = rows.length - visible.length
+  // 已经问完且没有任何额度数据的平台不展示；加载中/出错的保留占位。
+  const rows = baseRows.filter((row) => {
+    const query = row.query
+    if (!query || query.isPending || query.isError) return true
+    return platformHasQuotaData(platformOf(row.upstreamId, query.data?.quotas ?? []))
+  })
+  const emptyText =
+    platformList.length === 0
+      ? t('balance.noPlatforms')
+      : t('balance.noQuotaPlatforms')
 
   return (
     <PageShell
@@ -178,14 +170,14 @@ export function BalancePage() {
           onRetry={() => platforms.refetch()}
         />
       ) : rows.length === 0 ? (
-        <EmptyQuotaCard />
+        <EmptyQuotaCard title={emptyText} />
       ) : (
         <>
           {allFailed ? (
             <AllUpstreamsFailedNotice onRetry={onRetryAll} />
           ) : null}
           <ul aria-label={t('balance.platformQuotas')} className='grid gap-3'>
-            {visible.map((row) =>
+            {rows.map((row) =>
               row.query ? (
                 <PlatformRowEntry
                   key={row.upstreamId}
@@ -201,24 +193,6 @@ export function BalancePage() {
               ),
             )}
           </ul>
-          {hiddenCount > 0 ? (
-            <div className='mt-4'>
-              <Button
-                variant='outline'
-                size='sm'
-                onClick={() => setShowAll(true)}
-              >
-                {t('balance.expandAll', { count: rows.length })}
-              </Button>
-            </div>
-          ) : null}
-          {rows.length > ROW_LIMIT && showAll ? (
-            <div className='mt-4'>
-              <Button variant='outline' size='sm' onClick={() => setShowAll(false)}>
-                {t('balance.collapse')}
-              </Button>
-            </div>
-          ) : null}
         </>
       )}
     </PageShell>
@@ -245,8 +219,6 @@ function AllUpstreamsFailedNotice({ onRetry }: { onRetry: () => void }) {
 
 /**
  * 骨架：平台清单还没回来，先把位置占住。
- *
- * 清单到了之后每一行的骨架由 `PlatformQuotaSkeleton` 摆（那时已经知道有几家）。
  */
 function QuotaSkeletonList() {
   const { t } = useTranslation()
@@ -265,13 +237,12 @@ function QuotaSkeletonList() {
   )
 }
 
-/** 一个平台都没有：平台清单本身是空的。 */
-function EmptyQuotaCard() {
-  const { t } = useTranslation()
+/** 没有可展示的平台。 */
+function EmptyQuotaCard({ title }: { title: string }) {
   return (
     <Card>
       <CardContent className='py-12 text-center text-sm text-muted-foreground'>
-        {t('balance.noPlatforms')}
+        {title}
       </CardContent>
     </Card>
   )

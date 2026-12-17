@@ -1,7 +1,6 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import {
   BalanceSummarySchema,
   GetBalanceResponseSchema,
@@ -46,13 +45,10 @@ function balanceQuota(
 }
 
 /**
- * 一个平台一行。
- *
- * 收起时行上只有摘要（平台名、账号数、最有信息量的那一档额度）；点开这一行
- * 才看各账号的明细。
+ * 一个平台一行，摘要与各账号明细直接平铺。
  */
 describe('一个平台一行', () => {
-  it('同一平台的两个账号收在一行里', async () => {
+  it('同一平台的两个账号收在一行里，明细直接可见', async () => {
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('tokenrhythm')]),
       GetBalance: () =>
@@ -66,18 +62,18 @@ describe('一个平台一行', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    // 一行：平台名出现一次，账号数写在摘要里。
     const row = await screen.findByRole('listitem', {
       name: 'tokenrhythm 额度行',
     })
     expect(within(row).getByText('2 个账号')).toBeInTheDocument()
-    // 收起时不摆账号名。
-    expect(screen.queryByText('租户一')).toBeNull()
-    expect(screen.queryByText('租户二')).toBeNull()
+    const detail = within(row).getByRole('region', {
+      name: 'tokenrhythm 额度明细',
+    })
+    expect(within(detail).getByText('租户一')).toBeInTheDocument()
+    expect(within(detail).getByText('租户二')).toBeInTheDocument()
   })
 
-  it('默认收起：明细不在，点开才出现', async () => {
-    const user = userEvent.setup({ delay: null })
+  it('明细平铺，没有手动展开按钮', async () => {
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('qoder-cn')]),
       GetBalance: () =>
@@ -88,24 +84,10 @@ describe('一个平台一行', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    const toggle = await screen.findByRole('button', { name: /^qoder-cn/ })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(
-      screen.queryByRole('region', { name: 'qoder-cn 额度明细' }),
-    ).toBeNull()
-
-    await user.click(toggle)
-
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    const detail = screen.getByRole('region', { name: 'qoder-cn 额度明细' })
+    const row = await screen.findByRole('listitem', { name: 'qoder-cn 额度行' })
+    const detail = within(row).getByRole('region', { name: 'qoder-cn 额度明细' })
     expect(within(detail).getByText('1,200 点')).toBeInTheDocument()
-
-    // 再点收起来。
-    await user.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(
-      screen.queryByRole('region', { name: 'qoder-cn 额度明细' }),
-    ).toBeNull()
+    expect(within(row).queryByRole('button')).toBeNull()
   })
 
   it('摘要挑最有信息量的那一档：有套餐额度就写套餐额度', async () => {
@@ -152,23 +134,20 @@ describe('一个平台一行', () => {
     const row = await screen.findByRole('listitem', {
       name: 'minimax 额度行',
     })
-    expect(within(row).getByText(/剩 72%/)).toBeInTheDocument()
+    expect(within(row).getAllByText(/剩 72%/).length).toBeGreaterThan(0)
   })
 })
 
 /**
- * 行集合来自平台清单，不是额度答复。
- *
- * 左连接：额度答复里没有它、它名下也没有账号的平台，照样有一行。
+ * 没有额度数据的平台不展示；加载中与出错的平台仍保留位置。
  */
-describe('行集合来自平台清单', () => {
-  it('额度答复里只有别家：这一家还是有行，写暂无额度数据', async () => {
+describe('平台清单与额度数据的可见性', () => {
+  it('额度答复里只有别家：没有额度数据的平台不显示', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>
         platformList([platform('minimax'), platform('sense-nova')]),
       GetBalance: (input) =>
         create(GetBalanceResponseSchema, {
-          // 问 sense-nova 也一条不回：它的答复是空的。
           quotas:
             (input.upstreamId ?? '') === 'minimax'
               ? [balanceQuota('minimax', 'acc-1', 100)]
@@ -178,11 +157,13 @@ describe('行集合来自平台清单', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    await screen.findByRole('button', { name: /^minimax/ })
-    const row = screen.getByRole('listitem', { name: 'sense-nova 额度行' })
+    await screen.findByRole('listitem', { name: 'minimax 额度行' })
     await waitFor(() => {
-      expect(row).toHaveTextContent('暂无额度数据')
+      expect(
+        screen.queryByRole('listitem', { name: 'sense-nova 额度行' })
+      ).toBeNull()
     })
+    expect(screen.queryByText('sense-nova')).toBeNull()
   })
 
   it('额度还在读：写正在读取，不是暂无额度数据', async () => {
@@ -217,8 +198,6 @@ describe('行集合来自平台清单', () => {
       name: 'minimax 额度行',
     })
     expect(within(row).getByText('MiniMax Code')).toBeInTheDocument()
-    // 显示名不是 id：id 只出现在 aria-label 里。
-    expect(within(row).queryByText('minimax')).toBeNull()
   })
 
   it('平台没设名字：标题退回 id', async () => {
@@ -237,11 +216,8 @@ describe('行集合来自平台清单', () => {
   })
 })
 
-/**
- * 空额度不隐掉：没有数字的平台也占一行，说「暂无额度数据」，不写成 0。
- */
-describe('空额度占一行', () => {
-  it('平台没有报额度：这一行还在，写着暂无额度数据', async () => {
+describe('没有额度数据的平台不展示', () => {
+  it('平台没有报额度：不占行，页面写明暂无额度数据', async () => {
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('zcode')]),
       GetBalance: () => create(GetBalanceResponseSchema, { quotas: [] }),
@@ -249,21 +225,13 @@ describe('空额度占一行', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    const toggle = await screen.findByRole('button', { name: /^zcode/ })
-    await waitFor(() => {
-      expect(toggle).toHaveTextContent('暂无额度数据')
-    })
-    // 不是 0。
-    expect(toggle).not.toHaveTextContent('0 点')
-
-    await userEvent.setup({ delay: null }).click(toggle)
-    const detail = screen.getByRole('region', { name: 'zcode 额度明细' })
     expect(
-      within(detail).getByRole('note', { name: '暂无额度数据' }),
+      await screen.findByText('暂无可展示额度的平台')
     ).toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'zcode 额度行' })).toBeNull()
   })
 
-  it('服务端给了结论：行上写服务端给的那一句', async () => {
+  it('服务端给了结论：有数据，平台仍显示并写服务端给的那一句', async () => {
     const noQuota = create(UpstreamQuotaSchema, {
       upstreamId: 'zcode',
       accountId: 'acc-1',
@@ -277,15 +245,12 @@ describe('空额度占一行', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    const toggle = await screen.findByRole('button', { name: /^zcode/ })
-    expect(toggle).toHaveTextContent('额度用尽')
+    const row = await screen.findByRole('listitem', { name: 'zcode 额度行' })
+    expect(row).toHaveTextContent('额度用尽')
   })
 })
 
-/**
- * 收起时只摆前 5 个平台，其余收在「展开全部」后面。
- */
-describe('收起时只摆前 5 个平台', () => {
+describe('有额度的平台全部平铺', () => {
   const ids = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7']
 
   function client() {
@@ -300,58 +265,21 @@ describe('收起时只摆前 5 个平台', () => {
     })
   }
 
-  it('只摆前 5 行，其余在展开全部后面', async () => {
+  it('7 个有数据的平台全部出现，没有展开全部按钮', async () => {
     renderWithClient({ client: client(), children: <BalancePage /> })
 
-    await screen.findByRole('listitem', { name: 'p5 额度行' })
-    expect(screen.getAllByRole('listitem')).toHaveLength(5)
-    expect(screen.queryByRole('listitem', { name: 'p6 额度行' })).toBeNull()
+    await screen.findByRole('listitem', { name: 'p1 额度行' })
+    for (const id of ids) {
+      expect(
+        screen.getByRole('listitem', { name: `${id} 额度行` })
+      ).toBeInTheDocument()
+    }
     expect(
-      screen.getByRole('button', { name: '展开全部 7 个平台' }),
-    ).toBeInTheDocument()
-  })
-
-  it('点展开全部：7 行都在，再点收起回到 5 行', async () => {
-    const user = userEvent.setup({ delay: null })
-    renderWithClient({ client: client(), children: <BalancePage /> })
-
-    await screen.findByRole('listitem', { name: 'p5 额度行' })
-    await user.click(screen.getByRole('button', { name: '展开全部 7 个平台' }))
-
-    expect(screen.getAllByRole('listitem')).toHaveLength(7)
-    expect(screen.getByRole('listitem', { name: 'p7 额度行' })).toBeInTheDocument()
-    // 展开之后就没有「展开全部」了。
-    expect(
-      screen.queryByRole('button', { name: '展开全部 7 个平台' }),
+      screen.queryByRole('button', { name: /展开全部/ })
     ).toBeNull()
-
-    await user.click(screen.getByRole('button', { name: '收起' }))
-    expect(screen.getAllByRole('listitem')).toHaveLength(5)
-  })
-
-  it('平台不到 5 个：没有展开全部', async () => {
-    const client = mockAdminClient({
-      ListUpstreams: () =>
-        platformList(ids.slice(0, 3).map((id) => platform(id))),
-      GetBalance: () =>
-        create(GetBalanceResponseSchema, {
-          quotas: ids.slice(0, 3).map((id) => balanceQuota(id, `${id}-acc`, 10)),
-        }),
-    })
-
-    renderWithClient({ client, children: <BalancePage /> })
-
-    await screen.findByRole('listitem', { name: 'p3 额度行' })
-    expect(screen.getAllByRole('listitem')).toHaveLength(3)
-    expect(screen.queryByRole('button', { name: /展开全部/ })).toBeNull()
   })
 })
 
-/**
- * 服务端给了这一份额度，余量是 0 也摆在面上。
- *
- * 问过了就是问过了：藏掉那个 0 等于把「知道是 0」又打回「不知道」。
- */
 describe('余量是 0', () => {
   it('总额是 0、余量是 0：摆出「0 点」，note 也在', async () => {
     const client = mockAdminClient({
@@ -376,37 +304,15 @@ describe('余量是 0', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    const toggle = await screen.findByRole('button', { name: /^zcode/ })
+    const row = await screen.findByRole('listitem', { name: 'zcode 额度行' })
     await waitFor(() => {
-      expect(toggle).toHaveTextContent('0 点')
+      expect(row).toHaveTextContent('0 点')
     })
-
-    await userEvent.setup({ delay: null }).click(toggle)
-    const detail = screen.getByRole('region', { name: 'zcode 额度明细' })
+    const detail = within(row).getByRole('region', { name: 'zcode 额度明细' })
     expect(detail).toHaveTextContent('可用 0 点')
     // 两句并存不矛盾：现在可用额度就是 0，且 23:00 回来。
     expect(
-      within(detail).getByText('已领到「X」，23:00 生效'),
+      within(detail).getByText('已领到「X」，23:00 生效')
     ).toBeInTheDocument()
-  })
-
-  it('平台没有额度数据：写中性的话，不说「没有额度」', async () => {
-    const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('zcode')]),
-      GetBalance: () => create(GetBalanceResponseSchema, { quotas: [] }),
-    })
-
-    renderWithClient({ client, children: <BalancePage /> })
-
-    const toggle = await screen.findByRole('button', { name: /^zcode/ })
-    await waitFor(() => {
-      expect(toggle).toHaveTextContent('暂无额度数据')
-    })
-    expect(toggle).not.toHaveTextContent('没有额度')
-
-    await userEvent.setup({ delay: null }).click(toggle)
-    const detail = screen.getByRole('region', { name: 'zcode 额度明细' })
-    expect(detail).toHaveTextContent('暂无额度数据')
-    expect(detail).not.toHaveTextContent('没有额度')
   })
 })

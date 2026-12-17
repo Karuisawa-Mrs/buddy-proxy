@@ -5,9 +5,6 @@ import userEvent from '@testing-library/user-event'
 import {
   ConfigItemSchema,
   ListConfigResponseSchema,
-  ListPluginsResponseSchema,
-  PluginSchema,
-  PluginState,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { ConfigPage } from '@/features/config/index'
 import { mockAdminClient } from '@/test/mock-transport'
@@ -189,25 +186,10 @@ describe('配置页的分组', () => {
 
 
 /**
- * 插件项收进「插件」TAB，TAB 内按插件分组（组标题取插件 label）。
- *
- * 后端 ListConfig 只回启用中插件名下的项 + 平台固定项，前端不二次过滤
- * 停用项、只按 plugin_id 分组渲染。两个启用插件各带一项时 TAB 内是两组。
+ * 插件设置已移到插件列表页；配置页只剩固定组，插件项不在设置页出现。
  */
-describe('配置页的插件分组', () => {
-  function plugin(id: string, label: string) {
-    return create(PluginSchema, {
-      id,
-      label,
-      state: PluginState.ACTIVE,
-      capabilities: [],
-      platforms: [],
-      fields: [],
-    })
-  }
-
-  it('有启用插件项时「插件」TAB 在、其内按插件分组、两插件两组', async () => {
-    const user = userEvent.setup({ delay: null })
+describe('配置页不再显示插件的 TAB', () => {
+  it('插件项被忽略，只剩固定组，插件设置不混进配置页', async () => {
     const client = mockAdminClient({
       ListConfig: () =>
         create(ListConfigResponseSchema, {
@@ -221,52 +203,27 @@ describe('配置页的插件分组', () => {
             }),
           ],
         }),
-      ListPlugins: () =>
-        create(ListPluginsResponseSchema, {
-          plugins: [
-            plugin('qoder', 'Qoder'),
-            plugin('benefits', '签到'),
-          ],
-        }),
     })
 
     renderWithClient({ client, children: <ConfigPage /> })
 
-    const pluginsTab = await screen.findByRole('tab', { name: /插件/ })
-    expect(pluginsTab.textContent).toBe('插件(2)')
-    // 插件项不在「常规」组里（默认停在常规）。
+    await screen.findByRole('tab', { name: /常规/ })
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      '常规(1)',
+    ])
+    expect(screen.queryByRole('tab', { name: /插件/ })).not.toBeInTheDocument()
+    expect(screen.getByText('允许的跨域来源')).toBeInTheDocument()
     expect(screen.queryByText('排队重试间隔')).not.toBeInTheDocument()
     expect(screen.queryByText('签到间隔')).not.toBeInTheDocument()
-
-    await user.click(pluginsTab)
-
-    // 两组标题取 ListPlugins 的 label，插件 id 只在 title 里。
-    expect(screen.getByRole('heading', { name: 'Qoder' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '签到' })).toBeInTheDocument()
-    expect(screen.getByText('排队重试间隔')).toBeInTheDocument()
-    expect(screen.getByText('签到间隔')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Qoder' })).toHaveAttribute(
-      'title',
-      'qoder'
-    )
-    // 平台固定项仍在常规组，不进插件 TAB。
-    expect(screen.queryByText('允许的跨域来源')).not.toBeInTheDocument()
   })
 
-  it('插件项全被后端过滤（ListConfig 只回平台项）时「插件」TAB 不出现', async () => {
+  it('只有固定项时没有插件 TAB', async () => {
     const client = mockAdminClient({
       ListConfig: () =>
         create(ListConfigResponseSchema, {
           items: [
             item('ADMIN_CORS_ORIGINS', 'general', '允许的跨域来源'),
             item('REQUIRE_API_KEY', 'gateway', '是否开启 API KEY 验证'),
-          ],
-        }),
-      ListPlugins: () =>
-        create(ListPluginsResponseSchema, {
-          plugins: [
-            plugin('qoder', 'Qoder'),
-            plugin('benefits', '签到'),
           ],
         }),
     })

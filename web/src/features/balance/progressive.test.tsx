@@ -34,13 +34,10 @@ function quotaFor(upstreamId: string, accountId: string) {
   })
 }
 
-/** 点开一个平台那一行，看它的明细。 */
+/** 等一个平台那一行出现，明细直接平铺。 */
 async function openPlatform(upstreamId: string) {
-  await userEvent
-    .setup({ delay: null })
-    .click(screen.getByRole('button', { name: new RegExp(`^${upstreamId}`) }))
+  await screen.findByRole('listitem', { name: `${upstreamId} 额度行` })
 }
-
 /**
  * 按平台并发拉额度：谁先回来谁先渲染。
  *
@@ -76,8 +73,8 @@ describe('额度按平台并发拉', () => {
     renderWithClient({ client, children: <BalancePage /> })
 
     // 两个平台各一行。
-    await screen.findByRole('button', { name: /^minimax/ })
-    await screen.findByRole('button', { name: /^qoder/ })
+    await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    await screen.findByRole('listitem', { name: 'qoder 额度行' })
     await waitFor(() => {
       expect(asked).toEqual(['minimax', 'qoder'])
     })
@@ -98,7 +95,7 @@ describe('额度按平台并发拉', () => {
     renderWithClient({ client, children: <BalancePage /> })
 
     // 快的那家已经出数了。
-    await screen.findByRole('button', { name: /^fast/ })
+    await screen.findByRole('listitem', { name: 'fast 额度行' })
     await openPlatform('fast')
     expect(screen.getByText('acc-fast')).toBeInTheDocument()
     // 慢的那家还没回来：占着位置，也没报错。
@@ -124,7 +121,7 @@ describe('额度按平台并发拉', () => {
     renderWithClient({ client, children: <BalancePage /> })
 
     // 好的一家照常出数。
-    await screen.findByRole('button', { name: /^good/ })
+    await screen.findByRole('listitem', { name: 'good 额度行' })
     // 崩的那家自己报错，可以自己重试。
     await screen.findByRole('button', { name: '重试' }, { timeout: 15000 })
     await openPlatform('good')
@@ -181,7 +178,7 @@ describe('额度按平台并发拉', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    await screen.findByRole('button', { name: /^good/ })
+    await screen.findByRole('listitem', { name: 'good 额度行' })
     // 崩的那家自己报错，可以自己重试。
     await screen.findByRole('button', { name: '重试' }, { timeout: 15000 })
     // 只有一家失败：没有统一入口。
@@ -203,7 +200,7 @@ describe('额度按平台并发拉', () => {
     })
 
     renderWithClient({ client, children: <BalancePage /> })
-    await screen.findByRole('button', { name: /^minimax/ })
+    await screen.findByRole('listitem', { name: 'minimax 额度行' })
 
     await user.click(screen.getByRole('button', { name: '刷新额度' }))
 

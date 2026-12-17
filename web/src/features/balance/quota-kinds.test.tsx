@@ -1,7 +1,6 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import {
   BalanceLotSchema,
   BalanceSummarySchema,
@@ -30,14 +29,10 @@ function clientWith(upstreamId: string, quotas: UpstreamQuota[]) {
   })
 }
 
-/** 摆一个平台，点开它的明细。明细区就是那一份额度。 */
+/** 摆一个平台，取它的明细区。明细区就是那一份额度。 */
 async function openPlatform(client: Client, upstreamId: string) {
   renderWithClient({ client, children: <BalancePage /> })
-  await userEvent
-    .setup({ delay: null })
-    .click(
-      await screen.findByRole('button', { name: new RegExp(`^${upstreamId}`) }),
-    )
+  await screen.findByRole('listitem', { name: `${upstreamId} 额度行` })
   return screen.getByRole('region', { name: `${upstreamId} 额度明细` })
 }
 

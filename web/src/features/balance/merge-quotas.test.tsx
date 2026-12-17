@@ -1,7 +1,6 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import {
   BalanceLotSchema,
   BalanceSummarySchema,
@@ -193,9 +192,7 @@ describe('额度归并', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    await userEvent
-      .setup({ delay: null })
-      .click(await screen.findByRole('button', { name: /^minimax/ }))
+    await screen.findByRole('listitem', { name: 'minimax 额度行' })
     await screen.findByText('acc-1')
     // 一条：账号名只出现一次。
     expect(screen.getAllByText('acc-1')).toHaveLength(1)

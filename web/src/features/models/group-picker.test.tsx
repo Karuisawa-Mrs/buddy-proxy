@@ -5,7 +5,12 @@ import userEvent from '@testing-library/user-event'
 import {
   CredentialState,
   CredentialStatusSchema,
+  ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
+  PluginCapability,
+  PluginPlatformSchema,
+  PluginSchema,
+  PluginState,
   UpstreamSchema,
   UpstreamState,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -21,6 +26,7 @@ function upstream(
     state?: UpstreamState
     credential?: CredentialState
     modelCount?: number
+    pluginIds?: string[]
   } = {}
 ) {
   return create(UpstreamSchema, {
@@ -29,6 +35,7 @@ function upstream(
     enabled: options.enabled ?? true,
     state: options.state ?? UpstreamState.READY,
     modelCount: options.modelCount ?? 0,
+    pluginIds: options.pluginIds ?? [],
     credential: create(CredentialStatusSchema, {
       status: options.credential ?? CredentialState.AUTHENTICATED,
       kind: 'session',
@@ -265,5 +272,56 @@ describe('上游组下拉', () => {
     await waitFor(() => {
       expect(picked).toEqual(['qoder'])
     })
+  })
+  it('插件已关闭的平台不显示下拉里，没有模型的普通平台仍显示', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = mockAdminClient({
+      ListUpstreams: () =>
+        create(ListUpstreamsResponseSchema, {
+          upstreams: [
+            upstream('qoder-cn', 'Qoder 中国区', {
+              modelCount: 6,
+              pluginIds: ['qoder-cn'],
+            }),
+            upstream('plain', 'Plain 平台', { modelCount: 0 }),
+          ],
+        }),
+      ListPlugins: () =>
+        create(ListPluginsResponseSchema, {
+          plugins: [
+            create(PluginSchema, {
+              id: 'qoder-cn',
+              label: 'Qoder 中国区',
+              state: PluginState.OFF,
+              capabilities: [PluginCapability.FORWARD],
+              platforms: [
+                create(PluginPlatformSchema, {
+                  platformId: 'qoder-cn',
+                  label: 'Qoder 中国区',
+                  baseUrl: 'https://example.com/v1',
+                }),
+              ],
+              fields: [],
+            }),
+          ],
+        }),
+    })
+
+    renderWithClient({
+      client,
+      children: <GroupPicker value='' onChange={() => {}} />,
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox')).toBeEnabled()
+    })
+    await user.click(screen.getByRole('combobox'))
+
+    expect(
+      screen.queryByRole('option', { name: /Qoder 中国区/ })
+    ).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('option', { name: /Plain 平台/ })
+    ).toHaveTextContent('Plain 平台（没有模型）')
   })
 })

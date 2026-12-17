@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
+  BalanceSummarySchema,
   GetBalanceResponseSchema,
   ListUpstreamsResponseSchema,
+  UpstreamQuotaSchema,
   UpstreamSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { BalancePage } from '@/features/balance/index'
@@ -51,7 +53,15 @@ function setup(options: Options = {}) {
       // 带 force 的那一趟是「刷新」，可以挂着也可以炸；别的照常回。
       if (force && options.hang) return new Promise<never>(() => {})
       if (force && options.fail) throw new Error('网关炸了')
-      return create(GetBalanceResponseSchema, { quotas: [] })
+      return create(GetBalanceResponseSchema, {
+        quotas: [
+          create(UpstreamQuotaSchema, {
+            upstreamId: 'minimax',
+            accountId: 'acc-1',
+            balance: create(BalanceSummarySchema, { available: 10, unit: 'CNY' }),
+          }),
+        ],
+      })
     },
   })
   return { client, calls }
@@ -59,7 +69,7 @@ function setup(options: Options = {}) {
 
 /** 页面到位的标志：金额那一家出了一行。 */
 async function ready() {
-  await screen.findByRole('button', { name: /^minimax/ })
+  await screen.findByRole('listitem', { name: 'minimax 额度行' })
 }
 
 describe('刷新额度', () => {

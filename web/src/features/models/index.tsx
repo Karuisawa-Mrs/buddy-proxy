@@ -307,13 +307,17 @@ export function PublishedModelsPage() {
                           时取最小的那个。库里存的是另一样东西（effective
                           那个字段是现算的）。 */}
                       <span className='font-mono text-xs'>
-                        {model.effective?.contextWindow
-                          ? formatCount(model.effective.contextWindow)
-                          : t('models.inherit')}
+                        {formatCount(
+                          model.effective?.contextWindow ??
+                            model.contextWindow ??
+                            0
+                        )}
                         {' / '}
-                        {model.effective?.maxOutputTokens
-                          ? formatCount(model.effective.maxOutputTokens)
-                          : t('models.inherit')}
+                        {formatCount(
+                          model.effective?.maxOutputTokens ??
+                            model.maxOutputTokens ??
+                            0
+                        )}
                       </span>
                     </TableCell>
                     <TableCell>

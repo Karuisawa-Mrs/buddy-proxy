@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { screen } from '@testing-library/react'
 import {
   ListPublishedModelsResponseSchema,
+  ModelMetadataSchema,
   PublishedModelSchema,
   UnpublishedReason,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -149,5 +150,39 @@ describe('主路由模型的公布数', () => {
       await screen.findByText('主路由当前公布 2 个（共 2 个）。')
     ).toBeInTheDocument()
     expect(screen.queryByText('未公布')).not.toBeInTheDocument()
+  })
+
+  it('上下文与输出 token 永远显示具体数字，没有值显示 0 而不是继承', async () => {
+    const client = mockAdminClient({
+      ListPublishedModels: () =>
+        create(ListPublishedModelsResponseSchema, {
+          models: [
+            create(PublishedModelSchema, {
+              id: 'with-meta',
+              displayName: 'With Meta',
+              enabled: true,
+              published: true,
+              strategy: 'single',
+              effective: create(ModelMetadataSchema, {
+                contextWindow: 200000,
+                maxOutputTokens: 50000,
+              }),
+            }),
+            create(PublishedModelSchema, {
+              id: 'no-meta',
+              displayName: 'No Meta',
+              enabled: true,
+              published: true,
+              strategy: 'single',
+            }),
+          ],
+        }),
+    })
+
+    renderWithClient({ client, children: <PublishedModelsPage /> })
+
+    expect(await screen.findByText('200,000 / 50,000')).toBeInTheDocument()
+    expect(screen.getByText('0 / 0')).toBeInTheDocument()
+    expect(screen.queryByText(/继承/)).not.toBeInTheDocument()
   })
 })

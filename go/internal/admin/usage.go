@@ -324,15 +324,15 @@ func (s *service) GetUsageSummary(
 			agentKey = "未知"
 		}
 		addToTotals(get(agentNames, agentKey), e)
-		subKey := agentKey
+		// 子代理统计只认明确带了父会话标识的请求：没有父会话标记的
+		// 主代理/普通请求不算子代理。
 		if e.ParentSessionID != "" {
 			name := e.AgentName
 			if name == "" {
 				name = "未知"
 			}
-			subKey = name + " @ " + e.ParentSessionID
+			addToTotals(get(subagents, name+" @ "+e.ParentSessionID), e)
 		}
-		addToTotals(get(subagents, subKey), e)
 	}
 	sessionBuckets := []namedBucket{}
 	for id, summary := range sessions {

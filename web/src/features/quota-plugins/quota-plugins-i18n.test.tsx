@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
+  ListConfigResponseSchema,
   ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
   PluginSchema,
@@ -10,7 +11,6 @@ import {
 import { QuotaPluginsPage } from '@/features/quota-plugins/index'
 import { setLang } from '@/lib/i18n'
 import { mockAdminClient } from '@/test/mock-transport'
-import { listProviderKinds } from '@/test/provider-kinds-fixture'
 import { renderWithClient } from '@/test/render'
 
 describe('插件列表（英文）', () => {
@@ -21,10 +21,9 @@ describe('插件列表（英文）', () => {
 
   function client(plugins: ReturnType<typeof createPlugin>[]) {
     return mockAdminClient({
-      ListProviderKinds: listProviderKinds,
-      ListPlugins: () =>
-        create(ListPluginsResponseSchema, { plugins }),
+      ListPlugins: () => create(ListPluginsResponseSchema, { plugins }),
       ListUpstreams: () => create(ListUpstreamsResponseSchema, {}),
+      ListConfig: () => create(ListConfigResponseSchema, { items: [] }),
     })
   }
 
@@ -50,7 +49,7 @@ describe('插件列表（英文）', () => {
     expect(screen.queryByText('插件列表')).not.toBeInTheDocument()
   })
 
-  it('插件来自服务端，展开动作与说明是英文', async () => {
+  it('插件来自服务端，展开动作与设置空状态是英文', async () => {
     await setLang('en')
     const user = userEvent.setup({ delay: null })
     renderWithClient({
@@ -65,9 +64,11 @@ describe('插件列表（英文）', () => {
     expect(within(item).getByText('Demo Plugin')).toBeInTheDocument()
     await user.click(
       within(item).getByRole('button', {
-        name: 'Expand platforms and accounts for Demo Plugin',
+        name: 'Expand settings for Demo Plugin',
       })
     )
-    expect(within(item).getByText('No platforms use this plugin')).toBeInTheDocument()
+    expect(
+      within(item).getByText('This plugin has no settings')
+    ).toBeInTheDocument()
   })
 })

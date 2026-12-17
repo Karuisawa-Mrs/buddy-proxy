@@ -33,6 +33,8 @@ describe('用量明细（英文）', () => {
     // 表头：表格列头是 columnheader。
     expect(screen.getByText('Time')).toBeInTheDocument()
     expect(screen.getByText('Latency')).toBeInTheDocument()
+    expect(screen.getByText('Client')).toBeInTheDocument()
+    expect(screen.queryByText('Simulated client')).not.toBeInTheDocument()
   })
 
   it('切回中文，界面跟着回来', async () => {

@@ -198,14 +198,7 @@ export function UsageTable({
         accessorKey: 'status',
         header: t('usage.headerStatus'),
         cell: ({ row }) => (
-          <div className='grid gap-0.5'>
-            <span className='text-xs'>{row.original.status || '—'}</span>
-            {row.original.error ? (
-              <span className='text-xs text-destructive'>
-                {row.original.error}
-              </span>
-            ) : null}
-          </div>
+          <span className='text-xs'>{row.original.status || '—'}</span>
         ),
       },
     ],

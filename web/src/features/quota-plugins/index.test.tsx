@@ -4,26 +4,22 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
-  ListAccountsResponseSchema,
-  ListCredentialsResponseSchema,
-  ListPublishedModelsResponseSchema,
+  ConfigItemSchema,
+  ListConfigResponseSchema,
   ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
-  ProviderPolicy,
-  QuotaPluginFieldSchema,
   PluginCapability,
   PluginPlatformSchema,
   PluginSchema,
   PluginState,
+  SetConfigResponseSchema,
   SetPluginStateResponseSchema,
-  SetProviderKeysResponseSchema,
   UpstreamSchema,
   UpstreamState,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
-import type { Plugin, Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
+import type { ConfigItem, Plugin, Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { QuotaPluginsPage } from '@/features/quota-plugins/index'
 import { mockAdminClient } from '@/test/mock-transport'
-import { listProviderKinds } from '@/test/provider-kinds-fixture'
 import { renderWithClient } from '@/test/render'
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({
@@ -39,127 +35,91 @@ vi.mock('sonner', () => ({
   Toaster: () => null,
 }))
 
-/** 七牛的插件：现在用到下面那个平台（服务端匹配好），要一段额度 Cookie。 */
-function qiniuPlugin(): Plugin {
+function plugin(options: {
+  id: string
+  label: string
+  state?: PluginState
+  platformId?: string
+  capabilities?: PluginCapability[]
+}): Plugin {
   return create(PluginSchema, {
-    id: 'qiniu',
-    label: '七牛云资源包',
-    state: PluginState.ACTIVE,
-    capabilities: [PluginCapability.QUOTA],
-    platforms: [
-      create(PluginPlatformSchema, {
-        platformId: 'my-qiniu',
-        label: '我的七牛',
-        baseUrl: 'https://api.qiniu.example.com/v1',
-      }),
-    ],
-    fields: [
-      create(QuotaPluginFieldSchema, {
-        name: 'account',
-        label: '额度 Cookie',
-        secret: true,
-      }),
-    ],
-  })
-}
-
-/** TokenRhythm 的插件：没有任何平台用到它。 */
-function lonelyPlugin(): Plugin {
-  return create(PluginSchema, {
-    id: 'tokenrhythm-wallet',
-    label: 'TokenRhythm 钱包',
-    state: PluginState.ACTIVE,
-    capabilities: [PluginCapability.QUOTA],
-    platforms: [],
+    id: options.id,
+    label: options.label,
+    state: options.state ?? PluginState.ACTIVE,
+    capabilities: options.capabilities ?? [PluginCapability.FORWARD],
+    platforms: options.platformId
+      ? [
+          create(PluginPlatformSchema, {
+            platformId: options.platformId,
+            label: options.platformId,
+            baseUrl: 'https://example.com/v1',
+          }),
+        ]
+      : [],
     fields: [],
   })
 }
 
-/** 一个开放平台：用到七牛的插件（平台行带着插件三格），名下一个账号。 */
-function matchedPlatform(): Upstream {
+function platform(id: string, accountCount = 0, pluginId = ''): Upstream {
   return create(UpstreamSchema, {
-    id: 'my-qiniu',
+    id,
     kind: 'openai',
-    label: '我的七牛',
-    baseUrl: 'https://api.qiniu.example.com/v1',
-    state: UpstreamState.NO_CREDENTIAL,
-    policy: ProviderPolicy.SINGLE,
-    policies: [ProviderPolicy.SINGLE],
-    accountCount: 1,
-    pluginIds: ['qiniu'],
-    quotaPluginId: 'qiniu',
-    quotaPluginLabel: '七牛云资源包',
-    quotaPluginFields: [
-      create(QuotaPluginFieldSchema, {
-        name: 'account',
-        label: '额度 Cookie',
-        secret: true,
-      }),
-    ],
-    accounts: [
+    label: id,
+    baseUrl: 'https://example.com/v1',
+    state: UpstreamState.READY,
+    pluginIds: pluginId ? [pluginId] : [],
+    accountCount,
+    accounts: Array.from({ length: accountCount }, (_, index) =>
       create(AccountSchema, {
-        id: 'my-qiniu-1',
-        platform: 'my-qiniu',
-        alias: '七牛一号',
+        id: `${id}-acc-${index + 1}`,
+        platform: id,
+        alias: '',
         enabled: true,
-        status: 'missing',
-        credentialCount: 0,
-      }),
-    ],
-  })
-}
-
-/** 一个开放平台：地址对不上任何插件。 */
-function unmatchedPlatform(): Upstream {
-  return create(UpstreamSchema, {
-    id: 'my-plain',
-    kind: 'openai',
-    label: '普通中转',
-    baseUrl: 'https://api.plain.example.com/v1',
-    state: UpstreamState.NO_CREDENTIAL,
-    policy: ProviderPolicy.SINGLE,
-    policies: [ProviderPolicy.SINGLE],
-    accountCount: 0,
-    pluginIds: [],
-    accounts: [],
-  })
-}
-
-function clientOf(
-  plugins: Plugin[],
-  upstreams: Upstream[],
-  sent: string[][]
-) {
-  return mockAdminClient({
-    ListProviderKinds: listProviderKinds,
-    ListPlugins: () => create(ListPluginsResponseSchema, { plugins }),
-    SetPluginState: () => create(SetPluginStateResponseSchema, {}),
-    ListUpstreams: () =>
-      create(ListUpstreamsResponseSchema, { upstreams }),
-    ListAccounts: () => create(ListAccountsResponseSchema, { accounts: [] }),
-    ListCredentials: () =>
-      create(ListCredentialsResponseSchema, { credentials: [] }),
-    ListPublishedModels: () =>
-      create(ListPublishedModelsResponseSchema, { models: [] }),
-    SetProviderKeys: (input) => {
-      sent.push([...(input.keys ?? [])])
-      return create(SetProviderKeysResponseSchema, {
-        count: (input.keys ?? []).length,
+        status: 'usable',
+        credentialCount: 1,
       })
-    },
+    ),
   })
 }
 
-/** 展开一个插件的那一行。 */
-async function expand(
-  user: ReturnType<typeof userEvent.setup>,
-  label: string
-) {
-  await user.click(
-    await screen.findByRole('button', {
-      name: `展开 ${label} 的平台与账号`,
-    })
-  )
+function configItem(
+  key: string,
+  label: string,
+  pluginId: string,
+  extra: Partial<{ value: string; source: string }> = {}
+): ConfigItem {
+  return create(ConfigItemSchema, {
+    key,
+    group: pluginId ? '' : 'general',
+    label,
+    value: extra.value ?? '1000',
+    source: extra.source ?? 'default',
+    fallback: '1000',
+    description: '',
+    secret: false,
+    hasValue: true,
+    pluginId,
+  })
+}
+
+function clientOf(options: {
+  plugins: Plugin[]
+  upstreams?: Upstream[]
+  items?: ConfigItem[]
+  onSetConfig?: (input: { key?: string; value?: string }) => void
+}) {
+  return mockAdminClient({
+    ListPlugins: () => create(ListPluginsResponseSchema, { plugins: options.plugins }),
+    ListUpstreams: () =>
+      create(ListUpstreamsResponseSchema, { upstreams: options.upstreams ?? [] }),
+    ListConfig: () =>
+      create(ListConfigResponseSchema, { items: options.items ?? [] }),
+    SetConfig: (input) => {
+      options.onSetConfig?.(input)
+      return create(SetConfigResponseSchema, { ok: true, message: '已保存' })
+    },
+    SetPluginState: () => create(SetPluginStateResponseSchema, { ok: true }),
+  })
 }
 
 describe('插件列表页', () => {
@@ -169,8 +129,13 @@ describe('插件列表页', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('一行一个插件：名字摆出来，每行一个开关（地址不再摆位）', async () => {
-    const client = clientOf([qiniuPlugin(), lonelyPlugin()], [], [])
+  it('一行一个插件：名字摆出来，每行一个开关', async () => {
+    const client = clientOf({
+      plugins: [
+        plugin({ id: 'qiniu', label: '七牛云资源包' }),
+        plugin({ id: 'wallet', label: 'TokenRhythm 钱包', state: PluginState.OFF }),
+      ],
+    })
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
@@ -178,67 +143,93 @@ describe('插件列表页', () => {
     expect(
       within(list).getByRole('listitem', { name: '插件 七牛云资源包' })
     ).toBeInTheDocument()
-    expect(
-      within(list).queryByText('https://api.qiniu.example.com/v1')
-    ).not.toBeInTheDocument()
-    expect(
-      within(list).queryByText('https://api.tokenrhythm.example.com/v1')
-    ).not.toBeInTheDocument()
-    // 每行一个启停开关，默认开（ACTIVE）。
     expect(within(list).getAllByRole('switch')).toHaveLength(2)
     expect(
       within(list).getByRole('switch', { name: '七牛云资源包 的开关' })
     ).toBeChecked()
     expect(
       within(list).getByRole('switch', { name: 'TokenRhythm 钱包 的开关' })
-    ).toBeChecked()
+    ).not.toBeChecked()
   })
 
-  it('展开插件：列出当前匹配到它的平台与账号，逐账号填凭据', async () => {
-    const user = userEvent.setup({ delay: null })
-    const sent: string[][] = []
-    const client = clientOf(
-      [qiniuPlugin()],
-      [matchedPlatform(), unmatchedPlatform()],
-      sent
-    )
+  it('启用的插件匹配到有账号的平台时名字右边标「已生效」', async () => {
+    const client = clientOf({
+      plugins: [
+        plugin({ id: 'qiniu', label: '七牛云资源包', platformId: 'my-qiniu' }),
+        plugin({ id: 'lonely', label: '没账号的插件', platformId: 'no-account' }),
+        plugin({
+          id: 'off',
+          label: '停用的插件',
+          state: PluginState.OFF,
+          platformId: 'off-platform',
+          capabilities: [PluginCapability.QUOTA],
+        }),
+      ],
+      upstreams: [
+        platform('my-qiniu', 1, 'qiniu'),
+        platform('no-account', 0, 'lonely'),
+        platform('off-platform', 1, 'off'),
+      ],
+    })
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
-    await expand(user, '七牛云资源包')
+    const activeRow = await screen.findByRole('listitem', {
+      name: '插件 七牛云资源包',
+    })
+    expect(within(activeRow).getByText('已生效')).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('listitem', { name: '插件 没账号的插件' })).queryByText('已生效')
+    ).toBeNull()
+    expect(
+      within(screen.getByRole('listitem', { name: '插件 停用的插件' })).queryByText('已生效')
+    ).toBeNull()
+  })
 
-    // 匹配到它的平台与它的账号都在。
-    expect(await screen.findByText('我的七牛')).toBeInTheDocument()
-    expect(screen.getByText('七牛一号')).toBeInTheDocument()
-    // 地址对不上插件的平台不挂在这个插件名下。
-    expect(screen.queryByText('普通中转')).not.toBeInTheDocument()
+  it('展开插件显示它的设置项，固定设置项不混进来，并且可以编辑保存', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: { key?: string; value?: string }[] = []
+    const client = clientOf({
+      plugins: [plugin({ id: 'qiniu', label: '七牛云资源包' })],
+      items: [
+        configItem('QINIU_INTERVAL_MS', '刷新间隔', 'qiniu', { value: '30000' }),
+        configItem('REQUIRE_API_KEY', '是否开启 API KEY 验证', ''),
+      ],
+      onSetConfig: (input) => sent.push({ key: input.key, value: input.value }),
+    })
 
-    // 凭据格子沿用平台那套：推理 Key 一格 + 额度插件段（额度 Cookie 一格）。
-    // 新口径：行 plugin_ids 里命中 QUOTA 的 qiniu 插件，其 Plugin.fields 进布局。
-    await user.click(await screen.findByRole('button', { name: /API Key|凭据/ }))
-    await user.type(await screen.findByLabelText('推理 Key'), 'sk-infer')
-    await user.type(await screen.findByLabelText('额度 Cookie'), 'c=1')
+    renderWithClient({ client, children: <QuotaPluginsPage /> })
+
+    await user.click(
+      await screen.findByRole('button', { name: '展开 七牛云资源包 的设置' })
+    )
+
+    expect(await screen.findByText('刷新间隔')).toBeInTheDocument()
+    expect(screen.queryByText('是否开启 API KEY 验证')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '改' }))
+    const input = screen.getByLabelText('新值')
+    await user.clear(input)
+    await user.type(input, '60000')
     await user.click(screen.getByRole('button', { name: '保存' }))
+
     await waitFor(() => {
-      expect(sent).toEqual([['sk-infer', 'c=1']])
+      expect(sent).toEqual([{ key: 'QINIU_INTERVAL_MS', value: '60000' }])
     })
   })
 
-  it('没有任何平台匹配的插件：展开区说明「暂无平台使用这个插件」', async () => {
+  it('没有设置项的插件展开后写「插件无设置项」', async () => {
     const user = userEvent.setup({ delay: null })
-    const client = clientOf(
-      [qiniuPlugin(), lonelyPlugin()],
-      [matchedPlatform()],
-      []
-    )
+    const client = clientOf({
+      plugins: [plugin({ id: 'qiniu', label: '七牛云资源包' })],
+      items: [configItem('REQUIRE_API_KEY', '是否开启 API KEY 验证', '')],
+    })
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
-    await expand(user, 'TokenRhythm 钱包')
-
-    // 这是唯一的提示文案：它说的是事实，不是错误。
-    expect(
-      await screen.findByText('暂无平台使用这个插件')
-    ).toBeInTheDocument()
+    await user.click(
+      await screen.findByRole('button', { name: '展开 七牛云资源包 的设置' })
+    )
+    expect(await screen.findByText('插件无设置项')).toBeInTheDocument()
   })
 })
