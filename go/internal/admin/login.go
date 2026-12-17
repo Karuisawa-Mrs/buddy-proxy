@@ -21,19 +21,16 @@ package admin
 //   - lib/admin/zcode-claim.ts — claim status/outcome shapes
 //     (captcha config + offers; non-zcode account → fixed refusal).
 //
-// Hook reachability (honest residual): plugin loginFlow hooks are
-// multi-argument — begin(host, ctx), poll(host, ctx, ticket),
-// commit(host, ctx, session), exchangeCode(host, ctx, code),
-// importToken(host, ctx, token) — while pluginrt.Call carries a
-// single argument value. begin(host, _ctx) ignores its second
-// argument and resolves the bound host for a plain-data first
-// argument, so BeginLogin reaches the hook for real. poll/commit/
-// exchange/import need the second and third arguments and cannot be
-// reached through the single-argument call face; this order lands
-// the dispatch surface (capability checks + TS wording) and leaves
-// the multi-argument call face to the pluginrt order. GetLoginStatus
-// therefore answers the stored session (with expiry) without driving
-// a poll round — recorded deviation, not a silent gap.
+// Hook reachability: plugin loginFlow hooks take positional arguments —
+// begin(host, ctx), poll(host, ctx, ticket), commit(host, ctx, session),
+// exchangeCode(host, ctx, code), importToken(host, ctx, token). They are
+// dispatched through pluginrt.Host.CallMulti (host bound per call, nil first
+// arg resolved through the module's bound host). GetLoginStatus drives one
+// real poll round per call while the session is pending (TS's background
+// pollLoop, panel-driven: no sleep, no goroutine); an approved round runs
+// commit, writes the session secret (TS commit's writeSession force:true)
+// and flips the stored login to approved. Failed/expired answers keep the
+// plugin's own panel sentence.
 
 import (
 	"context"
@@ -46,6 +43,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+
+	"github.com/MoeForge/moejs"
 
 	adminv1 "agentfacade/gen/agentfacade/admin/v1"
 	"agentfacade/internal/store"
@@ -72,18 +71,18 @@ func (s *service) loginStoreOf() loginStore {
 // ── stored login session (sessions.ts StoredLogin) ──
 
 type storedLogin struct {
-	LoginID           string                 `json:"loginId"`
-	UpstreamID        string                 `json:"upstreamId"`
-	AccountID         string                 `json:"accountId"`
-	Status            string                 `json:"status"`
-	Method            string                 `json:"method"`
-	AuthorizationURL  string                 `json:"authorizationUrl"`
-	UserCode          string                 `json:"userCode"`
-	ExpiresAt         int64                  `json:"expiresAt"`
-	Message           string                 `json:"message"`
-	Username          string                 `json:"username"`
-	Poll              map[string]any         `json:"poll"`
-	CredentialID      string                 `json:"credentialId"`
+	LoginID          string         `json:"loginId"`
+	UpstreamID       string         `json:"upstreamId"`
+	AccountID        string         `json:"accountId"`
+	Status           string         `json:"status"`
+	Method           string         `json:"method"`
+	AuthorizationURL string         `json:"authorizationUrl"`
+	UserCode         string         `json:"userCode"`
+	ExpiresAt        int64          `json:"expiresAt"`
+	Message          string         `json:"message"`
+	Username         string         `json:"username"`
+	Poll             map[string]any `json:"poll"`
+	CredentialID     string         `json:"credentialId"`
 }
 
 const loginCachePrefix = "login:"
@@ -178,13 +177,22 @@ func accountForLogin(rows []store.ProviderRow, upstreamID, accountID string) (st
 
 // loginErrorTextOf folds an error into panel wording (TS
 // loginErrorText/errorText: hint（code） when both exist).
+// loginErrorTextOf folds an error into panel wording. pluginrt wraps a
+// rejected hook promise as `pluginrt: plugin "x" hook "y" rejected: <reason>`;
+// the panel shows the plugin's own sentence, not the host wrapper. Empty
+// errors answer the TS fallback sentence.
 func loginErrorTextOf(err error) string {
 	if err == nil {
 		return "登录未成功。"
 	}
-	msg := err.Error()
+	msg := strings.TrimSpace(err.Error())
 	if msg == "" {
 		return "登录未成功。"
+	}
+	if i := strings.LastIndex(msg, " rejected: "); i >= 0 {
+		if rest := strings.TrimSpace(msg[i+len(" rejected: "):]); rest != "" {
+			msg = rest
+		}
 	}
 	return msg
 }
@@ -400,7 +408,7 @@ func (s *service) BeginLogin(
 		// window flows below
 	default:
 		return connect.NewResponse(&adminv1.BeginLoginResponse{
-			Ok: false,
+			Ok:      false,
 			Message: fmt.Sprintf("这个上游没有登录方式：%s。这类平台用推理 Key，点账号那一行的「API Key」（有额度凭据时是「凭据」）把它填进去。", upstreamID),
 		}), nil
 	}
@@ -410,14 +418,20 @@ func (s *service) BeginLogin(
 			Ok: false, Message: loginErrorTextOf(fmt.Errorf("unknown upstream: 这个上游还没有登录的办法：%s", row.Platform)),
 		}), nil
 	}
-	loginCtx := map[string]any{
-		"accountId": row.ID, "id": row.ID,
-		"platform": row.Platform, "kind": kind, "region": "",
+	loginCtx := loginContextOf(row.ID, row.Platform, kind, "")
+	var raw json.RawMessage
+	var callErr error
+	if multi := s.loginMultiCaller(); multi != nil {
+		// loginFlow.begin(host, ctx): positional args carry ctx (qoder's
+		// begin reads ctx.accountId); the module host resolves from its
+		// bound host object when the first arg is nil.
+		raw, callErr = multi.CallMulti(ctx, kind, row.ID, "loginFlow.begin", nil, loginCtx)
+	} else {
+		raw, callErr = caller.CallForAccount(ctx, kind, row.ID, "loginFlow.begin", loginCtx)
 	}
-	raw, err := caller.CallForAccount(ctx, kind, row.ID, "loginFlow.begin", loginCtx)
-	if err != nil {
+	if callErr != nil {
 		return connect.NewResponse(&adminv1.BeginLoginResponse{
-			Ok: false, Message: loginErrorTextOf(err),
+			Ok: false, Message: loginErrorTextOf(callErr),
 		}), nil
 	}
 	var ticket loginTicketWire
@@ -460,9 +474,12 @@ func newLoginID() string {
 
 // ── GetLoginStatus ──
 
-// GetLoginStatus answers the stored session (TS getLoginStatus minus
-// the poll drive: see the file header on hook reachability). A
-// pending session past its expiry flips to expired, TS wording.
+// GetLoginStatus answers the stored session and, while it is pending, drives
+// one real poll round (TS getLoginStatus + the background pollLoop,
+// panel-driven: each status call asks the plugin's loginFlow.poll once; no
+// sleep, no goroutine). Terminal results fold like TS pollLoop: approved runs
+// loginFlow.commit, stores the session row and answers 登录完成。;
+// failed/expired keep the plugin's own sentence.
 func (s *service) GetLoginStatus(
 	ctx context.Context,
 	req *connect.Request[adminv1.GetLoginStatusRequest],
@@ -478,14 +495,171 @@ func (s *service) GetLoginStatus(
 	if sess == nil {
 		return connect.NewResponse(&adminv1.GetLoginStatusResponse{Ok: false, Message: "未找到本次登录。"}), nil
 	}
-	if sess.Status == "pending" && sess.ExpiresAt > 0 && time.Now().UnixMilli() > sess.ExpiresAt {
-		sess.Status = "expired"
-		sess.Message = "登录窗口已过期，请重新发起登录。"
-		saveLogin(ctx, st, sess)
+	if sess.Status == "pending" {
+		if sess.ExpiresAt > 0 && time.Now().UnixMilli() > sess.ExpiresAt {
+			// TS getLoginStatus expiry wording.
+			sess.Status = "expired"
+			sess.Message = "登录窗口已过期，请重新发起登录。"
+			if err := saveLogin(ctx, st, sess); err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+		} else {
+			sess, err = s.pollLoginOnce(ctx, st, sess)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+		}
 	}
 	return connect.NewResponse(&adminv1.GetLoginStatusResponse{
 		Session: s.loginSessionMessage(ctx, st, sess), Ok: true, Message: sess.Message,
 	}), nil
+}
+
+// loginHookMultiCaller is the positional-argument call face of the plugin
+// host (*pluginrt.Host.CallMulti). A separate optional interface so the
+// single-argument pluginCaller fakes elsewhere in admin tests stay valid.
+type loginHookMultiCaller interface {
+	CallMulti(ctx context.Context, pluginID, accountID, hook string, args ...any) (json.RawMessage, error)
+}
+
+func (s *service) loginMultiCaller() loginHookMultiCaller {
+	if s.deps.Plugins == nil {
+		return nil
+	}
+	m, _ := s.deps.Plugins.(loginHookMultiCaller)
+	return m
+}
+
+// loginContextOf is the TS LoginContext passed to every loginFlow hook.
+func loginContextOf(accountID, platform, kind, region string) map[string]any {
+	return map[string]any{
+		"accountId": accountID, "id": accountID,
+		"platform": platform, "kind": kind, "region": region,
+	}
+}
+
+// loginPollReply is loginFlow.poll's PollResult wire shape.
+type loginPollReply struct {
+	State   string          `json:"state"`
+	Message string          `json:"message"`
+	Session json.RawMessage `json:"session"`
+}
+
+// pollLoginOnce runs one poll round for a pending stored session and folds the
+// result (TS runPoll: poll → approved? commit : failed/expired). A nil caller
+// or a kind without a poll (sensenova password) leaves the session pending.
+func (s *service) pollLoginOnce(ctx context.Context, st loginStore, sess *storedLogin) (*storedLogin, error) {
+	multi := s.loginMultiCaller()
+	if multi == nil || sess.Poll == nil {
+		return sess, nil
+	}
+	kind, _ := sess.Poll["kind"].(string)
+	kind = strings.TrimSpace(kind)
+	switch kind {
+	case "minimax", "qoder", "zcode", "workbuddy":
+	default:
+		return sess, nil
+	}
+	// Rebuild the ticket state from the flattened poll row (TS runPoll spreads
+	// poll.auth / poll.login / poll.state back into ticket.state).
+	state := map[string]any{}
+	switch kind {
+	case "minimax", "qoder":
+		state["auth"] = sess.Poll["auth"]
+	case "zcode":
+		state["login"] = sess.Poll["login"]
+	case "workbuddy":
+		state["state"] = sess.Poll["state"]
+	}
+	ticket := map[string]any{
+		"method":           sess.Method,
+		"authorizationUrl": sess.AuthorizationURL,
+		"userCode":         sess.UserCode,
+		"expiresAtMs":      sess.ExpiresAt,
+		"message":          sess.Message,
+		"state":            state,
+	}
+	raw, err := multi.CallMulti(ctx, kind, sess.AccountID, "loginFlow.poll",
+		nil, loginContextOf(sess.AccountID, sess.UpstreamID, kind, ""), ticket)
+	if err != nil {
+		// TS pollLoop catch: an upstream poll error marks the login failed
+		// with the error's panel sentence.
+		return s.finishLogin(ctx, st, sess, "failed", loginErrorTextOf(err), "")
+	}
+	var reply loginPollReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return s.finishLogin(ctx, st, sess, "failed", "登录未成功。", "")
+	}
+	switch reply.State {
+	case "approved":
+		return s.commitLogin(ctx, st, multi, kind, sess, reply.Session)
+	case "failed":
+		msg := strings.TrimSpace(reply.Message)
+		if msg == "" {
+			msg = "登录未成功。"
+		}
+		return s.finishLogin(ctx, st, sess, "failed", msg, "")
+	case "expired":
+		msg := strings.TrimSpace(reply.Message)
+		if msg == "" {
+			msg = "登录窗口过期了，请重新发起登录。"
+		}
+		return s.finishLogin(ctx, st, sess, "expired", msg, "")
+	default:
+		// pending (or slow_down folded by the plugin): still waiting.
+		return sess, nil
+	}
+}
+
+// commitLogin runs loginFlow.commit for an approved poll and persists the
+// session row. TS commit calls saveSession (writeSession with force:true) into
+// the secrets table; the plugin commit writes its own host.store copy, and
+// this layer writes the secrets row ListCredentials/routing read.
+func (s *service) commitLogin(ctx context.Context, st loginStore, multi loginHookMultiCaller, kind string, sess *storedLogin, session json.RawMessage) (*storedLogin, error) {
+	if len(session) == 0 || string(session) == "null" {
+		return s.finishLogin(ctx, st, sess, "failed", "登录未成功。", "")
+	}
+	raw, err := multi.CallMulti(ctx, kind, sess.AccountID, "loginFlow.commit",
+		nil, loginContextOf(sess.AccountID, sess.UpstreamID, kind, ""), session)
+	if err != nil {
+		return s.finishLogin(ctx, st, sess, "failed", loginErrorTextOf(err), "")
+	}
+	var credentialID string
+	if err := json.Unmarshal(raw, &credentialID); err != nil || strings.TrimSpace(credentialID) == "" {
+		return s.finishLogin(ctx, st, sess, "failed", "登录未成功。", "")
+	}
+	credentialID = strings.TrimSpace(credentialID)
+	if acctSt := s.accountStoreOf(); acctSt != nil {
+		if err := acctSt.UpsertSecret(ctx, credentialID, "session", string(session)); err != nil {
+			return nil, err
+		}
+	}
+	return s.finishLogin(ctx, st, sess, "approved", "登录完成。", credentialID)
+}
+
+// finishLogin writes the terminal status onto the stored session. TS pollLoop
+// re-reads the row first and skips a session that was cancelled or deleted
+// meanwhile (a cancelled window never saves a credential).
+func (s *service) finishLogin(ctx context.Context, st loginStore, sess *storedLogin, status, message, credentialID string) (*storedLogin, error) {
+	current, err := loadLogin(ctx, st, sess.LoginID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return sess, nil
+	}
+	if current.Status != "pending" {
+		return current, nil
+	}
+	current.Status = status
+	current.Message = message
+	if credentialID != "" {
+		current.CredentialID = credentialID
+	}
+	if err := saveLogin(ctx, st, current); err != nil {
+		return nil, err
+	}
+	return current, nil
 }
 
 // ── CancelLogin ──
@@ -605,11 +779,25 @@ func (s *service) loginCapabilityOf(kind string) bool {
 	return s.hasPlugin(kind)
 }
 
-// ExchangeLoginCode dispatches by capability (TS exchange.ts): no
-// exchangeCode hook → 「这个平台不使用授权码」. Where the hook exists
-// the multi-argument call face is not yet reachable (see header);
-// the answer stays the capability sentence until pluginrt grows a
-// multi-argument call — recorded, not silent.
+// loginHookMissing reports whether err is pluginrt's "this plugin does not
+// export that hook" answer (moejs ErrHookNotFound / ErrNotCallable propagated
+// through pluginrt's wrappers). TS checks flow?.exchangeCode / flow?.importToken
+// before dispatch; the plugin host only reports member absence when the hook is
+// resolved, so a missing hook rides back as this error.
+func loginHookMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, moejs.ErrHookNotFound) || errors.Is(err, moejs.ErrNotCallable) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "hook not found") || strings.Contains(msg, "not a function")
+}
+
+// ExchangeLoginCode dispatches by capability (TS exchange.ts): a plugin whose
+// loginFlow exports exchangeCode runs it through CallMulti; a plugin without
+// the hook answers 「这个平台不使用授权码：<id>」.
 func (s *service) ExchangeLoginCode(
 	ctx context.Context,
 	req *connect.Request[adminv1.ExchangeLoginCodeRequest],
@@ -619,11 +807,38 @@ func (s *service) ExchangeLoginCode(
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: login face not wired"))
 	}
 	upstreamID := strings.TrimSpace(req.Msg.GetUpstreamId())
-	if strings.TrimSpace(req.Msg.GetCode()) == "" && s.loginCapabilityOf(upstreamID) {
+	accountID := strings.TrimSpace(req.Msg.GetAccountId())
+	code := strings.TrimSpace(req.Msg.GetCode())
+	noCap := func() *connect.Response[adminv1.ExchangeLoginCodeResponse] {
+		return connect.NewResponse(&adminv1.ExchangeLoginCodeResponse{
+			Ok: false, Message: fmt.Sprintf("这个平台不使用授权码：%s", upstreamID),
+		})
+	}
+	multi := s.loginMultiCaller()
+	if multi == nil || !s.hasPlugin(upstreamID) {
+		return noCap(), nil
+	}
+	if code == "" {
+		// TS checks capability before the empty-code sentence; without a
+		// member-level hook probe the plugin's loginFlow export is the best
+		// capability signal for the empty input path.
 		return connect.NewResponse(&adminv1.ExchangeLoginCodeResponse{Ok: false, Message: "缺少授权码。"}), nil
 	}
+	raw, err := multi.CallMulti(ctx, upstreamID, accountID, "loginFlow.exchangeCode",
+		nil, loginContextOf(accountID, upstreamID, upstreamID, ""), code)
+	if err != nil {
+		if loginHookMissing(err) {
+			return noCap(), nil
+		}
+		return connect.NewResponse(&adminv1.ExchangeLoginCodeResponse{Ok: false, Message: loginErrorTextOf(err)}), nil
+	}
+	var out loginOutcomeWire
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return connect.NewResponse(&adminv1.ExchangeLoginCodeResponse{Ok: false, Message: "登录未成功。"}), nil
+	}
 	return connect.NewResponse(&adminv1.ExchangeLoginCodeResponse{
-		Ok: false, Message: fmt.Sprintf("这个平台不使用授权码：%s", upstreamID),
+		Ok: out.Ok, Message: out.Message,
+		Credential: s.credentialMessageOf(ctx, st, out.CredentialID),
 	}), nil
 }
 
@@ -636,11 +851,35 @@ func (s *service) ImportLoginToken(
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: login face not wired"))
 	}
 	upstreamID := strings.TrimSpace(req.Msg.GetUpstreamId())
-	if strings.TrimSpace(req.Msg.GetToken()) == "" && s.loginCapabilityOf(upstreamID) {
+	accountID := strings.TrimSpace(req.Msg.GetAccountId())
+	token := strings.TrimSpace(req.Msg.GetToken())
+	noCap := func() *connect.Response[adminv1.ImportLoginTokenResponse] {
+		return connect.NewResponse(&adminv1.ImportLoginTokenResponse{
+			Ok: false, Message: fmt.Sprintf("这个平台不使用回填 token：%s", upstreamID),
+		})
+	}
+	multi := s.loginMultiCaller()
+	if multi == nil || !s.hasPlugin(upstreamID) {
+		return noCap(), nil
+	}
+	if token == "" {
 		return connect.NewResponse(&adminv1.ImportLoginTokenResponse{Ok: false, Message: "缺少 token。"}), nil
 	}
+	raw, err := multi.CallMulti(ctx, upstreamID, accountID, "loginFlow.importToken",
+		nil, loginContextOf(accountID, upstreamID, upstreamID, ""), token)
+	if err != nil {
+		if loginHookMissing(err) {
+			return noCap(), nil
+		}
+		return connect.NewResponse(&adminv1.ImportLoginTokenResponse{Ok: false, Message: loginErrorTextOf(err)}), nil
+	}
+	var out loginOutcomeWire
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return connect.NewResponse(&adminv1.ImportLoginTokenResponse{Ok: false, Message: "登录未成功。"}), nil
+	}
 	return connect.NewResponse(&adminv1.ImportLoginTokenResponse{
-		Ok: false, Message: fmt.Sprintf("这个平台不使用回填 token：%s", upstreamID),
+		Ok: out.Ok, Message: out.Message,
+		Credential: s.credentialMessageOf(ctx, st, out.CredentialID),
 	}), nil
 }
 
@@ -696,10 +935,10 @@ func (s *service) GetZcodeClaimStatus(
 		}), nil
 	}
 	var wire struct {
-		Ok               bool `json:"ok"`
-		Message          string `json:"message"`
-		Captcha          *adminv1.ZcodeCaptchaConfig `json:"captcha"`
-		Offers           []struct {
+		Ok      bool                        `json:"ok"`
+		Message string                      `json:"message"`
+		Captcha *adminv1.ZcodeCaptchaConfig `json:"captcha"`
+		Offers  []struct {
 			CampaignID     string `json:"campaignId"`
 			PlanID         string `json:"planId"`
 			Name           string `json:"name"`
@@ -754,7 +993,7 @@ func (s *service) ClaimZcodePlan(
 		return connect.NewResponse(&adminv1.ClaimZcodePlanResponse{
 			Ok: false, Message: "这个账号不是 zcode 账号，没有活动额度可领",
 			Outcome: adminv1.ZcodeClaimOutcome_ZCODE_CLAIM_OUTCOME_FAILED,
-			PlanId: req.Msg.GetPlanId(), CampaignId: req.Msg.GetCampaignId(),
+			PlanId:  req.Msg.GetPlanId(), CampaignId: req.Msg.GetCampaignId(),
 		}), nil
 	}
 	caller, ok := s.deps.Plugins.(pluginCaller)
@@ -773,15 +1012,15 @@ func (s *service) ClaimZcodePlan(
 		return fail("本地没有会话（这个账号没登录）"), nil
 	}
 	var wire struct {
-		Ok             bool   `json:"ok"`
-		Message        string `json:"message"`
-		Outcome        string `json:"outcome"`
-		Code           int32  `json:"code"`
+		Ok              bool   `json:"ok"`
+		Message         string `json:"message"`
+		Outcome         string `json:"outcome"`
+		Code            int32  `json:"code"`
 		UpstreamMessage string `json:"upstreamMessage"`
-		PlanID         string `json:"planId"`
-		CampaignID     string `json:"campaignId"`
-		PlanName       string `json:"planName"`
-		EffectiveAtMs  int64  `json:"effectiveAtMs"`
+		PlanID          string `json:"planId"`
+		CampaignID      string `json:"campaignId"`
+		PlanName        string `json:"planName"`
+		EffectiveAtMs   int64  `json:"effectiveAtMs"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return fail("领取未成功"), nil
