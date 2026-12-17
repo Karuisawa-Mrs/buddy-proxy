@@ -575,7 +575,10 @@ async function cfgString(host, key, dflt) {
   return v === "" ? dflt : v;
 }
 async function cfgNumber(host, key, dflt) {
-  const v = Number((await cfgGet(host, key)).trim());
+  // 未设置/空串不是 0：Number("") === 0 会把「没配」当成合法值（TS 语义是回落代码默认）。
+  const raw = (await cfgGet(host, key)).trim();
+  if (raw === "") return dflt;
+  const v = Number(raw);
   return Number.isFinite(v) ? v : dflt;
 }
 // TS auth/endpoints.ts ENDPOINTS：base/origin 的 env 覆写在调用时读。

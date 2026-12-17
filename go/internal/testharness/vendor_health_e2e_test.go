@@ -155,16 +155,16 @@ func TestE2EVendorHealthSnapshotsFromRealPlugins(t *testing.T) {
 
 	minimaxSession := fmt.Sprintf(
 		`{"accessToken":%q,"token":%q,"refreshToken":%q,"expiresAtMs":%d,"region":"cn","loginAtMs":%d}`,
-		vendorHealthMinimaxToken, vendorHealthMinimaxToken, vendorHealthMinimaxRT, nowMs+3600_000, nowMs)
+		vendorHealthMinimaxToken, vendorHealthMinimaxToken, vendorHealthMinimaxRT, nowMs+48*3600_000, nowMs)
 	qoderSession := fmt.Sprintf(
 		`{"accessToken":%q,"refreshToken":%q,"expiresAtMs":%d,"region":"global","userId":"u-qd","loginAtMs":%d}`,
-		vendorHealthQoderToken, vendorHealthQoderRT, nowMs+3600_000, nowMs)
+		vendorHealthQoderToken, vendorHealthQoderRT, nowMs+48*3600_000, nowMs)
 	workbuddySession := fmt.Sprintf(
 		`{"accessToken":%q,"token":%q,"refreshToken":%q,"expiresAtMs":%d,"region":"cn","uid":"u-wb","domain":"www.workbuddy.cn","loginAtMs":%d}`,
-		vendorHealthWorkToken, vendorHealthWorkToken, vendorHealthWorkRT, nowMs+3600_000, nowMs)
+		vendorHealthWorkToken, vendorHealthWorkToken, vendorHealthWorkRT, nowMs+48*3600_000, nowMs)
 	zcodeSession := fmt.Sprintf(
 		`{"accessToken":%q,"token":%q,"expiresAtMs":%d,"provider":"zai","userId":"u-zc","loginAtMs":%d,"deviceId":"dev-zc"}`,
-		vendorHealthZcodeToken, vendorHealthZcodeToken, nowMs+3600_000, nowMs)
+		vendorHealthZcodeToken, vendorHealthZcodeToken, nowMs+48*3600_000, nowMs)
 
 	e2eSeedPlatforms(t, dataDir, []e2ePlatform{
 		{id: "minimax", label: "MiniMax Code", kind: "minimax", baseURL: up.URL(), models: `{"items":["MiniMax-M3"]}`},

@@ -355,7 +355,6 @@ func TestRealLoginFlowQoderPKCEAndPoll(t *testing.T) {
 		ConfigGet: loginConfig(map[string]string{
 			"QODER_GLOBAL_OPENAPI_BASE": fake.srv.URL,
 			"QODER_CN_OPENAPI_BASE":     fake.srv.URL,
-			"QODER_POLL_TIMEOUT_MS":     "300000",
 		}),
 	})
 	ctx := context.Background()

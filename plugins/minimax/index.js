@@ -364,7 +364,10 @@ async function cfgFlag(host, key, dflt) {
   return !(v === "false" || v === "0" || v === "off" || v === "no");
 }
 async function cfgNumber(host, key, dflt) {
-  const v = Number((await cfgGet(host, key)).trim());
+  // 未设置/空串不是 0：Number("") === 0 会把「没配」当成合法值（TS 语义是回落代码默认）。
+  const raw = (await cfgGet(host, key)).trim();
+  if (raw === "") return dflt;
+  const v = Number(raw);
   return Number.isFinite(v) ? v : dflt;
 }
 // hosts.ts resolveHost：自有设置 → 共享 MINIMAX_API_BASE(+sharedPath) → 区默认值表。
