@@ -370,6 +370,7 @@ type credentialRow struct {
 	Platform    string
 	Kind        string
 	Label       string
+	Inference   bool
 	Masked      string
 	Fingerprint string
 	Status      string
@@ -412,7 +413,7 @@ func (s *service) listCredentialRows(ctx context.Context, st loginStore, account
 		for _, c := range creds {
 			out = append(out, credentialRow{
 				ID: c.ID, AccountID: c.AccountID, Platform: c.Platform,
-				Kind: c.Kind, Label: c.Label,
+				Kind: c.Kind, Label: c.Label, Inference: c.Inference,
 				Masked: maskOf(c.Value), Fingerprint: fingerprintOf(c.Value),
 				Status: c.Status, Generation: int32(c.Generation),
 				ExpiresAt: c.ExpiresAt, LastOkAt: c.LastOkAt,
@@ -426,7 +427,7 @@ func (s *service) listCredentialRows(ctx context.Context, st loginStore, account
 func credentialRowToProto(r credentialRow) *adminv1.Credential {
 	return &adminv1.Credential{
 		Id: r.ID, AccountId: r.AccountID, UpstreamId: r.Platform,
-		Kind: r.Kind, Label: r.Label, Masked: r.Masked,
+		Kind: r.Kind, Label: r.Label, Inference: r.Inference, Masked: r.Masked,
 		Fingerprint: r.Fingerprint, Status: r.Status,
 		Generation: r.Generation, ExpiresAt: r.ExpiresAt,
 		LastOkAt: r.LastOkAt, LastError: r.LastError, UpdatedAt: r.UpdatedAt,

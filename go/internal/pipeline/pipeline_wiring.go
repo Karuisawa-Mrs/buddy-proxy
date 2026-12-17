@@ -335,6 +335,11 @@ func dialectOfKind(kind string) dialect.Dialect {
 	}
 }
 
+// DialectOfKind exposes the platform kind -> wire dialect mapping so callers
+// outside pipeline (admin's inference probe) build targets with the same
+// dialect the request path uses.
+func DialectOfKind(kind string) dialect.Dialect { return dialectOfKind(kind) }
+
 // Catalog resolves a published name to routing candidates.
 // Precedence: Published[published] (exact, then the platform-prefix
 // form before the first "/") -> enabled store provider rows ->
@@ -864,6 +869,54 @@ func (c *Catalog) sessionCustomNames(ctx context.Context) []string {
 	}
 	return nil
 }
+
+// TargetForProvider builds the routing Target for one provider row without
+// the eligibility filters Candidates applies (enabled / credential verdict /
+// cooldown / quota): the admin inference probe needs a concrete account's
+// target even when the account is disabled or cooling. It uses the same
+// construction as TargetsForProviders so plugin selection, dialect, headers
+// and the stored inference key all match the live request path.
+func (c *Catalog) TargetForProvider(ctx context.Context, r store.ProviderRow) Target {
+	return c.targetForProvider(ctx, r, c.sessionCustomNames(ctx))
+}
+
+func (c *Catalog) targetForProvider(ctx context.Context, r store.ProviderRow, custom []string) Target {
+	t := Target{
+		AccountRef:    r.ID,
+		AccountID:     r.ID,
+		PlatformID:    r.Platform,
+		PlatformKind:  r.Kind,
+		PlatformLabel: r.Label,
+		BaseURL:       r.BaseURL,
+		Dialect:       dialectOfKind(r.Kind),
+		Weight:        r.Weight,
+		// 平台行头模板（platform.headers JSON 列随行读出，TS
+		// template?.headers）：转发路径在组请求时渲染 {session-id}，
+		// 取不到会话整请求 400（TS resolveForwardedHeaders）。坏数据
+		// 按空（parseStoredHeaders 口径）。
+		Headers:       ParseStoredHeaders(r.Headers),
+		SessionCustom: custom,
+	}
+	if t.PlatformLabel == "" {
+		// TS: template?.label ?? route.platform —— 平台行没填 label
+		// 时用平台 id 称呼平台（缺会话文案里报的就是这个名）。
+		t.PlatformLabel = r.Platform
+	}
+	if c != nil && c.Hooks != nil && c.Hooks.HasHook(r.Platform, "forward") {
+		t.PluginID = r.Platform
+	}
+	// The static path needs the account's real inference key:
+	// without it the direct forward sends no Authorization and
+	// the upstream answers 401/404. Read it the same way the
+	// admin face does (the :key slot, JSON apiKey/value).
+	if c != nil && c.Keys != nil {
+		if key, kerr := accountInferenceKey(ctx, c.Keys, r.ID); kerr == nil {
+			t.APIKey = key
+		}
+	}
+	return t
+}
+
 func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.ProviderRow) []Target {
 	// SESSION_HEADER resolved once per build (env > DB > "") and stamped
 	// onto every target — extraction appends it after the built-ins.
@@ -901,40 +954,7 @@ func (c *Catalog) TargetsForProviders(ctx context.Context, rows []store.Provider
 		if quotaExhaustedProbe(readQuotaProbeOf(ctx, c.cacheReader(), r.ID)) {
 			continue
 		}
-		t := Target{
-			AccountRef:    r.ID,
-			AccountID:     r.ID,
-			PlatformID:    r.Platform,
-			PlatformKind:  r.Kind,
-			PlatformLabel: r.Label,
-			BaseURL:       r.BaseURL,
-			Dialect:       dialectOfKind(r.Kind),
-			Weight:        r.Weight,
-			// 平台行头模板（platform.headers JSON 列随行读出，TS
-			// template?.headers）：转发路径在组请求时渲染 {session-id}，
-			// 取不到会话整请求 400（TS resolveForwardedHeaders）。坏数据
-			// 按空（parseStoredHeaders 口径）。
-			Headers:       ParseStoredHeaders(r.Headers),
-			SessionCustom: custom,
-		}
-		if t.PlatformLabel == "" {
-			// TS: template?.label ?? route.platform —— 平台行没填 label
-			// 时用平台 id 称呼平台（缺会话文案里报的就是这个名）。
-			t.PlatformLabel = r.Platform
-		}
-		if c != nil && c.Hooks != nil && c.Hooks.HasHook(r.Platform, "forward") {
-			t.PluginID = r.Platform
-		}
-		// The static path needs the account's real inference key:
-		// without it the direct forward sends no Authorization and
-		// the upstream answers 401/404. Read it the same way the
-		// admin face does (the :key slot, JSON apiKey/value).
-		if c != nil && c.Keys != nil {
-			if key, kerr := accountInferenceKey(ctx, c.Keys, r.ID); kerr == nil {
-				t.APIKey = key
-			}
-		}
-		targets = append(targets, t)
+		targets = append(targets, c.targetForProvider(ctx, r, custom))
 	}
 	return targets
 }
