@@ -45,7 +45,7 @@ func TestCryptoRandomBytes(t *testing.T) {
 
 // The JS host surface must expose sha256/randomBytes as synchronous
 // functions returning strings that plugins consume both directly and via
-// .toString("base64url") (sensenova/minimax/qoder PKCE paths).
+// .toString("base64url") (plugin PKCE challenge paths).
 const cryptoPluginSrc = `
 export const manifest = { id: "cryptotest", api: "^1", kind: "cryptotest", label: "CryptoTest", login: "key" };
 export async function forward(req, emit) {
@@ -109,7 +109,7 @@ func TestHostCryptoJSContract(t *testing.T) {
 		t.Fatalf("randomBytes(50) = %q (decoded %d bytes, err %v), want 50 bytes base64url", out.RB, len(raw), err)
 	}
 	if out.RB != out.RBToString {
-		t.Fatalf("randomBytes toString(%q) != raw (%q); sensenova calls .toString(\"base64url\")", out.RBToString, out.RB)
+		t.Fatalf("randomBytes toString(%q) != raw (%q); plugins call .toString(\"base64url\")", out.RBToString, out.RB)
 	}
 	if out.RBType != "string" || out.SHA256Type != "string" {
 		t.Fatalf("types = rb:%q sha:%q, want string", out.RBType, out.SHA256Type)

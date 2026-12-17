@@ -1,24 +1,18 @@
 package admin
 
-// login_flow_test.go — admin login face wired through the real plugin runtime
-// (pluginrt.Host + real plugins/{minimax,qoder,intern-ai}) with fake upstreams:
-//   - minimax device flow: begin → GetLoginStatus polls pending → approved runs
+// login_flow_test.go — admin login face wired through the plugin runtime
+// with minimal synthetic login plugins written into t.TempDir():
+//   - device flow: begin → GetLoginStatus polls pending → approved runs
 //     loginFlow.commit, writes the session secret, returns approved;
-//   - qoder device flow: 404 pending → 200 approved, session stored;
-//   - sensenova: TS admin switch does not register it — begin answers the
-//     no-login sentence and LoginWithPassword answers not-supported (while
-//     closePendingLogins closes a pending window);
-//   - exchangeCode/importToken: intern-ai hook success through CallMulti;
-//     platforms without the hook keep the TS capability refusal.
+//   - password flow: begin → submit/commit, pending windows close with the
+//     outcome; a plugin rejection closes pending failed with its sentence;
+//   - token/code hooks: exchangeCode/importToken dispatch through CallMulti;
+//     platforms without those hooks keep the capability refusal sentences;
+//   - platforms without a login plugin keep the no-login sentence.
 
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,96 +60,125 @@ func (s *loginFlowMemStore) get(accountID, key string) json.RawMessage {
 	return append(json.RawMessage(nil), s.m[accountID+"\x00"+key]...)
 }
 
-type loginTestReq struct {
-	Method string
-	Path   string
-	Query  url.Values
-	Body   string
+const synthDeviceLoginBody = `
+export const loginFlow = {
+  method: "device",
+  async begin(hostArg, ctx) {
+    return {
+      method: "device",
+      authorizationUrl: "https://verify.example/device",
+      userCode: "SYNTH-CODE",
+      expiresAtMs: host.now() + 300000,
+      message: "等待授权",
+      state: { ticket: "synth-ticket" },
+    };
+  },
+  async poll(hostArg, ctx, ticket) {
+    const mode = await host.config.get("SYNTH_POLL_MODE");
+    if (mode === "approved") {
+      return {
+        state: "approved",
+        session: {
+          accessToken: "synth-access-token",
+          refreshToken: "synth-refresh-token",
+          expiresAtMs: host.now() + 3600000,
+          generation: 1,
+        },
+      };
+    }
+    if (mode === "denied") {
+      return { state: "failed", message: "授权被拒绝。" };
+    }
+    return { state: "pending" };
+  },
+  async commit(hostArg, ctx, session) {
+    const id = "session:provider:" + ctx.accountId;
+    await host.store.set(id, session);
+    return id;
+  },
+};
+`
+
+const synthPasswordLoginBody = `
+export const loginFlow = {
+  method: "password",
+  async begin(hostArg, ctx) {
+    return { method: "password", message: "请输入账号密码", state: {} };
+  },
+  async submit(hostArg, ctx, input) {
+    if (!input || !input.username || !input.password) {
+      throw new Error("没有配置账号密码。");
+    }
+    return {
+      accessToken: "pw-access-token",
+      username: input.username,
+      remember: input.extra && input.extra.remember,
+    };
+  },
+  async commit(hostArg, ctx, submitted) {
+    const id = "session:provider:" + ctx.accountId;
+    await host.store.set(id, submitted);
+    return id;
+  },
+};
+`
+
+const synthTokenLoginBody = `
+export const loginFlow = {
+  method: "token",
+  async begin(hostArg, ctx) {
+    return { method: "token", message: "请粘贴 token", state: {} };
+  },
+  async commit(hostArg, ctx, session) {
+    const id = "session:provider:" + ctx.accountId;
+    await host.store.set(id, session);
+    return id;
+  },
+  async exchangeCode(hostArg, ctx, code) {
+    const id = "session:provider:" + ctx.accountId;
+    await host.store.set(id, { accessToken: "code:" + code });
+    return { ok: true, message: "凭据已更新。", credentialId: id };
+  },
+  async importToken(hostArg, ctx, token) {
+    const id = "session:provider:" + ctx.accountId;
+    await host.store.set(id, { accessToken: token });
+    return { ok: true, message: "凭据已导入。", credentialId: id };
+  },
+};
+`
+
+func synthDeviceLoginSpec() synthPluginSpec {
+	return synthPluginSpec{ID: "synth-device", Kind: "synthdevice", Label: "Synth Device", Login: "device", Body: synthDeviceLoginBody}
 }
 
-type loginTestFake struct {
-	srv  *httptest.Server
-	mu   sync.Mutex
-	reqs []loginTestReq
+func synthPasswordLoginSpec() synthPluginSpec {
+	return synthPluginSpec{ID: "synth-password", Kind: "synthpassword", Label: "Synth Password", Login: "password", Body: synthPasswordLoginBody}
 }
 
-func newLoginTestFake(respond func(loginTestReq) (int, string)) *loginTestFake {
-	f := &loginTestFake{}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		rec := loginTestReq{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Body: string(raw)}
-		f.mu.Lock()
-		f.reqs = append(f.reqs, rec)
-		f.mu.Unlock()
-		status, body := respond(rec)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
-	}))
-	return f
+func synthTokenLoginSpec() synthPluginSpec {
+	return synthPluginSpec{ID: "synth-token", Kind: "synphtoken", Label: "Synth Token", Login: "token", Body: synthTokenLoginBody}
 }
 
-func (f *loginTestFake) close() { f.srv.Close() }
-
-func (f *loginTestFake) requests() []loginTestReq {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]loginTestReq, len(f.reqs))
-	copy(out, f.reqs)
-	return out
+func synthNoLoginSpec() synthPluginSpec {
+	return synthPluginSpec{ID: "synth-no-login", Kind: "synthnologin", Label: "Synth No Login", Login: "key"}
 }
 
-func (f *loginTestFake) countPath(path string) int {
-	n := 0
-	for _, r := range f.requests() {
-		if r.Path == path {
-			n++
-		}
-	}
-	return n
-}
-
-// loginTestRewriteTransport sends fixed-vendor-host requests (intern-ai
-// discovery) to the local fake while keeping path/query.
-type loginTestRewriteTransport struct{ target *url.URL }
-
-func (rt loginTestRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u := *rt.target
-	u.Path = req.URL.Path
-	u.RawQuery = req.URL.RawQuery
-	out := req.Clone(req.Context())
-	out.URL = &u
-	out.Host = rt.target.Host
-	return http.DefaultTransport.RoundTrip(out)
-}
-
-func loginTestConfig(values map[string]string) func(context.Context, string, string) (json.RawMessage, error) {
+// loginModeConfig serves the synthetic device plugin's poll mode as a JSON
+// string: 0 pending, 1 approved, 2 denied.
+func loginModeConfig(mode *atomic.Int32) func(context.Context, string, string) (json.RawMessage, error) {
 	return func(_ context.Context, _ string, key string) (json.RawMessage, error) {
-		v, ok := values[key]
-		if !ok {
+		if key != "SYNTH_POLL_MODE" {
 			return nil, nil
 		}
-		return json.Marshal(v)
-	}
-}
-
-func newLoginTestHost(t *testing.T, pluginID string, opts pluginrt.HostOptions) *pluginrt.Host {
-	t.Helper()
-	h := pluginrt.NewHost([]string{filepath.Join("..", "..", "..", "plugins", pluginID)}, opts)
-	if err := h.Scan(context.Background()); err != nil {
-		t.Fatalf("scan plugin %s: %v", pluginID, err)
-	}
-	for _, p := range h.List() {
-		if p.Manifest.ID != pluginID {
-			continue
+		switch mode.Load() {
+		case 1:
+			return json.RawMessage(`"approved"`), nil
+		case 2:
+			return json.RawMessage(`"denied"`), nil
+		default:
+			return json.RawMessage(`"pending"`), nil
 		}
-		if p.State != pluginrt.StateActive {
-			t.Fatalf("plugin %s state = %s, want active: %v", pluginID, p.State, p.Err)
-		}
-		return h
 	}
-	t.Fatalf("plugin %s not loaded", pluginID)
-	return nil
 }
 
 // seedLoginTestAccount inserts a provider (account) row under a platform row.
@@ -176,57 +199,36 @@ func seedLoginTestAccount(t *testing.T, st *store.Store, ctx context.Context, id
 	}
 }
 
-func TestGetLoginStatusMinimaxDeviceFlowApproved(t *testing.T) {
-	var mode atomic.Int32 // 0 pending, 1 approved, 2 denied
-	fake := newLoginTestFake(func(r loginTestReq) (int, string) {
-		switch r.Path {
-		case "/oauth2/device/code":
-			return 200, `{"device_code":"mm-dev-1","user_code":"USER-MM-1","verification_uri":"https://verify.example/device","verification_uri_complete":"https://verify.example/device?user_code=USER-MM-1","expires_in":300,"interval":5}`
-		case "/oauth2/token":
-			switch mode.Load() {
-			case 2:
-				return 200, `{"status":"denied"}`
-			case 1:
-				return 200, `{"status":"approved","access_token":"mm-at-not-real","refresh_token":"mm-rt-not-real","token_type":"Bearer","expires_in":3600,"scope":"agent.default"}` // privacy:allow — 编造的样例
-			default:
-				return 200, `{"status":"pending"}`
-			}
-		}
-		return 404, `{"error":"unexpected_path"}`
-	})
-	defer fake.close()
+func TestGetLoginStatusDeviceFlowApproved(t *testing.T) {
+	mode := &atomic.Int32{} // 0 pending, 1 approved, 2 denied
 
 	st, ctx := openHealthTestStore(t)
-	seedLoginTestAccount(t, st, ctx, "mm-login-1", "minimax", "minimax", "mm-login-1")
+	seedLoginTestAccount(t, st, ctx, "dev-acct", "synth-device", "synthdevice", "dev-alias")
 	hostStore := newLoginFlowMemStore()
-	host := newLoginTestHost(t, "minimax", pluginrt.HostOptions{
-		AllowInternal: true,
-		Store:         hostStore,
-		ConfigGet:     loginTestConfig(map[string]string{"MINIMAX_OAUTH_ORIGIN": fake.srv.URL}),
+	host := newSynthHost(t, []synthPluginSpec{synthDeviceLoginSpec()}, pluginrt.HostOptions{
+		Store:     hostStore,
+		ConfigGet: loginModeConfig(mode),
 	})
 	svc := NewService(Server{Providers: st, Plugins: host})
 
 	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
-		UpstreamId: "minimax", AccountId: "mm-login-1",
+		UpstreamId: "synth-device", AccountId: "dev-acct",
 	}))
 	if err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
 	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil {
-		t.Fatalf("BeginLogin = ok:%v msg:%q, want ok session (device code path must reach the real plugin loginFlow.begin)", begin.Msg.GetOk(), begin.Msg.GetMessage())
+		t.Fatalf("BeginLogin = ok:%v msg:%q, want ok session (device path must reach loginFlow.begin)", begin.Msg.GetOk(), begin.Msg.GetMessage())
 	}
 	sess := begin.Msg.GetSession()
-	if sess.GetStatus() != "pending" || sess.GetMethod() != "device" || sess.GetUserCode() != "USER-MM-1" {
-		t.Fatalf("begin session = %+v, want pending device USER-MM-1", sess)
+	if sess.GetStatus() != "pending" || sess.GetMethod() != "device" || sess.GetUserCode() != "SYNTH-CODE" {
+		t.Fatalf("begin session = %+v, want pending device SYNTH-CODE", sess)
 	}
 	if sess.GetExpiresAt() <= time.Now().UnixMilli() {
 		t.Fatalf("begin expiresAt = %d, want future", sess.GetExpiresAt())
 	}
-	if got := fake.countPath("/oauth2/device/code"); got != 1 {
-		t.Fatalf("device code requests = %d, want 1", got)
-	}
 
-	// First status call: real poll, upstream still pending.
+	// First status call: plugin poll still pending.
 	status1, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
 	if err != nil {
 		t.Fatalf("GetLoginStatus pending: %v", err)
@@ -234,14 +236,11 @@ func TestGetLoginStatusMinimaxDeviceFlowApproved(t *testing.T) {
 	if got := status1.Msg.GetSession().GetStatus(); got != "pending" {
 		t.Fatalf("status after pending poll = %q, want pending", got)
 	}
-	if got := fake.countPath("/oauth2/token"); got != 1 {
-		t.Fatalf("token poll requests = %d, want 1 (GetLoginStatus must drive the real plugin poll)", got)
-	}
-	if hostStore.get("mm-login-1", "session:provider:mm-login-1") != nil {
+	if hostStore.get("dev-acct", "session:provider:dev-acct") != nil {
 		t.Fatal("pending poll must not save a session")
 	}
 
-	// Upstream approves: next status call polls approved, commits, stores.
+	// Plugin approves: next status call polls approved, commits, stores.
 	mode.Store(1)
 	status2, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
 	if err != nil {
@@ -257,35 +256,32 @@ func TestGetLoginStatusMinimaxDeviceFlowApproved(t *testing.T) {
 	if appr.GetCredential() == nil || appr.GetCredential().GetKind() != "session" {
 		t.Fatalf("approved credential = %+v, want session credential row", appr.GetCredential())
 	}
-	if got := fake.countPath("/oauth2/token"); got != 2 {
-		t.Fatalf("token poll requests = %d, want 2", got)
-	}
 	// commit wrote the plugin's own host.store copy…
-	commitCopy := hostStore.get("mm-login-1", "session:provider:mm-login-1")
-	if len(commitCopy) == 0 || !strings.Contains(string(commitCopy), "mm-at-not-real") {
+	commitCopy := hostStore.get("dev-acct", "session:provider:dev-acct")
+	if len(commitCopy) == 0 || !strings.Contains(string(commitCopy), "synth-access-token") {
 		t.Fatalf("plugin commit host.store copy = %s, want session with the approved token", commitCopy)
 	}
 	// …and the admin layer wrote the secrets row credentials/routing read.
-	sec, found, err := st.GetSecret(ctx, "session:provider:mm-login-1")
+	sec, found, err := st.GetSecret(ctx, "session:provider:dev-acct")
 	if err != nil || !found {
 		t.Fatalf("session secret row missing: found=%v err=%v", found, err)
 	}
-	if !strings.Contains(sec.Data, "mm-at-not-real") { // privacy:allow — 编造的样例
+	if !strings.Contains(sec.Data, "synth-access-token") {
 		t.Fatalf("session secret data = %s, want accessToken", sec.Data)
 	}
-	// Stored login row reflects approved + credential id (TS pollLoop update).
+	// Stored login row reflects approved + credential id.
 	stored, err := loadLogin(ctx, st, sess.GetLoginId())
 	if err != nil || stored == nil {
 		t.Fatalf("load stored login: %v (nil=%v)", err, stored == nil)
 	}
-	if stored.Status != "approved" || stored.CredentialID != "session:provider:mm-login-1" {
-		t.Fatalf("stored login = status:%q credential:%q, want approved/session:provider:mm-login-1", stored.Status, stored.CredentialID)
+	if stored.Status != "approved" || stored.CredentialID != "session:provider:dev-acct" {
+		t.Fatalf("stored login = status:%q credential:%q, want approved/session:provider:dev-acct", stored.Status, stored.CredentialID)
 	}
 
-	// A fresh device flow whose upstream denies ends failed with the plugin's sentence.
+	// A fresh device flow whose plugin denies ends failed with the plugin's sentence.
 	mode.Store(2)
 	begin2, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
-		UpstreamId: "minimax", AccountId: "mm-login-1",
+		UpstreamId: "synth-device", AccountId: "dev-acct",
 	}))
 	if err != nil || !begin2.Msg.GetOk() {
 		t.Fatalf("second BeginLogin: err=%v ok=%v", err, begin2.Msg.GetOk())
@@ -302,373 +298,162 @@ func TestGetLoginStatusMinimaxDeviceFlowApproved(t *testing.T) {
 	}
 }
 
-func TestGetLoginStatusQoderDeviceFlowApproved(t *testing.T) {
-	var mode atomic.Int32 // 0 = 404 pending, 1 = approved
-	fake := newLoginTestFake(func(r loginTestReq) (int, string) {
-		if r.Path == "/api/v1/deviceToken/poll" {
-			if mode.Load() == 1 {
-				return 200, `{"token":"qd-token-not-real","refresh_token":"qd-rt-not-real","user_id":"qd-user-1","expires_at":"2030-01-01T00:00:00Z","refresh_token_expires_at":"2031-01-01T00:00:00Z"}` // privacy:allow — 编造的样例
-			}
-			return 404, `{}`
-		}
-		return 404, `{"error":"unexpected_path"}`
-	})
-	defer fake.close()
-
+func TestLoginDispatchFollowsPlatformPluginIDs(t *testing.T) {
 	st, ctx := openHealthTestStore(t)
-	seedLoginTestAccount(t, st, ctx, "qd-login-1", "qoder", "qoder", "qd-login-1")
-	hostStore := newLoginFlowMemStore()
-	host := newLoginTestHost(t, "qoder", pluginrt.HostOptions{
-		AllowInternal: true,
-		Store:         hostStore,
-		ConfigGet: loginTestConfig(map[string]string{
-			"QODER_GLOBAL_OPENAPI_BASE": fake.srv.URL,
-			"QODER_CN_OPENAPI_BASE":     fake.srv.URL,
-			// Injected so the flow does not depend on the cfgNumber fix.
-			"QODER_POLL_TIMEOUT_MS": "300000",
-		}),
+	now := time.Now()
+	// Custom platform id with plugin_ids carrying synth-device: login dispatch
+	// must follow the platform's plugin, not a hardcoded platform id.
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "custom-plat", Label: "Custom Plat", BaseURL: "https://custom.example/v1",
+		Kind: "responses", Models: "[]", PluginIDs: []string{"synth-device"},
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert platform: %v", err)
+	}
+	if err := st.UpsertProvider(ctx, store.ProviderRow{
+		ID: "custom-acct", Platform: "custom-plat", Kind: "responses", Alias: "custom",
+		Enabled: true, Weight: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	host := newSynthHost(t, []synthPluginSpec{synthDeviceLoginSpec()}, pluginrt.HostOptions{
+		Store:     newLoginFlowMemStore(),
+		ConfigGet: loginModeConfig(&atomic.Int32{}),
 	})
 	svc := NewService(Server{Providers: st, Plugins: host})
 
 	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
-		UpstreamId: "qoder", AccountId: "qd-login-1",
+		UpstreamId: "custom-plat", AccountId: "custom-acct",
 	}))
 	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
+		t.Fatalf("BeginLogin custom-plat: %v", err)
 	}
 	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil {
-		t.Fatalf("qoder BeginLogin = ok:%v msg:%q", begin.Msg.GetOk(), begin.Msg.GetMessage())
+		t.Fatalf("custom-plat BeginLogin = ok:%v msg:%q, want device session", begin.Msg.GetOk(), begin.Msg.GetMessage())
 	}
-	sess := begin.Msg.GetSession()
-	if sess.GetMethod() != "device" || sess.GetStatus() != "pending" {
-		t.Fatalf("qoder begin session = %+v, want pending device", sess)
-	}
-	if !strings.Contains(sess.GetAuthorizationUrl(), "challenge=") {
-		t.Fatalf("qoder authorizationUrl = %q, want local PKCE challenge URL", sess.GetAuthorizationUrl())
-	}
-	if got := len(fake.requests()); got != 0 {
-		t.Fatalf("qoder begin upstream requests = %d, want 0 (local device auth)", got)
-	}
-
-	// Poll 404 → pending.
-	pending, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
-	if err != nil {
-		t.Fatalf("GetLoginStatus pending: %v", err)
-	}
-	if got := pending.Msg.GetSession().GetStatus(); got != "pending" {
-		t.Fatalf("qoder 404 status = %q, want pending", got)
-	}
-	if got := fake.countPath("/api/v1/deviceToken/poll"); got != 1 {
-		t.Fatalf("qoder poll requests = %d, want 1", got)
-	}
-
-	// Poll 200 → approved; commit stores session.
-	mode.Store(1)
-	approved, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
-	if err != nil {
-		t.Fatalf("GetLoginStatus approved: %v", err)
-	}
-	if got := approved.Msg.GetSession().GetStatus(); got != "approved" {
-		t.Fatalf("qoder approved status = %q (%s), want approved", got, approved.Msg.GetSession().GetMessage())
-	}
-	sec, found, err := st.GetSecret(ctx, "session:provider:qd-login-1")
-	if err != nil || !found {
-		t.Fatalf("qoder session secret missing: found=%v err=%v", found, err)
-	}
-	if !strings.Contains(sec.Data, "qd-token-not-real") { // privacy:allow — 编造的样例
-		t.Fatalf("qoder session secret = %s, want approved accessToken", sec.Data)
-	}
-	if copyRaw := hostStore.get("qd-login-1", "session:provider:qd-login-1"); len(copyRaw) == 0 {
-		t.Fatal("qoder commit did not write the plugin host.store session (commit hook not reached)")
+	if got := begin.Msg.GetSession().GetMethod(); got != "device" {
+		t.Fatalf("custom-plat begin method = %q, want device", got)
 	}
 }
 
-func TestSensenovaPluginLoginPasswordFlowClosesPending(t *testing.T) {
+func TestLoginPasswordFlowClosesPendingAndValidates(t *testing.T) {
 	st, ctx := openHealthTestStore(t)
-	seedLoginTestAccount(t, st, ctx, "sn-login-1", "sensenova", "sensenova", "sn-alias")
-	host := newLoginTestHost(t, "sensenova", pluginrt.HostOptions{
-		AllowInternal: true,
-		Store:         newLoginFlowMemStore(),
+	seedLoginTestAccount(t, st, ctx, "pw-acct", "synth-password", "synthpassword", "pw-alias")
+	seedLoginTestAccount(t, st, ctx, "nl-acct", "synth-no-login", "synthnologin", "nl-alias")
+	hostStore := newLoginFlowMemStore()
+	host := newSynthHost(t, []synthPluginSpec{synthPasswordLoginSpec(), synthNoLoginSpec()}, pluginrt.HostOptions{
+		Store: hostStore,
 	})
 	svc := NewService(Server{Providers: st, Plugins: host})
 
-	// Design §3.1 plugin-login layer: manifest.login=password + loginFlow
-	// registers sensenova; BeginLogin must not keep a per-kind whitelist.
+	// Password begin opens a pending password session; status must stay
+	// pending (password flows finish through submit/commit, not poll).
 	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
-		UpstreamId: "sensenova", AccountId: "sn-login-1",
+		UpstreamId: "synth-password", AccountId: "pw-acct",
 	}))
 	if err != nil {
-		t.Fatalf("BeginLogin sensenova: %v", err)
+		t.Fatalf("BeginLogin synth-password: %v", err)
 	}
 	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil {
-		t.Fatalf("sensenova BeginLogin = ok:%v msg:%q, want pending password session", begin.Msg.GetOk(), begin.Msg.GetMessage())
+		t.Fatalf("synth-password BeginLogin = ok:%v msg:%q, want pending password session", begin.Msg.GetOk(), begin.Msg.GetMessage())
 	}
 	if got := begin.Msg.GetSession().GetMethod(); got != "password" {
-		t.Fatalf("sensenova begin method = %q, want password", got)
+		t.Fatalf("synth-password begin method = %q, want password", got)
 	}
 	loginID := begin.Msg.GetSession().GetLoginId()
-
-	// Empty credentials make the real plugin stop before network with its
-	// config sentence; the admin face must close the pending window failed.
-	resp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
-		UpstreamId: "sensenova", AccountId: "sn-login-1",
-	}))
-	if err != nil {
-		t.Fatalf("LoginWithPassword: %v", err)
-	}
-	if resp.Msg.GetOk() || !strings.Contains(resp.Msg.GetMessage(), "没有配置 SenseNova 的账号密码") {
-		t.Fatalf("LoginWithPassword = ok:%v msg:%q, want plugin config failure", resp.Msg.GetOk(), resp.Msg.GetMessage())
-	}
-	closed, err := loadLogin(ctx, st, loginID)
-	if err != nil || closed == nil {
-		t.Fatalf("load closed pending login: %v", err)
-	}
-	if closed.Status != "failed" || !strings.Contains(closed.Message, "没有配置 SenseNova 的账号密码") {
-		t.Fatalf("pending login after failed submit = status:%q msg:%q", closed.Status, closed.Message)
-	}
-}
-
-func TestOpencodeGoAdminLoginDeviceFlowThroughPlatformPlugin(t *testing.T) {
-	var approved atomic.Int32
-	fake := newLoginTestFake(func(r loginTestReq) (int, string) {
-		switch r.Path {
-		case "/console/auth/device/code":
-			return 200, `{"device_code":"og-dev-1","user_code":"OG-CODE-1","verification_uri_complete":"/console/device?user_code=OG-CODE-1&client_id=opencode-cli","expires_in":300,"interval":5}`
-		case "/console/auth/device/token":
-			if approved.Load() == 1 {
-				return 200, `{"access_token":"og-at-not-real","refresh_token":"og-rt-not-real","expires_in":3600,"org_id":"org-not-real"}` // privacy:allow — 编造的样例
-			}
-			return 400, `{"error":"authorization_pending"}`
-		}
-		return 404, `{"error":"unexpected_path"}`
-	})
-	defer fake.close()
-	target, err := url.Parse(fake.srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	st, ctx := openHealthTestStore(t)
-	now := time.Now()
-	// Custom platform id with plugin_ids carrying opencode-go: login
-	// dispatch must follow the platform's plugin, not hardcoded platform ids.
-	if err := st.InsertPlatform(ctx, store.PlatformRow{
-		ID: "my-go", Label: "My Go", BaseURL: "https://opencode.ai/inference/go/openai/v1",
-		Kind: "responses", Models: "[]", PluginIDs: []string{"opencode-go"},
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("insert platform: %v", err)
-	}
-	if err := st.UpsertProvider(ctx, store.ProviderRow{
-		ID: "og-acct", Platform: "my-go", Kind: "responses", Alias: "og", Enabled: true, Weight: 1,
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("upsert provider: %v", err)
-	}
-	hostStore := newLoginFlowMemStore()
-	host := newLoginTestHost(t, "opencode-go", pluginrt.HostOptions{
-		AllowInternal: true,
-		Fetch:         &http.Client{Transport: loginTestRewriteTransport{target: target}},
-		Store:         hostStore,
-	})
-	svc := NewService(Server{Providers: st, Plugins: host})
-
-	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
-		UpstreamId: "my-go", AccountId: "og-acct",
-	}))
-	if err != nil {
-		t.Fatalf("BeginLogin opencode-go: %v", err)
-	}
-	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil {
-		t.Fatalf("opencode-go BeginLogin = ok:%v msg:%q, want device session", begin.Msg.GetOk(), begin.Msg.GetMessage())
-	}
-	sess := begin.Msg.GetSession()
-	if sess.GetMethod() != "device" || sess.GetStatus() != "pending" || sess.GetUserCode() != "OG-CODE-1" {
-		t.Fatalf("opencode-go begin session = %+v, want pending device OG-CODE-1", sess)
-	}
-	if got := sess.GetAuthorizationUrl(); got != "https://opencode.ai/console/device?user_code=OG-CODE-1&client_id=opencode-cli" {
-		t.Fatalf("opencode-go authorizationUrl = %q, want absolute opencode.ai URL", got)
-	}
-	pending, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
+	pending, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: loginID}))
 	if err != nil {
 		t.Fatalf("GetLoginStatus pending: %v", err)
 	}
 	if got := pending.Msg.GetSession().GetStatus(); got != "pending" {
-		t.Fatalf("opencode-go pending status = %q, want pending", got)
-	}
-	approved.Store(1)
-	done, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: sess.GetLoginId()}))
-	if err != nil {
-		t.Fatalf("GetLoginStatus approved: %v", err)
-	}
-	if got := done.Msg.GetSession().GetStatus(); got != "approved" {
-		t.Fatalf("opencode-go approved status = %q (%s), want approved", got, done.Msg.GetSession().GetMessage())
-	}
-	hostSess := hostStore.get("og-acct", "session:provider:og-acct")
-	if !strings.Contains(string(hostSess), "og-at-not-real") { // privacy:allow — 编造的样例
-		t.Fatalf("opencode-go plugin host.store session = %s, want access token", hostSess)
-	}
-	sec, found, err := st.GetSecret(ctx, "session:provider:og-acct")
-	if err != nil || !found {
-		t.Fatalf("opencode-go session secret missing: found=%v err=%v", found, err)
-	}
-	if !strings.Contains(sec.Data, "og-at-not-real") { // privacy:allow — 编造的样例
-		t.Fatalf("opencode-go session secret = %s, want access token", sec.Data)
-	}
-}
-
-func TestTokenrhythmAdminPasswordLoginFlow(t *testing.T) {
-	var mu sync.Mutex
-	var bodies []string
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/auth/login" {
-			w.WriteHeader(404)
-			_, _ = w.Write([]byte(`{"error":"unexpected_path"}`))
-			return
-		}
-		raw, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		bodies = append(bodies, string(raw))
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Add("Set-Cookie", "tr_session=not-real-session; Path=/; HttpOnly")
-		_, _ = w.Write([]byte(`{"data":{"user":{"id":"u-1","name":"Tester"}}}`))
-	}))
-	defer fake.Close()
-	target, err := url.Parse(fake.URL)
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("password flow status before submit = %q, want pending", got)
 	}
 
-	st, ctx := openHealthTestStore(t)
-	now := time.Now()
-	if err := st.InsertPlatform(ctx, store.PlatformRow{
-		ID: "tr-platform", Label: "TR", BaseURL: "https://tokenrhythm.studio/v1",
-		Kind: "openai", Models: "[]", PluginIDs: []string{"tokenrhythm"},
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("insert platform: %v", err)
-	}
-	if err := st.UpsertProvider(ctx, store.ProviderRow{
-		ID: "tr-acct", Platform: "tr-platform", Kind: "openai", Alias: "tr", Enabled: true, Weight: 1,
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("upsert provider: %v", err)
-	}
-	hostStore := newLoginFlowMemStore()
-	host := newLoginTestHost(t, "tokenrhythm", pluginrt.HostOptions{
-		AllowInternal: true,
-		Fetch:         &http.Client{Transport: loginTestRewriteTransport{target: target}},
-		Store:         hostStore,
-	})
-	svc := NewService(Server{Providers: st, Plugins: host})
-
-	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
-		UpstreamId: "tr-platform", AccountId: "tr-acct",
-	}))
-	if err != nil {
-		t.Fatalf("BeginLogin tokenrhythm: %v", err)
-	}
-	if !begin.Msg.GetOk() || begin.Msg.GetSession() == nil || begin.Msg.GetSession().GetMethod() != "password" {
-		t.Fatalf("tokenrhythm BeginLogin = ok:%v msg:%q session=%+v, want password session", begin.Msg.GetOk(), begin.Msg.GetMessage(), begin.Msg.GetSession())
-	}
-	loginID := begin.Msg.GetSession().GetLoginId()
-	status, err := svc.GetLoginStatus(ctx, connect.NewRequest(&adminv1.GetLoginStatusRequest{LoginId: loginID}))
-	if err != nil {
-		t.Fatalf("GetLoginStatus tokenrhythm: %v", err)
-	}
-	if got := status.Msg.GetSession().GetStatus(); got != "pending" {
-		t.Fatalf("tokenrhythm status before password submit = %q (%s), want pending (password flow must not call loginFlow.poll)", got, status.Msg.GetSession().GetMessage())
-	}
 	resp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
-		UpstreamId: "tr-platform", AccountId: "tr-acct",
-		Username: "tr-account", Password: "tr-pass-not-real", Remember: true, // privacy:allow — 编造的样例
+		UpstreamId: "synth-password", AccountId: "pw-acct",
+		Username: "synth-user", Password: "synth-pass",
 	}))
 	if err != nil {
 		t.Fatalf("LoginWithPassword: %v", err)
 	}
 	if !resp.Msg.GetOk() || resp.Msg.GetMessage() != "登录完成。" {
-		t.Fatalf("tokenrhythm LoginWithPassword = ok:%v msg:%q, want ok 登录完成。", resp.Msg.GetOk(), resp.Msg.GetMessage())
+		t.Fatalf("LoginWithPassword = ok:%v msg:%q, want ok 登录完成。", resp.Msg.GetOk(), resp.Msg.GetMessage())
 	}
-	mu.Lock()
-	gotBodies := append([]string(nil), bodies...)
-	mu.Unlock()
-	if len(gotBodies) != 1 || !strings.Contains(gotBodies[0], `"account":"tr-account"`) || !strings.Contains(gotBodies[0], `"password":"tr-pass-not-real"`) { // privacy:allow — 编造的样例
-		t.Fatalf("tokenrhythm login requests = %q, want one credential POST", gotBodies)
-	}
-	hostSess := hostStore.get("tr-acct", "session:provider:tr-acct")
-	if !strings.Contains(string(hostSess), "tr_session=not-real-session") { // privacy:allow — 编造的样例
-		t.Fatalf("tokenrhythm host.store session = %s, want login cookie", hostSess)
+	hostSess := hostStore.get("pw-acct", "session:provider:pw-acct")
+	if !strings.Contains(string(hostSess), "pw-access-token") {
+		t.Fatalf("synth-password host.store session = %s, want access token", hostSess)
 	}
 	closed, err := loadLogin(ctx, st, loginID)
 	if err != nil || closed == nil {
 		t.Fatalf("load closed pending login: %v", err)
 	}
-	if closed.Status != "approved" || closed.CredentialID != "session:provider:tr-acct" {
+	if closed.Status != "approved" || closed.CredentialID != "session:provider:pw-acct" {
 		t.Fatalf("pending login after password success = status:%q credential:%q", closed.Status, closed.CredentialID)
 	}
-}
 
-func TestBeginLoginWithoutLoginPluginKeepsNoLoginSentence(t *testing.T) {
-	st, ctx := openHealthTestStore(t)
-	seedLoginTestAccount(t, st, ctx, "qi-acct", "qiniu", "openai", "qi-alias")
-	host := newLoginTestHost(t, "qiniu", pluginrt.HostOptions{
-		AllowInternal: true,
-		Store:         newLoginFlowMemStore(),
-	})
-	svc := NewService(Server{Providers: st, Plugins: host})
-
-	begin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
-		UpstreamId: "qiniu", AccountId: "qi-acct",
+	// Empty credentials make the plugin reject with its own sentence; the
+	// admin face must close the pending window failed.
+	begin2, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
+		UpstreamId: "synth-password", AccountId: "pw-acct",
+	}))
+	if err != nil || !begin2.Msg.GetOk() {
+		t.Fatalf("second BeginLogin: err=%v ok=%v", err, begin2.Msg.GetOk())
+	}
+	failResp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
+		UpstreamId: "synth-password", AccountId: "pw-acct",
 	}))
 	if err != nil {
-		t.Fatalf("BeginLogin qiniu: %v", err)
+		t.Fatalf("LoginWithPassword empty: %v", err)
 	}
-	if begin.Msg.GetOk() {
-		t.Fatalf("qiniu BeginLogin ok=true, want no-login refusal")
+	if failResp.Msg.GetOk() || !strings.Contains(failResp.Msg.GetMessage(), "没有配置账号密码。") {
+		t.Fatalf("LoginWithPassword empty = ok:%v msg:%q, want plugin rejection", failResp.Msg.GetOk(), failResp.Msg.GetMessage())
 	}
-	if msg := begin.Msg.GetMessage(); !strings.HasPrefix(msg, "这个上游没有登录方式：qiniu。") {
-		t.Fatalf("qiniu begin message = %q, want no-login sentence", msg)
+	closedFail, err := loadLogin(ctx, st, begin2.Msg.GetSession().GetLoginId())
+	if err != nil || closedFail == nil {
+		t.Fatalf("load failed pending login: %v", err)
 	}
-	resp, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
-		UpstreamId: "qiniu", AccountId: "qi-acct",
-		Username: "qi-user", Password: "qi-pass", // privacy:allow — 编造的样例
+	if closedFail.Status != "failed" || !strings.Contains(closedFail.Message, "没有配置账号密码。") {
+		t.Fatalf("pending login after failed submit = status:%q msg:%q", closedFail.Status, closedFail.Message)
+	}
+
+	// Platform without a login plugin: no-login sentence and password refusal.
+	noLoginBegin, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
+		UpstreamId: "synth-no-login", AccountId: "nl-acct",
 	}))
 	if err != nil {
-		t.Fatalf("qiniu LoginWithPassword: %v", err)
+		t.Fatalf("BeginLogin synth-no-login: %v", err)
 	}
-	if want := "这个账号不支持账号密码登录：qi-alias"; resp.Msg.GetOk() || resp.Msg.GetMessage() != want {
-		t.Fatalf("qiniu LoginWithPassword = ok:%v msg:%q, want ok:false %q", resp.Msg.GetOk(), resp.Msg.GetMessage(), want)
+	if noLoginBegin.Msg.GetOk() {
+		t.Fatal("synth-no-login BeginLogin ok=true, want no-login refusal")
+	}
+	if msg := noLoginBegin.Msg.GetMessage(); !strings.HasPrefix(msg, "这个上游没有登录方式：synth-no-login。") {
+		t.Fatalf("synth-no-login begin message = %q, want no-login sentence", msg)
+	}
+	noLoginPw, err := svc.LoginWithPassword(ctx, connect.NewRequest(&adminv1.LoginWithPasswordRequest{
+		UpstreamId: "synth-no-login", AccountId: "nl-acct",
+		Username: "u", Password: "p",
+	}))
+	if err != nil {
+		t.Fatalf("LoginWithPassword synth-no-login: %v", err)
+	}
+	if want := "这个账号不支持账号密码登录：nl-alias"; noLoginPw.Msg.GetOk() || noLoginPw.Msg.GetMessage() != want {
+		t.Fatalf("synth-no-login LoginWithPassword = ok:%v msg:%q, want ok:false %q", noLoginPw.Msg.GetOk(), noLoginPw.Msg.GetMessage(), want)
 	}
 }
 
 func TestExchangeCodeAndImportTokenCapabilityDispatch(t *testing.T) {
-	// intern-ai registers exchangeCode/importToken on its loginFlow; its
-	// discovery host is rewritten to the local fake.
-	fake := newLoginTestFake(func(r loginTestReq) (int, string) {
-		if r.Method == http.MethodPost && r.Path == "/api/user-center/v1/users/auth" {
-			return 200, `{"data":{"token":"ia-discovery-not-real"}}` // privacy:allow — 编造的样例
-		}
-		return 404, `{"error":"unexpected_path"}`
-	})
-	defer fake.close()
-	target, err := url.Parse(fake.srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	st, ctx := openHealthTestStore(t)
+	seedLoginTestAccount(t, st, ctx, "tok-acct", "synth-token", "synphtoken", "tok")
+	seedLoginTestAccount(t, st, ctx, "dev-acct", "synth-device", "synthdevice", "dev")
 	hostStore := newLoginFlowMemStore()
-	host := newLoginTestHost(t, "intern-ai", pluginrt.HostOptions{
-		AllowInternal: true,
-		Fetch:         &http.Client{Transport: loginTestRewriteTransport{target: target}},
-		Store:         hostStore,
+	host := newSynthHost(t, []synthPluginSpec{synthTokenLoginSpec(), synthDeviceLoginSpec()}, pluginrt.HostOptions{
+		Store: hostStore,
 	})
 	svc := NewService(Server{Providers: st, Plugins: host})
 
 	// Empty inputs keep the TS empty-input sentences.
 	empty, err := svc.ExchangeLoginCode(ctx, connect.NewRequest(&adminv1.ExchangeLoginCodeRequest{
-		UpstreamId: "intern-ai", AccountId: "ia-acct", Code: "   ",
+		UpstreamId: "synth-token", AccountId: "tok-acct", Code: "   ",
 	}))
 	if err != nil {
 		t.Fatalf("ExchangeLoginCode empty: %v", err)
@@ -677,7 +462,7 @@ func TestExchangeCodeAndImportTokenCapabilityDispatch(t *testing.T) {
 		t.Fatalf("empty code = ok:%v msg:%q, want 缺少授权码。", empty.Msg.GetOk(), empty.Msg.GetMessage())
 	}
 	emptyTok, err := svc.ImportLoginToken(ctx, connect.NewRequest(&adminv1.ImportLoginTokenRequest{
-		UpstreamId: "intern-ai", AccountId: "ia-acct", Token: "",
+		UpstreamId: "synth-token", AccountId: "tok-acct", Token: "",
 	}))
 	if err != nil {
 		t.Fatalf("ImportLoginToken empty: %v", err)
@@ -686,9 +471,9 @@ func TestExchangeCodeAndImportTokenCapabilityDispatch(t *testing.T) {
 		t.Fatalf("empty token = ok:%v msg:%q, want 缺少 token。", emptyTok.Msg.GetOk(), emptyTok.Msg.GetMessage())
 	}
 
-	// exchangeCode hook success: real plugin call → fake discovery → token stored.
+	// exchangeCode hook success: hook called through CallMulti, session stored.
 	ex, err := svc.ExchangeLoginCode(ctx, connect.NewRequest(&adminv1.ExchangeLoginCodeRequest{
-		UpstreamId: "intern-ai", AccountId: "ia-acct", Code: "AUTH-CODE-1",
+		UpstreamId: "synth-token", AccountId: "tok-acct", Code: "AUTH-CODE-1",
 	}))
 	if err != nil {
 		t.Fatalf("ExchangeLoginCode: %v", err)
@@ -699,21 +484,14 @@ func TestExchangeCodeAndImportTokenCapabilityDispatch(t *testing.T) {
 	if !strings.Contains(ex.Msg.GetMessage(), "凭据已更新") {
 		t.Fatalf("exchange message = %q, want plugin outcome message", ex.Msg.GetMessage())
 	}
-	reqs := fake.requests()
-	if len(reqs) != 1 || reqs[0].Method != http.MethodPost || reqs[0].Path != "/api/user-center/v1/users/auth" {
-		t.Fatalf("exchange upstream requests = %+v, want one POST to discovery auth", reqs)
-	}
-	if !strings.Contains(reqs[0].Body, "AUTH-CODE-1") {
-		t.Fatalf("exchange request body = %s, want the submitted code", reqs[0].Body)
-	}
-	sessRaw := hostStore.get("ia-acct", "session:provider:ia-acct")
-	if len(sessRaw) == 0 || !strings.Contains(string(sessRaw), "ia-discovery-not-real") { // privacy:allow — 编造的样例
-		t.Fatalf("exchange stored session = %s, want discovery token", sessRaw)
+	sessRaw := hostStore.get("tok-acct", "session:provider:tok-acct")
+	if len(sessRaw) == 0 || !strings.Contains(string(sessRaw), "AUTH-CODE-1") {
+		t.Fatalf("exchange stored session = %s, want submitted code in token", sessRaw)
 	}
 
-	// importToken hook success: direct token backfill without upstream calls.
+	// importToken hook success: direct token backfill.
 	im, err := svc.ImportLoginToken(ctx, connect.NewRequest(&adminv1.ImportLoginTokenRequest{
-		UpstreamId: "intern-ai", AccountId: "ia-acct", Token: "uaa-token-not-real", // privacy:allow — 编造的样例
+		UpstreamId: "synth-token", AccountId: "tok-acct", Token: "import-token-1",
 	}))
 	if err != nil {
 		t.Fatalf("ImportLoginToken: %v", err)
@@ -721,37 +499,29 @@ func TestExchangeCodeAndImportTokenCapabilityDispatch(t *testing.T) {
 	if !im.Msg.GetOk() || !strings.Contains(im.Msg.GetMessage(), "凭据已导入") {
 		t.Fatalf("ImportLoginToken = ok:%v msg:%q, want hook success", im.Msg.GetOk(), im.Msg.GetMessage())
 	}
-	if got := len(fake.requests()); got != 1 {
-		t.Fatalf("importToken upstream requests = %d, want 1 (no new upstream call)", got)
-	}
-	imported := hostStore.get("ia-acct", "session:provider:ia-acct")
-	if len(imported) == 0 || !strings.Contains(string(imported), "uaa-token-not-real") { // privacy:allow — 编造的样例
+	imported := hostStore.get("tok-acct", "session:provider:tok-acct")
+	if len(imported) == 0 || !strings.Contains(string(imported), "import-token-1") {
 		t.Fatalf("imported session = %s, want the backfilled token", imported)
 	}
 
-	// No-hook platform (minimax exports loginFlow without those members):
-	// TS capability refusal sentences, not empty-input sentences.
-	mmHost := newLoginTestHost(t, "minimax", pluginrt.HostOptions{
-		AllowInternal: true,
-		Store:         newLoginFlowMemStore(),
-	})
-	mmSvc := NewService(Server{Providers: st, Plugins: mmHost})
-	noEx, err := mmSvc.ExchangeLoginCode(ctx, connect.NewRequest(&adminv1.ExchangeLoginCodeRequest{
-		UpstreamId: "minimax", AccountId: "mm-acct", Code: "some-code",
+	// No-hook platform (synth-device exports loginFlow without those members):
+	// capability refusal sentences, not empty-input sentences.
+	noEx, err := svc.ExchangeLoginCode(ctx, connect.NewRequest(&adminv1.ExchangeLoginCodeRequest{
+		UpstreamId: "synth-device", AccountId: "dev-acct", Code: "some-code",
 	}))
 	if err != nil {
-		t.Fatalf("minimax ExchangeLoginCode: %v", err)
+		t.Fatalf("synth-device ExchangeLoginCode: %v", err)
 	}
-	if noEx.Msg.GetOk() || noEx.Msg.GetMessage() != "这个平台不使用授权码：minimax" {
-		t.Fatalf("minimax exchange = ok:%v msg:%q, want capability refusal", noEx.Msg.GetOk(), noEx.Msg.GetMessage())
+	if noEx.Msg.GetOk() || noEx.Msg.GetMessage() != "这个平台不使用授权码：synth-device" {
+		t.Fatalf("synth-device exchange = ok:%v msg:%q, want capability refusal", noEx.Msg.GetOk(), noEx.Msg.GetMessage())
 	}
-	noImp, err := mmSvc.ImportLoginToken(ctx, connect.NewRequest(&adminv1.ImportLoginTokenRequest{
-		UpstreamId: "minimax", AccountId: "mm-acct", Token: "some-token",
+	noImp, err := svc.ImportLoginToken(ctx, connect.NewRequest(&adminv1.ImportLoginTokenRequest{
+		UpstreamId: "synth-device", AccountId: "dev-acct", Token: "some-token",
 	}))
 	if err != nil {
-		t.Fatalf("minimax ImportLoginToken: %v", err)
+		t.Fatalf("synth-device ImportLoginToken: %v", err)
 	}
-	if noImp.Msg.GetOk() || noImp.Msg.GetMessage() != "这个平台不使用回填 token：minimax" {
-		t.Fatalf("minimax import = ok:%v msg:%q, want capability refusal", noImp.Msg.GetOk(), noImp.Msg.GetMessage())
+	if noImp.Msg.GetOk() || noImp.Msg.GetMessage() != "这个平台不使用回填 token：synth-device" {
+		t.Fatalf("synth-device import = ok:%v msg:%q, want capability refusal", noImp.Msg.GetOk(), noImp.Msg.GetMessage())
 	}
 }

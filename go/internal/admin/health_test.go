@@ -52,11 +52,11 @@ func TestHealthBenefitsStatusShapeAndDBConfig(t *testing.T) {
 	setBenefitOutcomes([]benefitOutcome{{Upstream: "q1", Ok: true, At: "2026-01-02T03:04:05Z"}})
 
 	st, ctx := openHealthTestStore(t)
-	seedHealthPlatform(t, st, ctx, "qoder-cn", "qoder", "q1", true, "")
+	seedHealthPlatform(t, st, ctx, "synth-benefits", "benefitkind", "q1", true, "")
 	if err := st.SetConfigValue(ctx, "BENEFITS_INTERVAL_MS", "1234"); err != nil {
 		t.Fatalf("set config: %v", err)
 	}
-	svc := NewService(Server{Providers: st, Plugins: realPluginLister(t)})
+	svc := NewService(Server{Providers: st, Plugins: syntheticPluginLister(t)})
 	got := svc.HealthBenefitsStatus(ctx)
 	if got.IntervalMs != 1234 {
 		t.Fatalf("intervalMs = %d, want 1234 from DB config", got.IntervalMs)
@@ -65,15 +65,15 @@ func TestHealthBenefitsStatusShapeAndDBConfig(t *testing.T) {
 		t.Fatalf("lastRunAt = %q, want ISO string 2026-01-02T03:04:05.000Z", got.LastRunAt)
 	}
 	if !got.Enabled {
-		t.Fatal("qoder should be benefits-bearing (enabled = true)")
+		t.Fatal("synthetic benefits plugin should make benefits enabled")
 	}
 
-	// workbuddy also registers benefits in the TS kind registry.
+	// A second synthetic benefits plugin (manifest kind benefitkind2) also answers enabled.
 	st2, ctx2 := openHealthTestStore(t)
-	seedHealthPlatform(t, st2, ctx2, "workbuddy-cn", "workbuddy", "w1", true, "")
-	svc2 := NewService(Server{Providers: st2, Plugins: realPluginLister(t)})
+	seedHealthPlatform(t, st2, ctx2, "synth-benefits2", "benefitkind2", "w1", true, "")
+	svc2 := NewService(Server{Providers: st2, Plugins: syntheticPluginLister(t)})
 	if !svc2.HealthBenefitsStatus(ctx2).Enabled {
-		t.Fatal("workbuddy should be benefits-bearing (enabled = true)")
+		t.Fatal("second synthetic benefits plugin should make benefits enabled")
 	}
 
 	// BENEFITS_DISABLED from the DB config row disables; env wins over DB.
@@ -125,7 +125,7 @@ func TestHealthPlatformModelsCountsCatalogOverridesAndDeclared(t *testing.T) {
 		t.Fatalf("list providers: %v", err)
 	}
 	declared := map[string][]string{"acme": {"m3"}}
-	svc := NewService(Server{Providers: st, Plugins: realPluginLister(t)})
+	svc := NewService(Server{Providers: st, Plugins: syntheticPluginLister(t)})
 	got, err := svc.HealthPlatformModels(ctx, plats, provs, declared)
 	if err != nil {
 		t.Fatalf("HealthPlatformModels: %v", err)
@@ -150,7 +150,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 
 	st, ctx := openHealthTestStore(t)
 	seedHealthPlatform(t, st, ctx, "acme", "openai", "a1", true, "")
-	svc := NewService(Server{Providers: failingSecretStore{st}, Plugins: realPluginLister(t)})
+	svc := NewService(Server{Providers: failingSecretStore{st}, Plugins: syntheticPluginLister(t)})
 	cFail, ok := svc.HealthCredentialOf(ctx, store.ProviderRow{ID: "a1", Platform: "acme", Kind: "openai"})
 	if ok {
 		t.Fatal("failed credential read must be ok=false (TS credentialVerdictOf unknown)")
@@ -176,8 +176,8 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	if err := st2.SetSecret(ctx2, "session:provider:m1", "session", secretJSON); err != nil {
 		t.Fatalf("set session secret: %v", err)
 	}
-	svc2 := NewService(Server{Providers: st2, Plugins: realPluginLister(t)})
-	c, ok := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"})
+	svc2 := NewService(Server{Providers: st2, Plugins: syntheticPluginLister(t)})
+	c, ok := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax", Kind: "minimax"})
 	if !ok {
 		t.Fatal("wanted a readable credential")
 	}
@@ -194,12 +194,12 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	// MINIMAX_AUTH_WARN_MS is configurable (env > DB): widen the window to
 	// 3 days and the same 48h token warns.
 	t.Setenv("MINIMAX_AUTH_WARN_MS", "259200000")
-	if c2, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"}); !c2.Warning || c2.Detail != "凭据即将到期" {
+	if c2, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax", Kind: "minimax"}); !c2.Warning || c2.Detail != "凭据即将到期" {
 		t.Fatalf("with MINIMAX_AUTH_WARN_MS=3d: warning/detail = %v/%q, want true/凭据即将到期", c2.Warning, c2.Detail)
 	}
 	// Narrow it back to 10 minutes: 48h is normal again, 5 minutes warns.
 	t.Setenv("MINIMAX_AUTH_WARN_MS", "600000")
-	if c3, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"}); c3.Warning {
+	if c3, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax", Kind: "minimax"}); c3.Warning {
 		t.Fatalf("with MINIMAX_AUTH_WARN_MS=10m: 48h token warning = %v, want false", c3.Warning)
 	}
 	soon := time.Now().Add(5 * time.Minute).UnixMilli()
@@ -207,7 +207,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 		fmt.Sprintf(`{"accessToken":"tok-test-not-real-0123456789abcdef","expiresAtMs":%d}`, soon)); err != nil {
 		t.Fatalf("update session secret: %v", err)
 	}
-	if c4, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax"}); !c4.Warning || c4.Detail != "凭据即将到期" || c4.Status != 1 {
+	if c4, _ := svc2.HealthCredentialOf(ctx2, store.ProviderRow{ID: "m1", Platform: "minimax", Kind: "minimax"}); !c4.Warning || c4.Detail != "凭据即将到期" || c4.Status != 1 {
 		t.Fatalf("5m expiry: warning/detail/status = %v/%q/%d, want true/凭据即将到期/1", c4.Warning, c4.Detail, c4.Status)
 	}
 
@@ -219,7 +219,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 		fmt.Sprintf(`{"accessToken":"tok-test-not-real-qoder-0123456789","expiresAtMs":%d}`, past)); err != nil {
 		t.Fatalf("set qoder session: %v", err)
 	}
-	cQ, _ := NewService(Server{Providers: stQ, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxQ, store.ProviderRow{ID: "q1", Platform: "qoder"})
+	cQ, _ := NewService(Server{Providers: stQ, Plugins: syntheticPluginLister(t)}).HealthCredentialOf(ctxQ, store.ProviderRow{ID: "q1", Platform: "qoder", Kind: "qoder"})
 	if cQ.Status != 3 || !cQ.Warning {
 		t.Fatalf("qoder expired: status/warning = %d/%v, want 3/true", cQ.Status, cQ.Warning)
 	}
@@ -227,7 +227,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	// qoder with no session row: anonymous → MISSING(2), error detail "no session".
 	stQ2, ctxQ2 := openHealthTestStore(t)
 	seedHealthPlatform(t, stQ2, ctxQ2, "qoder", "qoder", "q2", true, "")
-	cQ2, okQ2 := NewService(Server{Providers: stQ2, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxQ2, store.ProviderRow{ID: "q2", Platform: "qoder"})
+	cQ2, okQ2 := NewService(Server{Providers: stQ2, Plugins: syntheticPluginLister(t)}).HealthCredentialOf(ctxQ2, store.ProviderRow{ID: "q2", Platform: "qoder", Kind: "qoder"})
 	if !okQ2 || cQ2.Status != 2 || cQ2.Detail != "no session" {
 		t.Fatalf("qoder anonymous: ok/status/detail = %v/%d/%q, want true/2/no session", okQ2, cQ2.Status, cQ2.Detail)
 	}
@@ -239,7 +239,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 		`{"accessToken":"tok-test-not-real-zcode-0123456789"}`); err != nil {
 		t.Fatalf("set zcode session: %v", err)
 	}
-	cZ, _ := NewService(Server{Providers: stZ, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxZ, store.ProviderRow{ID: "z1", Platform: "zcode"})
+	cZ, _ := NewService(Server{Providers: stZ, Plugins: syntheticPluginLister(t)}).HealthCredentialOf(ctxZ, store.ProviderRow{ID: "z1", Platform: "zcode", Kind: "zcode"})
 	if cZ.Status != 1 || cZ.Warning {
 		t.Fatalf("zcode: status/warning = %d/%v, want 1/false", cZ.Status, cZ.Warning)
 	}
@@ -250,7 +250,7 @@ func TestHealthCredentialOfAuthLogWarningAndExpiry(t *testing.T) {
 	if err := stA.SetSecret(ctxA, "key:provider:o1:key", "api_key", `{"apiKey":"sk-test-not-real-open-0123456789"}`); err != nil { // privacy:allow — 编造的样例
 		t.Fatalf("set api key: %v", err)
 	}
-	cA, _ := NewService(Server{Providers: stA, Plugins: realPluginLister(t)}).HealthCredentialOf(ctxA, store.ProviderRow{ID: "o1", Platform: "open", Kind: "openai"})
+	cA, _ := NewService(Server{Providers: stA, Plugins: syntheticPluginLister(t)}).HealthCredentialOf(ctxA, store.ProviderRow{ID: "o1", Platform: "open", Kind: "openai"})
 	if cA.Status != 5 || cA.Warning {
 		t.Fatalf("api_key: status/warning = %d/%v, want 5/false", cA.Status, cA.Warning)
 	}

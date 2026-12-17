@@ -2,7 +2,7 @@ package pluginrt
 
 // Host-side tests for host.sleep(ms) and generic one-round loginFlow.poll
 // behaviour. Every plugin here is a minimal synthetic plugin written into
-// t.TempDir(); none of these tests reference real plugins/<id> directories.
+// t.TempDir(); none of these tests reference real plugin directories.
 
 import (
 	"context"

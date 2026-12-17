@@ -11,14 +11,14 @@ import (
 func TestSplitPluginSeedOwnsOnePresetRow(t *testing.T) {
 	svc, host, st := seedPluginTable(t)
 	ctx := context.Background()
-	for _, id := range []string{"qoder", "qoder-cn", "workbuddy-cn", "workbuddy-global"} {
+	for _, id := range []string{"synth-region-global", "synth-region-cn", "synth-alt-global", "synth-alt-cn"} {
 		setPluginActive(t, svc, id)
 	}
 	want := map[string][]string{
-		"qoder":            {"qoder"},
-		"qoder-cn":         {"qoder-cn"},
-		"workbuddy-cn":     {"workbuddy-cn"},
-		"workbuddy-global": {"workbuddy-global"},
+		"synth-region-global": {"synth-region-global"},
+		"synth-region-cn":     {"synth-region-cn"},
+		"synth-alt-global":    {"synth-alt-global"},
+		"synth-alt-cn":        {"synth-alt-cn"},
 	}
 	for rowID, ids := range want {
 		row, ok, err := st.GetPlatformFull(ctx, rowID)
@@ -31,21 +31,21 @@ func TestSplitPluginSeedOwnsOnePresetRow(t *testing.T) {
 	}
 
 	// Stale split ids get replaced, not appended to.
-	if err := st.SetPlatformPluginIDs(ctx, "workbuddy-cn", []string{"workbuddy", "qoder"}); err != nil {
+	if err := st.SetPlatformPluginIDs(ctx, "synth-alt-cn", []string{"synth-alt", "synth-region"}); err != nil {
 		t.Fatalf("stale plugin_ids: %v", err)
 	}
 	if err := BackfillPlatformPluginIDs(ctx, st, host); err != nil {
 		t.Fatalf("BackfillPlatformPluginIDs: %v", err)
 	}
-	row, _, _ := st.GetPlatformFull(ctx, "workbuddy-cn")
-	if !slices.Equal(row.PluginIDs, []string{"workbuddy-cn"}) {
-		t.Fatalf("reconciled workbuddy-cn plugin_ids = %v, want [workbuddy-cn]", row.PluginIDs)
+	row, _, _ := st.GetPlatformFull(ctx, "synth-alt-cn")
+	if !slices.Equal(row.PluginIDs, []string{"synth-alt-cn"}) {
+		t.Fatalf("reconciled synth-alt-cn plugin_ids = %v, want [synth-alt-cn]", row.PluginIDs)
 	}
 
-	if got := resolvePluginID(host, store.ProviderRow{Platform: "workbuddy-global", Kind: "workbuddy"}, "workbuddy"); got != "workbuddy-global" {
-		t.Fatalf("resolvePluginID platform-id match = %q, want workbuddy-global", got)
+	if got := resolvePluginID(host, store.ProviderRow{Platform: "synth-alt-global", Kind: "synthalt"}, "synthalt"); got != "synth-alt-global" {
+		t.Fatalf("resolvePluginID platform-id match = %q, want synth-alt-global", got)
 	}
-	if got := resolvePluginID(host, store.ProviderRow{Platform: "custom", Kind: "workbuddy", PluginIDs: []string{"workbuddy-cn"}}, "workbuddy"); got != "workbuddy-cn" {
-		t.Fatalf("resolvePluginID attached-plugin match = %q, want workbuddy-cn", got)
+	if got := resolvePluginID(host, store.ProviderRow{Platform: "custom", Kind: "synthalt", PluginIDs: []string{"synth-alt-cn"}}, "synthalt"); got != "synth-alt-cn" {
+		t.Fatalf("resolvePluginID attached-plugin match = %q, want synth-alt-cn", got)
 	}
 }

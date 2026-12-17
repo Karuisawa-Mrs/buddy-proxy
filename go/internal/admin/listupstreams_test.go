@@ -43,7 +43,7 @@ func TestListUpstreamsCarriesPlatformLabelAndHeaders(t *testing.T) {
 	// 模拟客户端行：同款 headers 落盘，但 List 不应报出来。
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
 		ID: "sim-one", Label: "模拟平台", BaseURL: "",
-		Models: emptyModelsJSON(), TraitsFromCommon: true, Kind: "minimax",
+		Models: emptyModelsJSON(), TraitsFromCommon: true, Kind: "synthfwd",
 		Headers: string(headersJSON), CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("建模拟行: %v", err)

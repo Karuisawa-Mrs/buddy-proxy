@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -14,26 +15,42 @@ import (
 
 // TestListUpstreamsFillsPluginLoginCredentialQuotaAndState pins the platform
 // page view for a platform whose login is a plugin loginFlow and whose inference
-// credential is an api_key (opencode-go): the account view must carry the
-// plugin login session credential, the account/platform quota snapshot and the
-// derived platform state instead of the zero values the panel rendered.
+// credential is an api_key: the account view must carry the plugin login
+// session credential, the account/platform quota snapshot and the derived
+// platform state instead of the zero values the panel rendered.
 func TestListUpstreamsFillsPluginLoginCredentialQuotaAndState(t *testing.T) {
-	st, ctx := openHealthTestStore(t)
-	host := newLoginTestHost(t, "opencode-go", pluginrt.HostOptions{})
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	host := newSynthHost(t, []synthPluginSpec{{
+		ID: "synth-login", Kind: "synthlogin", Label: "Synth Login", Login: "device",
+		Quota: &pluginrt.QuotaManifest{
+			ID:       "synth-console",
+			BaseURLs: []string{"https://synth-infer.example/v1"},
+			Label:    "Synth Console",
+		},
+		Body: synthQuotaBody,
+	}}, pluginrt.HostOptions{})
 	now := time.Now()
 
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
-		ID: "opencode-go", Label: "OpenCode Go",
-		BaseURL: "https://opencode.ai/inference/go/openai/v1",
+		ID: "synth-plat", Label: "Synth Login",
+		BaseURL: "https://synth-infer.example/v1",
 		Kind:    "responses", Models: "[]",
-		PluginIDs: []string{"opencode-go"},
+		PluginIDs: []string{"synth-login"},
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("insert platform: %v", err)
 	}
 	if err := st.UpsertProvider(ctx, store.ProviderRow{
-		ID: "og1", Platform: "opencode-go", Kind: "responses",
-		Alias: "OpenCode Go", Enabled: true, Weight: 1,
+		ID: "og1", Platform: "synth-plat", Kind: "responses",
+		Alias: "Synth Login", Enabled: true, Weight: 1,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("upsert provider: %v", err)
@@ -57,19 +74,19 @@ func TestListUpstreamsFillsPluginLoginCredentialQuotaAndState(t *testing.T) {
 	}
 	var up *adminv1.Upstream
 	for _, item := range resp.Msg.GetUpstreams() {
-		if item.GetId() == "opencode-go" {
+		if item.GetId() == "synth-plat" {
 			up = item
 			break
 		}
 	}
 	if up == nil {
-		t.Fatal("ListUpstreams did not return opencode-go")
+		t.Fatal("ListUpstreams did not return synth-plat")
 	}
 	if up.GetState() != adminv1.UpstreamState_UPSTREAM_STATE_READY {
 		t.Fatalf("upstream state = %v, want READY", up.GetState())
 	}
-	if up.GetQuotaPluginId() != "opencode-go-console" || up.GetQuotaPluginLabel() != "OpenCode Go" {
-		t.Fatalf("quota plugin = %q/%q, want opencode-go-console/OpenCode Go", up.GetQuotaPluginId(), up.GetQuotaPluginLabel())
+	if up.GetQuotaPluginId() != "synth-console" || up.GetQuotaPluginLabel() != "Synth Console" {
+		t.Fatalf("quota plugin = %q/%q, want synth-console/Synth Console", up.GetQuotaPluginId(), up.GetQuotaPluginLabel())
 	}
 	if up.GetQuota().GetBalance().GetAvailable() != 120 {
 		t.Fatalf("platform quota available = %v, want 120", up.GetQuota().GetBalance().GetAvailable())

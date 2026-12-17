@@ -11,7 +11,7 @@ import (
 	"agentfacade/internal/store"
 )
 
-// setupModelsStore opens a migrated store with one minimax platform and one
+// setupModelsStore opens a migrated store with one plat-1 platform and one
 // enabled account carrying a live session secret (HasCred true through the
 // real credential face).
 func setupModelsStore(t *testing.T) *store.Store {
@@ -27,18 +27,18 @@ func setupModelsStore(t *testing.T) *store.Store {
 	}
 	now := time.Now()
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
-		ID: "minimax", Label: "MiniMax", Kind: "minimax",
+		ID: "plat-1", Label: "Platform", Kind: "openai",
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("insert platform: %v", err)
 	}
 	if err := st.UpsertProvider(ctx, store.ProviderRow{
-		ID: "acct-1", Platform: "minimax", Alias: "acct-1", Enabled: true,
+		ID: "acct-1", Platform: "plat-1", Alias: "acct-1", Enabled: true,
 		Weight: 1, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("upsert provider: %v", err)
 	}
-	if err := st.UpsertSecret(ctx, "session:provider:acct-1", "session", `{"accessToken":"t"}`); err != nil {
+	if err := st.UpsertSecret(ctx, "key:provider:acct-1:key", "key", `{"apiKey":"t"}`); err != nil {
 		t.Fatalf("upsert session secret: %v", err)
 	}
 	return st
@@ -71,7 +71,7 @@ func TestAvailabilityOutOfCreditsFromSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("availabilityResolver: %v", err)
 	}
-	g := availOf("minimax")
+	g := availOf("plat-1")
 	if !g.Exists || !g.HasEnabled || !g.HasCred {
 		t.Fatalf("平台面应齐（存在/启用/有凭据）：%+v", g)
 	}
@@ -81,7 +81,7 @@ func TestAvailabilityOutOfCreditsFromSnapshot(t *testing.T) {
 	if g.usable() {
 		t.Fatal("额度用尽的平台不该 usable")
 	}
-	row := store.AggregateTargetRow{Group: "minimax", UpstreamModel: "glm-5.3", Enabled: true}
+	row := store.AggregateTargetRow{Group: "plat-1", UpstreamModel: "glm-5.3", Enabled: true}
 	if b := targetBlockerOf(row, g); b != adminv1.UnpublishedReason_UNPUBLISHED_REASON_UNSPECIFIED {
 		t.Fatalf("额度用尽不摘模型（TS targetBlocker 语义），应 UNSPECIFIED，实 %v", b)
 	}
@@ -103,7 +103,7 @@ func TestAvailabilityHealthySnapshotStaysUsable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("availabilityResolver: %v", err)
 	}
-	g := availOf("minimax")
+	g := availOf("plat-1")
 	if g.OutOfCredits {
 		t.Fatal("ok 快照不该判用尽")
 	}
@@ -125,7 +125,7 @@ func TestPublishedTargetBlockerOutOfCredits(t *testing.T) {
 	}
 	m := store.AggregateModelRow{
 		ID: "m1", DisplayName: "m1", Enabled: true, Strategy: "fallback",
-		Targets: []store.AggregateTargetRow{{Group: "minimax", UpstreamModel: "glm-5.3", Enabled: true}},
+		Targets: []store.AggregateTargetRow{{Group: "plat-1", UpstreamModel: "glm-5.3", Enabled: true}},
 	}
 	out := svc.publishedToProto(context.Background(), nil, m, nil, nil, availOf)
 	if !out.Published {
@@ -269,8 +269,8 @@ func TestPluginCatalogModelsBillingWiring(t *testing.T) {
 	// reply the hook returns by standing in for the caller.
 	caller := &fakeModelsPlugins{reply: raw}
 	svc.deps.Plugins = caller
-	row := store.ProviderRow{ID: "acct-1", Platform: "minimax", Kind: "minimax"}
-	models := svc.pluginCatalogModels(context.Background(), "minimax", row)
+	row := store.ProviderRow{ID: "acct-1", Platform: "plat-1", Kind: "plat-1"}
+	models := svc.pluginCatalogModels(context.Background(), "plat-1", row)
 	if len(models) != 2 {
 		t.Fatalf("应解析出两个模型：%+v", models)
 	}
@@ -302,7 +302,7 @@ type fakeModelsPlugins struct {
 
 func (f *fakeModelsPlugins) List() []pluginrt.Plugin {
 	return []pluginrt.Plugin{{
-		Manifest: pluginrt.Manifest{ID: "minimax", Kind: "minimax"},
+		Manifest: pluginrt.Manifest{ID: "plat-1", Kind: "plat-1"},
 		State:    pluginrt.StateActive,
 	}}
 }

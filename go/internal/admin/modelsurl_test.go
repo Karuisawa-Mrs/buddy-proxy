@@ -51,7 +51,7 @@ func seedModelsURLService(t *testing.T) (*service, *store.Store) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	svc := &service{deps: Server{Token: "test", Providers: st, Plugins: realPluginLister(t)}}
+	svc := &service{deps: Server{Token: "test", Providers: st, Plugins: syntheticPluginLister(t)}}
 	return svc, st
 }
 
@@ -276,16 +276,16 @@ func TestModelsURLValidation(t *testing.T) {
 func TestSimulatedIgnoresModelsURL(t *testing.T) {
 	svc, st := seedModelsURLService(t)
 	ctx := context.Background()
-	// minimax 是预置模拟 kind，preset id = minimax。
+	// synth-fwd is a synthetic preset plugin kind; preset id = synth-fwd.
 	if _, err := svc.AddPlatform(ctx, connect.NewRequest(&adminv1.AddPlatformRequest{
-		Id: "minimax", Label: "MiniMax", Kind: "minimax",
+		Id: "synth-fwd", Label: "Synth Forward", Kind: "synthfwd",
 		ModelsUrl: "https://example.com/catalog",
 	})); err != nil {
 		t.Fatalf("AddPlatform(simulated): %v", err)
 	}
-	row, found, err := st.GetPlatformFull(ctx, "minimax")
+	row, found, err := st.GetPlatformFull(ctx, "synth-fwd")
 	if err != nil || !found {
-		t.Fatalf("minimax 预置行应存在: found=%v err=%v", found, err)
+		t.Fatalf("synth-fwd 预置行应存在: found=%v err=%v", found, err)
 	}
 	if row.ModelsURL != "" {
 		t.Fatalf("模拟端应忽略 models_url（恒空），实 %q", row.ModelsURL)

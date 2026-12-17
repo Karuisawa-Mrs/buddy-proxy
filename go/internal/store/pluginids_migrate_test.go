@@ -28,7 +28,7 @@ func TestMigrateLegacyPluginIDToArray(t *testing.T) {
 		  traits_from_common INTEGER NOT NULL DEFAULT 1, kind TEXT NOT NULL DEFAULT 'openai',
 		  region TEXT NOT NULL DEFAULT '', headers TEXT NOT NULL DEFAULT '[]',
 		  plugin_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
-		"INSERT INTO platform (id,label,base_url,plugin_id,created_at,updated_at) VALUES ('minimax','MiniMax','','minimax',1,1)",
+		"INSERT INTO platform (id,label,base_url,plugin_id,created_at,updated_at) VALUES ('synth-legacy','Legacy Plugin','','synth-legacy',1,1)",
 		"INSERT INTO platform (id,label,base_url,plugin_id,created_at,updated_at) VALUES ('mine','Mine','https://example.com/v1','',1,1)",
 	}
 	for _, s := range legacyStmts {
@@ -53,12 +53,12 @@ func TestMigrateLegacyPluginIDToArray(t *testing.T) {
 		t.Fatalf("Migrate(2nd): %v", err)
 	}
 
-	mm, found, err := st.GetPlatformFull(ctx, "minimax")
+	mm, found, err := st.GetPlatformFull(ctx, "synth-legacy")
 	if err != nil || !found {
-		t.Fatalf("minimax 行应存在: found=%v err=%v", found, err)
+		t.Fatalf("synth-legacy 行应存在: found=%v err=%v", found, err)
 	}
-	if !slices.Equal(mm.PluginIDs, []string{"minimax"}) {
-		t.Fatalf("旧值 minimax 应包成单元素数组，实 %v", mm.PluginIDs)
+	if !slices.Equal(mm.PluginIDs, []string{"synth-legacy"}) {
+		t.Fatalf("旧值 synth-legacy 应包成单元素数组，实 %v", mm.PluginIDs)
 	}
 	mine, found, err := st.GetPlatformFull(ctx, "mine")
 	if err != nil || !found {

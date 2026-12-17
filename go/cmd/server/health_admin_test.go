@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,22 +66,35 @@ func TestHealthAdminAdapterProductionWiring(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save aggregate model: %v", err)
 	}
-	// qoder is benefits-bearing: when enabled, /health benefits.enabled is true.
+	// A synthetic benefits plugin (manifest kind benefitkind) makes the
+	// manifest-driven benefits check true when the platform is enabled.
+	pluginRoot := t.TempDir()
+	pluginDir := filepath.Join(pluginRoot, "synth-benefits")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir synthetic plugin: %v", err)
+	}
+	const benefitsPluginJS = `
+export const manifest = { id: "synth-benefits", api: "^1", kind: "benefitkind", label: "Synth Benefits" };
+export async function benefits() { return { upstream: "", ok: true, credits: 0, report: [], at: "2026-01-02T03:04:05Z" }; }
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "index.js"), []byte(benefitsPluginJS), 0o644); err != nil {
+		t.Fatalf("write synthetic plugin: %v", err)
+	}
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
-		ID: "qoder-cn", Label: "Qoder", Kind: "qoder", CreatedAt: now, UpdatedAt: now,
+		ID: "synth-benefits", Label: "Synth Benefits", Kind: "benefitkind", CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
-		t.Fatalf("insert qoder platform: %v", err)
+		t.Fatalf("insert benefits platform: %v", err)
 	}
 	if err := st.UpsertProvider(ctx, store.ProviderRow{
-		ID: "q1", Platform: "qoder-cn", Alias: "q变成", Enabled: true, Weight: 1,
+		ID: "q1", Platform: "synth-benefits", Alias: "benefit-acct", Enabled: true, Weight: 1,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
-		t.Fatalf("upsert qoder provider: %v", err)
+		t.Fatalf("upsert benefits provider: %v", err)
 	}
 
-	host := pluginrt.NewHost([]string{"../../../plugins"}, pluginrt.HostOptions{})
+	host := pluginrt.NewHost([]string{pluginRoot}, pluginrt.HostOptions{})
 	if err := host.Scan(ctx); err != nil {
-		t.Fatalf("scan plugins: %v", err)
+		t.Fatalf("scan synthetic plugins: %v", err)
 	}
 	svc := admin.NewService(admin.Server{Providers: st, Plugins: host})
 	srv := &httpapi.Server{
@@ -141,7 +156,7 @@ func TestHealthAdminAdapterProductionWiring(t *testing.T) {
 	}
 	benefits, ok := m["benefits"].(map[string]any)
 	if !ok || benefits["enabled"] != true {
-		t.Fatalf("benefits = %v, want enabled true (qoder benefits kind)", m["benefits"])
+		t.Fatalf("benefits = %v, want enabled true (synthetic benefits manifest)", m["benefits"])
 	}
 	if m["auth"] != "public" {
 		t.Fatalf("auth = %v, want public", m["auth"])

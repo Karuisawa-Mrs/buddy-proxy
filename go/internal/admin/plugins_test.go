@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -16,34 +17,205 @@ import (
 	"agentfacade/internal/store"
 )
 
-// 插件启停统一（设计 §2.3/§6）：冷启动全 off 识别即编、ACTIVE 播种并重启
-// 保持、OFF 后选路拒绝、能力面按导出名归一。夹具直接扫仓库 plugins/ 真插件。
+// Synthetic plugin fixtures for host-side admin contract tests. Every test
+// plugin is a minimal index.js written into t.TempDir(); no test loads a real
+// plugin directory.
 
-func realPluginsDir(t *testing.T) string {
-	t.Helper()
-	dir := filepath.Join("..", "..", "..", "plugins")
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		t.Fatalf("abs plugins dir: %v", err)
-	}
-	return abs
+type synthPluginSpec struct {
+	ID             string
+	Kind           string
+	Label          string
+	Login          string
+	InferWith      string
+	DefaultBaseURL string
+	Regions        []string
+	Policies       []string
+	AllowedHosts   []string
+	Quota          *pluginrt.QuotaManifest
+	Body           string
 }
 
-// realPluginLister scans the repo's real plugins for tests that need the
-// manifest truth (kinds, inferWith, capabilities) without wiring a full
-// plugin table.
-func realPluginLister(t *testing.T) *pluginrt.Host {
+func (s synthPluginSpec) source() string {
+	m := map[string]any{"id": s.ID, "api": "^1"}
+	if s.Kind != "" {
+		m["kind"] = s.Kind
+	}
+	if s.Label != "" {
+		m["label"] = s.Label
+	}
+	if s.Login != "" {
+		m["login"] = s.Login
+	}
+	if s.InferWith != "" {
+		m["inferWith"] = s.InferWith
+	}
+	if s.DefaultBaseURL != "" {
+		m["defaultBaseUrl"] = s.DefaultBaseURL
+	}
+	if len(s.Regions) > 0 {
+		m["regions"] = s.Regions
+	}
+	if len(s.Policies) > 0 {
+		m["policies"] = s.Policies
+	}
+	if len(s.AllowedHosts) > 0 {
+		m["allowedHosts"] = s.AllowedHosts
+	}
+	if s.Quota != nil {
+		m["quota"] = s.Quota
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	return "export const manifest = " + string(raw) + ";\n" + s.Body
+}
+
+func writeSynthPlugin(t *testing.T, root, id, src string) string {
 	t.Helper()
-	host := pluginrt.NewHost([]string{realPluginsDir(t)}, pluginrt.HostOptions{
-		PluginStates: map[string]pluginrt.State{},
-	})
+	dir := filepath.Join(root, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir synthetic plugin %s: %v", id, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.js"), []byte(src), 0o644); err != nil {
+		t.Fatalf("write synthetic plugin %s: %v", id, err)
+	}
+	return dir
+}
+
+func synthPluginsRoot(t *testing.T, specs []synthPluginSpec) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, spec := range specs {
+		writeSynthPlugin(t, root, spec.ID, spec.source())
+	}
+	return root
+}
+
+func newSynthHostFromRoot(t *testing.T, root string, opts pluginrt.HostOptions) *pluginrt.Host {
+	t.Helper()
+	host := pluginrt.NewHost([]string{root}, opts)
 	if err := host.Scan(context.Background()); err != nil {
-		t.Fatalf("scan real plugins: %v", err)
+		t.Fatalf("scan synthetic plugins: %v", err)
+	}
+	for _, p := range host.List() {
+		if p.State == pluginrt.StateFailed {
+			t.Fatalf("synthetic plugin %s failed to load: %v", p.Manifest.ID, p.Err)
+		}
 	}
 	return host
 }
 
-// seedPluginTable 装配步骤①②③的本地复刻：开库、Host 扫真实插件、登记行、
+func newSynthHost(t *testing.T, specs []synthPluginSpec, opts pluginrt.HostOptions) *pluginrt.Host {
+	t.Helper()
+	return newSynthHostFromRoot(t, synthPluginsRoot(t, specs), opts)
+}
+
+func synthRootOfHost(t *testing.T, host *pluginrt.Host) string {
+	t.Helper()
+	list := host.List()
+	if len(list) == 0 {
+		t.Fatal("host has no synthetic plugins")
+	}
+	return filepath.Dir(list[0].Path)
+}
+
+const synthForwardBody = `export async function forward(req, emit) {
+  emit({ Kind: 1, Text: "synth-fwd" });
+  return { status: 200 };
+}
+`
+
+const synthQuotaBody = `
+export async function quotaProbe(accountRef) {
+  return { state: "ok", message: "ok", views: [], recoverAt: null };
+}
+
+export const loginFlow = {
+  method: "device",
+  async begin() {
+    return { method: "device", expiresAtMs: host.now() + 60000, state: { ticket: "synth-ticket" } };
+  },
+  async poll() {
+    return { state: "pending" };
+  },
+  async commit(hostArg, ctx) {
+    return "session:provider:" + ((ctx && ctx.accountId) || "acct");
+  },
+};
+`
+
+func synthForwardSpec() synthPluginSpec {
+	return synthPluginSpec{
+		ID:             "synth-fwd",
+		Kind:           "synthfwd",
+		Label:          "Synth Forward",
+		Login:          "key",
+		DefaultBaseURL: "https://synth-fwd.example/v1",
+		Body:           synthForwardBody,
+	}
+}
+
+func synthQuotaSpec() synthPluginSpec {
+	return synthPluginSpec{
+		ID:             "synth-quota",
+		Kind:           "synthquota",
+		Label:          "Synth Quota",
+		Login:          "device",
+		DefaultBaseURL: "https://synth-quota.example/v1",
+		Quota: &pluginrt.QuotaManifest{
+			ID:       "synth-quota-console",
+			BaseURLs: []string{"https://synth-quota.example/v1"},
+			Label:    "Synth Quota",
+			Fields:   []json.RawMessage{json.RawMessage(`{"name":"cookie","label":"门户 Cookie","secret":true}`)},
+		},
+		Body: synthQuotaBody,
+	}
+}
+
+func synthRegionalSpecs() []synthPluginSpec {
+	mk := func(id, kind, label, region, base string) synthPluginSpec {
+		return synthPluginSpec{
+			ID: id, Kind: kind, Label: label,
+			Regions: []string{region}, Policies: []string{"single", "fallback"},
+			DefaultBaseURL: base, Body: synthForwardBody,
+		}
+	}
+	return []synthPluginSpec{
+		mk("synth-region-global", "synthregion", "Synth Region", "global", "https://global.synth-region.example/v1"),
+		mk("synth-region-cn", "synthregion", "Synth Region CN", "cn", "https://cn.synth-region.example/v1"),
+		mk("synth-alt-global", "synthalt", "Synth Alt", "global", "https://global.synth-alt.example/v1"),
+		mk("synth-alt-cn", "synthalt", "Synth Alt CN", "cn", "https://cn.synth-alt.example/v1"),
+	}
+}
+
+func seedPluginSpecs() []synthPluginSpec {
+	specs := []synthPluginSpec{synthForwardSpec(), synthQuotaSpec()}
+	return append(specs, synthRegionalSpecs()...)
+}
+
+const synthBenefitsBody = `export async function benefits(args) {
+  return { upstream: (args && args.accountId) || "", ok: true, credits: 0, report: [], at: "2026-01-02T03:04:05Z" };
+}
+`
+
+func synthBenefitsSpecs() []synthPluginSpec {
+	return []synthPluginSpec{
+		{ID: "synth-benefits", Kind: "benefitkind", Label: "Synth Benefits", Login: "key", Body: synthBenefitsBody},
+		{ID: "synth-benefits2", Kind: "benefitkind2", Label: "Synth Benefits 2", Login: "key", Body: synthBenefitsBody},
+	}
+}
+
+// syntheticPluginLister returns a real Host over synthetic plugins for admin
+// faces that only need manifest/capability truth (benefits, kinds, presets).
+func syntheticPluginLister(t *testing.T) *pluginrt.Host {
+	t.Helper()
+	specs := []synthPluginSpec{synthForwardSpec(), synthQuotaSpec()}
+	specs = append(specs, synthBenefitsSpecs()...)
+	return newSynthHost(t, specs, pluginrt.HostOptions{})
+}
+
+// seedPluginTable 装配步骤①②③的本地复刻：开库、Host 扫合成插件、登记行、
 // 按表态分登记态（表空 → 全 off）。返回 service 面与 Host。
 func seedPluginTable(t *testing.T) (*service, *pluginrt.Host, *store.Store) {
 	t.Helper()
@@ -56,12 +228,10 @@ func seedPluginTable(t *testing.T) (*service, *pluginrt.Host, *store.Store) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	host := pluginrt.NewHost([]string{realPluginsDir(t)}, pluginrt.HostOptions{
+	root := synthPluginsRoot(t, seedPluginSpecs())
+	host := newSynthHostFromRoot(t, root, pluginrt.HostOptions{
 		PluginStates: map[string]pluginrt.State{},
 	})
-	if err := host.Scan(ctx); err != nil {
-		t.Fatalf("Scan: %v", err)
-	}
 	now := time.Now()
 	for _, pl := range host.List() {
 		mb, _ := json.Marshal(pl.Manifest)
@@ -106,8 +276,7 @@ func hasCap(p *adminv1.Plugin, cap adminv1.PluginCapability) bool {
 func TestListPluginsColdStartAllOff(t *testing.T) {
 	svc, host, _ := seedPluginTable(t)
 	plugins := listPlugins(t, svc)
-	// 回的集合恰为扫描到的插件目录全集（host.List()）——数量不写死，
-	// 加新插件不改本断言；漏一家或多一家这里对账。
+	// 回的集合恰为扫描到的插件目录全集（host.List()）——数量不写死。
 	wantIDs := []string{}
 	for _, pl := range host.List() {
 		wantIDs = append(wantIDs, pl.Manifest.ID)
@@ -127,39 +296,35 @@ func TestListPluginsColdStartAllOff(t *testing.T) {
 		}
 	}
 	// 识别即编：off 插件能力枚举可读。
-	mm := pluginByID(plugins, "minimax")
-	if mm == nil {
-		t.Fatal("缺 minimax")
+	fwd := pluginByID(plugins, "synth-fwd")
+	if fwd == nil {
+		t.Fatal("缺 synth-fwd")
 	}
-	if !hasCap(mm, adminv1.PluginCapability_PLUGIN_CAPABILITY_FORWARD) {
-		t.Fatal("minimax 应含 FORWARD（导出 forward/forwardStream）")
+	if !hasCap(fwd, adminv1.PluginCapability_PLUGIN_CAPABILITY_FORWARD) {
+		t.Fatal("synth-fwd 应含 FORWARD（导出 forward）")
 	}
-	// minimax 导出 health（模拟端快照格）：设计 ﾧ4 起 CapQuota 只认 quotaProbe，
-	// health 退役中（四家模拟端 health→quotaProbe 归插件单），故此处不再断言 QUOTA；
-	// 开放平台五家（tokenrhythm 等）已导出 quotaProbe，其 QUOTA 断言见 opencode-go 段。
-	_ = mm
-	// opencode-go：额度插件（QUOTA+LOGIN，无 FORWARD——推理走 kind 直通）。
-	og := pluginByID(plugins, "opencode-go")
-	if og == nil {
-		t.Fatal("缺 opencode-go")
+	// 合成额度插件导出 quotaProbe + loginFlow：QUOTA+LOGIN，无 FORWARD。
+	q := pluginByID(plugins, "synth-quota")
+	if q == nil {
+		t.Fatal("缺 synth-quota")
 	}
-	if !hasCap(og, adminv1.PluginCapability_PLUGIN_CAPABILITY_QUOTA) {
-		t.Fatal("opencode-go 应含 QUOTA")
+	if !hasCap(q, adminv1.PluginCapability_PLUGIN_CAPABILITY_QUOTA) {
+		t.Fatal("synth-quota 应含 QUOTA")
 	}
-	if !hasCap(og, adminv1.PluginCapability_PLUGIN_CAPABILITY_LOGIN) {
-		t.Fatal("opencode-go 应含 LOGIN（OAuth 登录面）")
+	if !hasCap(q, adminv1.PluginCapability_PLUGIN_CAPABILITY_LOGIN) {
+		t.Fatal("synth-quota 应含 LOGIN（loginFlow 导出）")
 	}
-	if hasCap(og, adminv1.PluginCapability_PLUGIN_CAPABILITY_FORWARD) {
-		t.Fatal("opencode-go 不应含 FORWARD（推理不经插件）")
+	if hasCap(q, adminv1.PluginCapability_PLUGIN_CAPABILITY_FORWARD) {
+		t.Fatal("synth-quota 不应含 FORWARD（未导出 forward/forwardStream）")
 	}
-	if st, ok := host.PluginStateOf("minimax"); !ok || st != pluginrt.StateOff {
+	if st, ok := host.PluginStateOf("synth-fwd"); !ok || st != pluginrt.StateOff {
 		t.Fatalf("Host 登记态应为 off，实 %q", st)
 	}
-	if !host.HasHook("minimax", "forward") {
+	if !host.HasHook("synth-fwd", "forward") {
 		t.Fatal("off 插件的导出面仍可读（能力面）——HasHook 应为真")
 	}
-	// 选路拒绝：off 的 minimax 不走插件路。
-	tgt := pipeline.Target{PluginID: "minimax"}
+	// 选路拒绝：off 的 forward 插件不走插件路。
+	tgt := pipeline.Target{PluginID: "synth-fwd"}
 	if tgt.UsePlugin(host) {
 		t.Fatal("StateOff 插件不应被 UsePlugin 选中")
 	}
@@ -172,31 +337,31 @@ func TestSetPluginStateActiveSeedsAndSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 
 	resp, err := svc.SetPluginState(ctx, connect.NewRequest(&adminv1.SetPluginStateRequest{
-		PluginId: "minimax", State: adminv1.PluginState_PLUGIN_STATE_ACTIVE,
+		PluginId: "synth-fwd", State: adminv1.PluginState_PLUGIN_STATE_ACTIVE,
 	}))
 	if err != nil {
 		t.Fatalf("SetPluginState ACTIVE: %v", err)
 	}
 	if !resp.Msg.GetOk() {
-		t.Fatalf("启用 minimax 应 ok，message=%q", resp.Msg.GetMessage())
+		t.Fatalf("启用 synth-fwd 应 ok，message=%q", resp.Msg.GetMessage())
 	}
-	// 播种断言：platform 表 minimax 行 plugin_ids 含插件 id。
-	row, found, err := st.GetPlatformFull(ctx, "minimax")
+	// 播种断言：platform 表 synth-fwd 行 plugin_ids 含插件 id。
+	row, found, err := st.GetPlatformFull(ctx, "synth-fwd")
 	if err != nil || !found {
-		t.Fatalf("minimax 平台行应已播种: found=%v err=%v", found, err)
+		t.Fatalf("synth-fwd 平台行应已播种: found=%v err=%v", found, err)
 	}
-	if !slices.Contains(row.PluginIDs, "minimax") {
-		t.Fatalf("播种行 plugin_ids 应含 minimax，实 %v", row.PluginIDs)
+	if !slices.Contains(row.PluginIDs, "synth-fwd") {
+		t.Fatalf("播种行 plugin_ids 应含 synth-fwd，实 %v", row.PluginIDs)
 	}
 	// 登记态同步：Host 已转 active，选路放行。
-	if state, _ := host.PluginStateOf("minimax"); state != pluginrt.StateActive {
+	if state, _ := host.PluginStateOf("synth-fwd"); state != pluginrt.StateActive {
 		t.Fatalf("启用后登记态应为 active，实 %q", state)
 	}
-	if !(pipeline.Target{PluginID: "minimax"}).UsePlugin(host) {
-		t.Fatal("active 的 minimax 应被 UsePlugin 选中")
+	if !(pipeline.Target{PluginID: "synth-fwd"}).UsePlugin(host) {
+		t.Fatal("active 的 synth-fwd 应被 UsePlugin 选中")
 	}
 
-	// 重启保持：新 Host 按表 state 装配，minimax 仍 active。
+	// 重启保持：新 Host 按表 state 装配，synth-fwd 仍 active。
 	states := map[string]pluginrt.State{}
 	rows, err := st.ListPlugins(ctx)
 	if err != nil {
@@ -205,65 +370,71 @@ func TestSetPluginStateActiveSeedsAndSurvivesRestart(t *testing.T) {
 	for _, r := range rows {
 		states[r.ID] = pluginrt.State(r.State)
 	}
-	if states["minimax"] != pluginrt.StateActive {
-		t.Fatalf("表 state 应为 active，实 %q", states["minimax"])
+	if states["synth-fwd"] != pluginrt.StateActive {
+		t.Fatalf("表 state 应为 active，实 %q", states["synth-fwd"])
 	}
-	host2 := pluginrt.NewHost([]string{realPluginsDir(t)}, pluginrt.HostOptions{PluginStates: states})
-	if err := host2.Scan(ctx); err != nil {
-		t.Fatalf("重启 Scan: %v", err)
+	root := synthRootOfHost(t, host)
+	host2 := newSynthHostFromRoot(t, root, pluginrt.HostOptions{PluginStates: states})
+	if state, _ := host2.PluginStateOf("synth-fwd"); state != pluginrt.StateActive {
+		t.Fatalf("重启后 synth-fwd 登记态应保持 active，实 %q", state)
 	}
-	if state, _ := host2.PluginStateOf("minimax"); state != pluginrt.StateActive {
-		t.Fatalf("重启后 minimax 登记态应保持 active，实 %q", state)
-	}
-	if state, _ := host2.PluginStateOf("tokenrhythm"); state != pluginrt.StateOff {
-		t.Fatalf("重启后未启用的 tokenrhythm 应为 off，实 %q", state)
+	if state, _ := host2.PluginStateOf("synth-quota"); state != pluginrt.StateOff {
+		t.Fatalf("重启后未启用的 synth-quota 应为 off，实 %q", state)
 	}
 
 	// OFF：写库 + 摘登记，平台行保留，选路拒绝。
 	resp, err = svc.SetPluginState(ctx, connect.NewRequest(&adminv1.SetPluginStateRequest{
-		PluginId: "minimax", State: adminv1.PluginState_PLUGIN_STATE_OFF,
+		PluginId: "synth-fwd", State: adminv1.PluginState_PLUGIN_STATE_OFF,
 	}))
 	if err != nil || !resp.Msg.GetOk() {
-		t.Fatalf("停用 minimax 应 ok: msg=%q err=%v", resp.Msg.GetMessage(), err)
+		t.Fatalf("停用 synth-fwd 应 ok: msg=%q err=%v", resp.Msg.GetMessage(), err)
 	}
-	if state, _ := host.PluginStateOf("minimax"); state != pluginrt.StateOff {
+	if state, _ := host.PluginStateOf("synth-fwd"); state != pluginrt.StateOff {
 		t.Fatalf("停用后登记态应为 off，实 %q", state)
 	}
-	if (pipeline.Target{PluginID: "minimax"}).UsePlugin(host) {
-		t.Fatal("OFF 后 minimax 不应被 UsePlugin 选中")
+	if (pipeline.Target{PluginID: "synth-fwd"}).UsePlugin(host) {
+		t.Fatal("OFF 后 synth-fwd 不应被 UsePlugin 选中")
 	}
-	if _, found, _ := st.GetPlatformFull(ctx, "minimax"); !found {
-		t.Fatal("停用不删平台行：minimax 行应仍在库里")
+	if _, found, _ := st.GetPlatformFull(ctx, "synth-fwd"); !found {
+		t.Fatal("停用不删平台行：synth-fwd 行应仍在库里")
 	}
 	// 后端全量返回：ListUpstreams 仍能看到该行（带 plugin_ids）。
 	ups, err := svc.ListUpstreams(ctx, connect.NewRequest(&adminv1.ListUpstreamsRequest{}))
 	if err != nil {
 		t.Fatalf("ListUpstreams: %v", err)
 	}
-	_ = ups
+	if len(ups.Msg.GetUpstreams()) == 0 {
+		t.Fatal("ListUpstreams 应仍返回已播种的平台行")
+	}
 }
 
-// TestTokenrhythmFieldsMatchManifest: 枚举启用后的 fields 与 manifest
-// Quota.Fields 解出一致。tokenrhythm 的 fields 原生为空数组（TS 时代口径），
-// 设计稿 §6 的「fields 非空」与现行 manifest 矛盾，这里按事实钉住一致性。
-func TestTokenrhythmFieldsMatchManifest(t *testing.T) {
+// TestQuotaPluginFieldsMatchManifest: 启用后的 fields 与 manifest Quota.Fields
+// 解出一致（manifest 是唯一真值）。
+func TestQuotaPluginFieldsMatchManifest(t *testing.T) {
 	svc, _, _ := seedPluginTable(t)
 	ctx := context.Background()
 	resp, err := svc.SetPluginState(ctx, connect.NewRequest(&adminv1.SetPluginStateRequest{
-		PluginId: "tokenrhythm", State: adminv1.PluginState_PLUGIN_STATE_ACTIVE,
+		PluginId: "synth-quota", State: adminv1.PluginState_PLUGIN_STATE_ACTIVE,
 	}))
 	if err != nil || !resp.Msg.GetOk() {
-		t.Fatalf("启用 tokenrhythm 应 ok，err=%v msg=%q", err, resp.Msg.GetMessage())
+		t.Fatalf("启用 synth-quota 应 ok，err=%v msg=%q", err, resp.Msg.GetMessage())
 	}
-	p := pluginByID(listPlugins(t, svc), "tokenrhythm")
+	p := pluginByID(listPlugins(t, svc), "synth-quota")
 	if p == nil {
-		t.Fatal("缺 tokenrhythm")
+		t.Fatal("缺 synth-quota")
 	}
 	if !hasCap(p, adminv1.PluginCapability_PLUGIN_CAPABILITY_QUOTA) {
-		t.Fatal("tokenrhythm 应含 QUOTA（导出 quotaProbe）")
+		t.Fatal("synth-quota 应含 QUOTA（导出 quotaProbe）")
 	}
-	if len(p.GetFields()) != 0 {
-		t.Fatalf("tokenrhythm fields 应与现行 manifest [] 一致（0 格），实 %d 格", len(p.GetFields()))
+	wantFields := synthQuotaSpec().Quota.Fields
+	if len(p.GetFields()) != len(wantFields) {
+		t.Fatalf("synth-quota fields 应与 manifest 一致（%d 格），实 %d 格", len(wantFields), len(p.GetFields()))
+	}
+	if len(p.GetFields()) == 1 {
+		f := p.GetFields()[0]
+		if f.GetName() != "cookie" || f.GetLabel() != "门户 Cookie" || !f.GetSecret() {
+			t.Fatalf("synth-quota field = %+v, want cookie/门户 Cookie/secret", f)
+		}
 	}
 }
 

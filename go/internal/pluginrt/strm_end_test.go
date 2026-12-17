@@ -11,7 +11,7 @@ import (
 )
 
 // TestCallStreamOnStreamEndFlushesHeld: body EOF 触发 onStreamEnd 收尾信号面，
-// 插件 held 的尾巴在流结束前补出（zcode 流式重写器三缺口之一）。
+// 插件 held 的尾巴在流结束前补出（流式重写器收尾信号面）。
 
 const endPluginSrc = `
 export const manifest = { id: "endtest", api: "^1", kind: "endtest", label: "EndTest", login: "key" };
