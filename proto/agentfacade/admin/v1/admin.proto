@@ -481,6 +481,9 @@ message Credential {
   int64 last_ok_at = 11;
   string last_error = 12;
   int64 updated_at = 13;
+  // 这条凭据是不是这个账号用来发推理请求的那一条。只有它为真时，面板才会
+  // 在这条凭据行上显示「测试」按钮。
+  bool inference = 14;
 }
 
 message ListCredentialsRequest {
@@ -501,6 +504,37 @@ message TestCredentialResponse {
   string message = 2;
   // Unix 毫秒。
   int64 checked_at = 3;
+}
+
+
+// 用指定账号的推理凭据真实发一次很短的推理请求，验证这条链路能不能用。
+// 与 TestCredential 的「凭据自检」不是一回事：这里打的是推理端点，而且必须
+// 指定一个模型。
+message TestAccountInferenceRequest {
+  // 必须是该账号的推理凭据（Credential.inference 为真）。
+  string credential_id = 1;
+  // 用户选的模型 id。
+  string model = 2;
+  // 用户定制的 prompt。空串时按 "short reply ok"。
+  string prompt = 3;
+}
+
+message TestAccountInferenceResponse {
+  bool ok = 1;
+  string message = 2;
+  // 上游回给用户的正文。
+  string reply = 3;
+  // 实际请求的模型 id。
+  string model = 4;
+  // 从发出请求到上游答复的耗时，毫秒。
+  int64 duration_ms = 5;
+  int64 prompt_tokens = 6;
+  int64 completion_tokens = 7;
+  int64 total_tokens = 8;
+  // 输出速率：completion_tokens / (duration_ms / 1000)。上游没报 token 数时为 0。
+  double tokens_per_second = 9;
+  // Unix 毫秒。
+  int64 checked_at = 10;
 }
 
 message RefreshCredentialRequest {
@@ -1574,6 +1608,7 @@ service AdminService {
   rpc ListAccounts(ListAccountsRequest) returns (ListAccountsResponse);
   rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
   rpc TestCredential(TestCredentialRequest) returns (TestCredentialResponse);
+  rpc TestAccountInference(TestAccountInferenceRequest) returns (TestAccountInferenceResponse);
   // 注销：把一个账号的凭据全删掉。下一次请求就是这个账号没有登录态，
   // 面板上会重新出现「登录」按钮。
   rpc LogoutAccount(LogoutAccountRequest) returns (LogoutAccountResponse);

@@ -66,6 +66,9 @@ const (
 	// AdminServiceTestCredentialProcedure is the fully-qualified name of the AdminService's
 	// TestCredential RPC.
 	AdminServiceTestCredentialProcedure = "/agentfacade.admin.v1.AdminService/TestCredential"
+	// AdminServiceTestAccountInferenceProcedure is the fully-qualified name of the AdminService's
+	// TestAccountInference RPC.
+	AdminServiceTestAccountInferenceProcedure = "/agentfacade.admin.v1.AdminService/TestAccountInference"
 	// AdminServiceLogoutAccountProcedure is the fully-qualified name of the AdminService's
 	// LogoutAccount RPC.
 	AdminServiceLogoutAccountProcedure = "/agentfacade.admin.v1.AdminService/LogoutAccount"
@@ -185,6 +188,7 @@ type AdminServiceClient interface {
 	ListAccounts(context.Context, *connect.Request[v1.ListAccountsRequest]) (*connect.Response[v1.ListAccountsResponse], error)
 	ListCredentials(context.Context, *connect.Request[v1.ListCredentialsRequest]) (*connect.Response[v1.ListCredentialsResponse], error)
 	TestCredential(context.Context, *connect.Request[v1.TestCredentialRequest]) (*connect.Response[v1.TestCredentialResponse], error)
+	TestAccountInference(context.Context, *connect.Request[v1.TestAccountInferenceRequest]) (*connect.Response[v1.TestAccountInferenceResponse], error)
 	// 注销：把一个账号的凭据全删掉。下一次请求就是这个账号没有登录态，
 	// 面板上会重新出现「登录」按钮。
 	LogoutAccount(context.Context, *connect.Request[v1.LogoutAccountRequest]) (*connect.Response[v1.LogoutAccountResponse], error)
@@ -297,6 +301,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceTestCredentialProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("TestCredential")),
+			connect.WithClientOptions(opts...),
+		),
+		testAccountInference: connect.NewClient[v1.TestAccountInferenceRequest, v1.TestAccountInferenceResponse](
+			httpClient,
+			baseURL+AdminServiceTestAccountInferenceProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("TestAccountInference")),
 			connect.WithClientOptions(opts...),
 		),
 		logoutAccount: connect.NewClient[v1.LogoutAccountRequest, v1.LogoutAccountResponse](
@@ -535,6 +545,7 @@ type adminServiceClient struct {
 	listAccounts          *connect.Client[v1.ListAccountsRequest, v1.ListAccountsResponse]
 	listCredentials       *connect.Client[v1.ListCredentialsRequest, v1.ListCredentialsResponse]
 	testCredential        *connect.Client[v1.TestCredentialRequest, v1.TestCredentialResponse]
+	testAccountInference  *connect.Client[v1.TestAccountInferenceRequest, v1.TestAccountInferenceResponse]
 	logoutAccount         *connect.Client[v1.LogoutAccountRequest, v1.LogoutAccountResponse]
 	refreshCredential     *connect.Client[v1.RefreshCredentialRequest, v1.RefreshCredentialResponse]
 	setProviderKeys       *connect.Client[v1.SetProviderKeysRequest, v1.SetProviderKeysResponse]
@@ -617,6 +628,11 @@ func (c *adminServiceClient) ListCredentials(ctx context.Context, req *connect.R
 // TestCredential calls agentfacade.admin.v1.AdminService.TestCredential.
 func (c *adminServiceClient) TestCredential(ctx context.Context, req *connect.Request[v1.TestCredentialRequest]) (*connect.Response[v1.TestCredentialResponse], error) {
 	return c.testCredential.CallUnary(ctx, req)
+}
+
+// TestAccountInference calls agentfacade.admin.v1.AdminService.TestAccountInference.
+func (c *adminServiceClient) TestAccountInference(ctx context.Context, req *connect.Request[v1.TestAccountInferenceRequest]) (*connect.Response[v1.TestAccountInferenceResponse], error) {
+	return c.testAccountInference.CallUnary(ctx, req)
 }
 
 // LogoutAccount calls agentfacade.admin.v1.AdminService.LogoutAccount.
@@ -815,6 +831,7 @@ type AdminServiceHandler interface {
 	ListAccounts(context.Context, *connect.Request[v1.ListAccountsRequest]) (*connect.Response[v1.ListAccountsResponse], error)
 	ListCredentials(context.Context, *connect.Request[v1.ListCredentialsRequest]) (*connect.Response[v1.ListCredentialsResponse], error)
 	TestCredential(context.Context, *connect.Request[v1.TestCredentialRequest]) (*connect.Response[v1.TestCredentialResponse], error)
+	TestAccountInference(context.Context, *connect.Request[v1.TestAccountInferenceRequest]) (*connect.Response[v1.TestAccountInferenceResponse], error)
 	// 注销：把一个账号的凭据全删掉。下一次请求就是这个账号没有登录态，
 	// 面板上会重新出现「登录」按钮。
 	LogoutAccount(context.Context, *connect.Request[v1.LogoutAccountRequest]) (*connect.Response[v1.LogoutAccountResponse], error)
@@ -923,6 +940,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceTestCredentialProcedure,
 		svc.TestCredential,
 		connect.WithSchema(adminServiceMethods.ByName("TestCredential")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceTestAccountInferenceHandler := connect.NewUnaryHandler(
+		AdminServiceTestAccountInferenceProcedure,
+		svc.TestAccountInference,
+		connect.WithSchema(adminServiceMethods.ByName("TestAccountInference")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceLogoutAccountHandler := connect.NewUnaryHandler(
@@ -1167,6 +1190,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListCredentialsHandler.ServeHTTP(w, r)
 		case AdminServiceTestCredentialProcedure:
 			adminServiceTestCredentialHandler.ServeHTTP(w, r)
+		case AdminServiceTestAccountInferenceProcedure:
+			adminServiceTestAccountInferenceHandler.ServeHTTP(w, r)
 		case AdminServiceLogoutAccountProcedure:
 			adminServiceLogoutAccountHandler.ServeHTTP(w, r)
 		case AdminServiceRefreshCredentialProcedure:
@@ -1284,6 +1309,10 @@ func (UnimplementedAdminServiceHandler) ListCredentials(context.Context, *connec
 
 func (UnimplementedAdminServiceHandler) TestCredential(context.Context, *connect.Request[v1.TestCredentialRequest]) (*connect.Response[v1.TestCredentialResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.TestCredential is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) TestAccountInference(context.Context, *connect.Request[v1.TestAccountInferenceRequest]) (*connect.Response[v1.TestAccountInferenceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.TestAccountInference is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) LogoutAccount(context.Context, *connect.Request[v1.LogoutAccountRequest]) (*connect.Response[v1.LogoutAccountResponse], error) {
