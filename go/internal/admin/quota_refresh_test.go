@@ -40,9 +40,11 @@ const testQuotaPluginJS = `export const manifest = {
 };
 
 let calls = 0;
+let lastBaseUrl = "";
 
 export async function quotaProbe(accountRef) {
   calls += 1;
+  lastBaseUrl = String(accountRef?.baseUrl ?? "");
   const accountId = String(accountRef?.accountId ?? accountRef?.id ?? "");
   if (accountId === "acct-throw") {
     throw new Error("boom");
@@ -71,6 +73,7 @@ export async function quotaProbe(accountRef) {
 }
 
 export function callCount() { return calls; }
+export function lastBaseUrlValue() { return lastBaseUrl; }
 `
 
 func setupQuotaRefresh(t *testing.T) (*service, *pluginrt.Host, *store.Store) {
@@ -181,7 +184,17 @@ func TestQuotaRefreshWritesSnapshot(t *testing.T) {
 	if probe := quotaProbeOf(ctx, st, "acct-noplugin"); probe != nil {
 		t.Fatalf("对不上插件的账号不该有快照：%+v", probe)
 	}
-	_ = host
+	raw, err := host.Call(ctx, "testquota", "lastBaseUrlValue", nil)
+	if err != nil {
+		t.Fatalf("lastBaseUrlValue: %v", err)
+	}
+	var gotBase string
+	if err := json.Unmarshal(raw, &gotBase); err != nil {
+		t.Fatalf("decode lastBaseUrlValue %q: %v", string(raw), err)
+	}
+	if gotBase != "https://testquota.example/v1" {
+		t.Fatalf("quotaProbe accountRef.baseUrl = %q, want platform base_url", gotBase)
+	}
 }
 
 func TestQuotaRefreshMissingConclusion(t *testing.T) {
@@ -213,13 +226,14 @@ func TestQuotaRefreshMissingConclusion(t *testing.T) {
 // The real compile is covered by the other tests.
 type fakeQuotaPlugins struct {
 	calls int
+	lastArgs map[string]any
 }
 
 func (f *fakeQuotaPlugins) List() []pluginrt.Plugin {
 	return []pluginrt.Plugin{{
 		Manifest: pluginrt.Manifest{
 			ID:    "fakequota",
-			Quota: &pluginrt.QuotaManifest{BaseURLs: []string{"https://testquota.example/v1"}},
+			Quota: &pluginrt.QuotaManifest{ID: "fakequota", BaseURLs: []string{"https://testquota.example/v1"}},
 		},
 		State: pluginrt.StateActive,
 	}}
@@ -239,7 +253,25 @@ func (f *fakeQuotaPlugins) CallForAccount(
 	ctx context.Context, pluginID, accountID, hook string, args any,
 ) (json.RawMessage, error) {
 	f.calls++
+	if m, ok := args.(map[string]any); ok {
+		f.lastArgs = m
+	}
 	return json.RawMessage(`{"state":"ok","message":"ok","views":[],"recoverAt":null}`), nil
+}
+
+func TestTestQuotaCredentialPassesBaseURL(t *testing.T) {
+	fake := &fakeQuotaPlugins{}
+	svc := &service{deps: Server{Plugins: fake}}
+	target := credentialTarget{row: store.ProviderRow{
+		ID: "acct-q", Platform: "testquota", BaseURL: "https://testquota.example/v1",
+	}}
+	ok, msg := svc.testQuotaCredential(context.Background(), target, &credentialView{}, nil)
+	if !ok {
+		t.Fatalf("testQuotaCredential = %v (%s), want ok", ok, msg)
+	}
+	if got := fake.lastArgs["baseUrl"]; got != "https://testquota.example/v1" {
+		t.Fatalf("quotaProbe baseUrl = %#v, want platform base_url", got)
+	}
 }
 
 func TestQuotaRefreshForceGate(t *testing.T) {

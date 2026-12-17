@@ -13,7 +13,7 @@
 //       响应解析、plan 端点（/api/plan、/api/coding）与区域推导。
 //
 // IO 只经宿主原语：host.http.fetch / host.store / host.config / host.log /
-// host.now / host.uuid / host.crypto（sha256、randomBytes）。本模块不碰
+// host.now / host.uuid / host.crypto（sha256、hmacSha256、randomBytes）。本模块不碰
 // fetch/process/require/Node 标准库/定时器。
 //
 // 插件契约（manifest + 钩子）：
@@ -21,17 +21,18 @@
 //   quotaProbe + credential(test/refresh)。
 //
 // 有意偏离 / 假设（逐条，离线无法核实的写进交付报告）：
-//   1. 宿主 loginFlow 契约对 method="code" 的 exchangeCode(host, ctx, code)
-//      只收授权码，不回传 begin 的 ticket；PKCE code_verifier 必须由 begin
-//      落 host.store（账号作用域），exchangeCode 再取回校验 state 并交换。
-//   2. 宿主 quotaProbe 入参 {accountId,id,platform} 不含平台行 base_url；
-//      本插件按 accountRef.baseUrl（若有）→ host.config VOLCENGINE_ARK_BASE_URL
+//   1. 登录两段式：宿主在 begin/poll/commit/exchangeCode 的 ctx 里回传本次
+//      登录的 loginId 与 begin 返回的 state 映射（ctx.ticket）。本插件按
+//      loginId 隔离 host.store 里的 pending（PKCE code_verifier/state），
+//      exchangeCode 同时校验 ctx.ticket.state 与 pending.state。
+//   2. 宿主 quotaProbe ctx 已带平台行 baseUrl（refresh 与凭据测试都传）；
+//      插件按 ctx.baseUrl → host.config VOLCENGINE_ARK_BASE_URL
 //      → manifest defaultBaseUrl 判 plan（/api/plan→GetAFPUsage、
 //      /api/coding→GetCodingPlanUsage、/api/v3 按量付费无套餐窗）。
-//   3. 控制面签名需要 HMAC-SHA256：宿主 host.crypto 只有 sha256/randomBytes/
-//      encryptSecret/aes128CbcEncrypt，没有 hmacSha256。本文件带纯 JS
-//      SHA256+HMAC 实现（与 plugins/workbuddy-cn 先例同形，非 Node crypto），
-//      并用 volc-sdk-golang 对拍向量在 e2e 里钉死签名。
+//   3. 控制面签名需要 HMAC-SHA256：宿主 host.crypto 已提供 hmacSha256（接受
+//      字符串或 Uint8Array）；本文件优先用宿主原语，并保留纯 JS SHA256+HMAC
+//      回退（与 plugins/workbuddy-cn 先例同形，非 Node crypto），用
+//      volc-sdk-golang 对拍向量在 e2e 里钉死签名。
 //   4. 粘贴的 base64 授权码内部结构离线不可见：按 JSON / query / code#state
 //      三种形态尝试解出 {code,state}；解不出就把整段当 code 直接换 token。
 //   5. 数据面只实现 OpenAI 兼容 /chat/completions（/responses 未接）。
@@ -106,6 +107,11 @@ const CFG_ACCESS_KEY = "VOLCENGINE_ARK_ACCESS_KEY";
 const CFG_SECRET_KEY = "VOLCENGINE_ARK_SECRET_KEY";
 
 const PENDING_KEY = "login:pending:volcengine-ark";
+const pendingKeyOf = (ctx) => {
+  const loginId = String(ctx?.loginId ?? "").trim();
+  return loginId ? `${PENDING_KEY}:${loginId}` : PENDING_KEY;
+};
+const ticketOf = (ctx) => (isPlainObject(ctx?.ticket) ? ctx.ticket : null);
 const sessionKey = (accountId) => `session:provider:${accountId}`;
 const apiKeyKey = (accountId) => `key:provider:${accountId}:key`;
 const accessKeyKey = (accountId) => `key:provider:${accountId}:access_key`;
@@ -246,7 +252,7 @@ function secretText(v) {
 }
 
 // ---------------------------------------------------------------------------
-// 纯 JS SHA256 / HMAC-SHA256 / base64（宿主无 hmacSha256 原语；非 Node crypto）
+// 纯 JS SHA256 / HMAC-SHA256 / base64（宿主缺 hmacSha256 时的回退；非 Node crypto）
 // ---------------------------------------------------------------------------
 
 function utf8Bytes(text) {
@@ -423,6 +429,21 @@ async function sha256HexOf(host, text) {
   return bytesToHex(await sha256BytesOf(host, text));
 }
 
+async function hmacSha256BytesOf(host, keyBytes, msgBytes) {
+  const fn = host?.crypto?.hmacSha256;
+  if (typeof fn === "function") {
+    try {
+      const v = fn.call(host.crypto, new Uint8Array(keyBytes), new Uint8Array(msgBytes));
+      const digest = v && typeof v.then === "function" ? await v : v;
+      const bytes = digestToBytes(digest);
+      if (bytes && bytes.length === 32) return bytes;
+    } catch {
+      // 宿主原语不可用落纯 JS。
+    }
+  }
+  return hmacSha256BytesPure(keyBytes, msgBytes);
+}
+
 // ---------------------------------------------------------------------------
 // 随机源 / PKCE
 // ---------------------------------------------------------------------------
@@ -508,11 +529,11 @@ async function volcAuthorization(host, ak, sk, region, action, bodyText, nowMs) 
   const scope = `${date}/${region}/${VOLC_SERVICE}/request`;
   const canonicalSha = await sha256HexOf(host, canonical);
   const toSign = ["HMAC-SHA256", xDate, scope, canonicalSha].join("\n");
-  let key = hmacSha256BytesPure(utf8Bytes(sk), utf8Bytes(date));
+  let key = await hmacSha256BytesOf(host, utf8Bytes(sk), utf8Bytes(date));
   for (const part of [region, VOLC_SERVICE, "request"]) {
-    key = hmacSha256BytesPure(key, utf8Bytes(part));
+    key = await hmacSha256BytesOf(host, key, utf8Bytes(part));
   }
-  const signature = bytesToHex(hmacSha256BytesPure(key, utf8Bytes(toSign)));
+  const signature = bytesToHex(await hmacSha256BytesOf(host, key, utf8Bytes(toSign)));
   return {
     xDate,
     contentSha,
@@ -577,8 +598,8 @@ async function saveSession(host, session, accountId) {
   await host.store.set(sessionKey(accountId), session);
 }
 
-async function clearPending(host) {
-  if (host?.store?.set) await host.store.set(PENDING_KEY, null);
+async function clearPending(host, ctx) {
+  if (host?.store?.set) await host.store.set(pendingKeyOf(ctx), null);
 }
 
 function sessionFromToken(body, previous, nowMs) {
@@ -723,7 +744,7 @@ export const loginFlow = {
     const authorizationUrl = await authorizeUrlOf(host, state, codeChallenge);
     const expiresAtMs = nowMs + LOGIN_TTL_MS;
     if (host?.store?.set) {
-      await host.store.set(PENDING_KEY, {
+      await host.store.set(pendingKeyOf(ctx), {
         codeVerifier,
         state,
         createdAtMs: nowMs,
@@ -745,18 +766,27 @@ export const loginFlow = {
     const accountId = accountIdOf(ctx);
     const input = String(rawCode ?? "").trim();
     if (input === "") throw new Error("缺少火山 SSO 授权码。");
-    const pending = await storeGetJson(host, PENDING_KEY);
+    const pending = await storeGetJson(host, pendingKeyOf(ctx));
     if (!isPlainObject(pending)) {
       throw new Error("没有待完成的火山 SSO 登录会话，请重新发起登录。");
     }
+    const ticketState = ticketOf(ctx);
+    const ticketStateValue = String(ticketState?.state ?? "");
+    if (ticketStateValue && pending.state && ticketStateValue !== String(pending.state)) {
+      throw new Error("火山 SSO 登录会话与当前登录窗口不匹配，请重新发起登录。");
+    }
+    const ticketExpiresAtMs = Number(ticketState?.expiresAtMs ?? 0);
+    const expiresAtMs =
+      Number(pending.expiresAtMs) > 0 ? Number(pending.expiresAtMs) : ticketExpiresAtMs;
     const nowMs = nowOf(host);
-    if (Number(pending.expiresAtMs) > 0 && nowMs > Number(pending.expiresAtMs)) {
-      await clearPending(host);
+    if (expiresAtMs > 0 && nowMs > expiresAtMs) {
+      await clearPending(host, ctx);
       throw new Error("火山 SSO 登录窗口已过期，请重新发起登录。");
     }
     const decoded = decodeAuthorizationCode(input);
     if (decoded.code === "") throw new Error("缺少火山 SSO 授权码。");
-    if (decoded.state && pending.state && decoded.state !== pending.state) {
+    const expectedState = ticketStateValue || String(pending.state ?? "");
+    if (decoded.state && expectedState && decoded.state !== expectedState) {
       throw new Error(
         "火山 SSO 授权码的 state 与本次登录不匹配（CSRF），请粘贴当前这次登录页面显示的授权码。",
       );
@@ -789,7 +819,7 @@ export const loginFlow = {
     }
     const session = sessionFromToken(body, null, nowMs);
     await saveSession(host, session, accountId);
-    await clearPending(host);
+    await clearPending(host, ctx);
     return {
       ok: true,
       message: "火山 SSO 登录完成。",

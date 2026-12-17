@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,6 +17,20 @@ func TestCryptoSHA256Base64URL(t *testing.T) {
 	const want = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
 	if got := cryptoSHA256("abc"); got != want {
 		t.Fatalf("cryptoSHA256(abc) = %q, want %q", got, want)
+	}
+}
+
+func TestCryptoHMACSHA256Base64URL(t *testing.T) {
+	// RFC 4231 test case 2: key="key",
+	// data="The quick brown fox jumps over the lazy dog".
+	gotBytes, err := base64.RawURLEncoding.DecodeString(
+		cryptoHMACSHA256([]byte("key"), []byte("The quick brown fox jumps over the lazy dog")))
+	if err != nil {
+		t.Fatalf("cryptoHMACSHA256 not unpadded base64url: %v", err)
+	}
+	const wantHex = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+	if gotHex := hex.EncodeToString(gotBytes); gotHex != wantHex {
+		t.Fatalf("cryptoHMACSHA256 = %s, want %s", gotHex, wantHex)
 	}
 }
 
@@ -52,13 +67,21 @@ export async function forward(req, emit) {
   const c = host.crypto;
   const rb = c.randomBytes(req.n);
   const s = c.sha256(req.text);
+  const h = c.hmacSha256(req.hkey, req.hmsg);
+  const hb = c.hmacSha256(new Uint8Array(req.hkb), req.hmsg);
   emit({ Kind: 1, Text: JSON.stringify({
     rb: String(rb),
     s: String(s),
     rbToString: rb.toString("base64url"),
     sToString: s.toString("base64url"),
     rbType: typeof rb,
-    shaType: typeof s
+    shaType: typeof s,
+    hm: String(h),
+    hmToString: h.toString("base64url"),
+    hmType: typeof h,
+    hmb: String(hb),
+    hmbToString: hb.toString("base64url"),
+    hmbType: typeof hb
   }) });
   return { status: 200 };
 }
@@ -78,7 +101,7 @@ func TestHostCryptoJSContract(t *testing.T) {
 		t.Fatalf("scan: %v", err)
 	}
 	var got []string
-	status, err := h.CallForward(context.Background(), "cryptotest", []byte(`{"text":"abc","n":50}`),
+	status, err := h.CallForward(context.Background(), "cryptotest", []byte(`{"text":"abc","n":50,"hkey":"key","hmsg":"The quick brown fox jumps over the lazy dog","hkb":[1,2,3]}`),
 		func(ev ir.Event) error { got = append(got, ev.Text); return nil })
 	if err != nil {
 		t.Fatalf("CallForward: %v", err)
@@ -96,6 +119,12 @@ func TestHostCryptoJSContract(t *testing.T) {
 		SToString  string `json:"sToString"`
 		RBType     string `json:"rbType"`
 		SHA256Type string `json:"shaType"`
+		HM         string `json:"hm"`
+		HMToString string `json:"hmToString"`
+		HMType     string `json:"hmType"`
+		HMB        string `json:"hmb"`
+		HMBToString string `json:"hmbToString"`
+		HMBType    string `json:"hmbType"`
 	}
 	if err := json.Unmarshal([]byte(got[0]), &out); err != nil {
 		t.Fatalf("decode plugin output %q: %v", got[0], err)
@@ -111,7 +140,19 @@ func TestHostCryptoJSContract(t *testing.T) {
 	if out.RB != out.RBToString {
 		t.Fatalf("randomBytes toString(%q) != raw (%q); plugins call .toString(\"base64url\")", out.RBToString, out.RB)
 	}
-	if out.RBType != "string" || out.SHA256Type != "string" {
+	hmBytes, err := base64.RawURLEncoding.DecodeString(out.HM)
+	if err != nil {
+		t.Fatalf("hmacSha256 = %q, not unpadded base64url: %v", out.HM, err)
+	}
+	const wantHM = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+	if hex.EncodeToString(hmBytes) != wantHM || out.HMToString != out.HM {
+		t.Fatalf("hmacSha256 = %q (%x) / toString %q, want %s", out.HM, hmBytes, out.HMToString, wantHM)
+	}
+	wantHMB := cryptoHMACSHA256([]byte{1, 2, 3}, []byte("The quick brown fox jumps over the lazy dog"))
+	if out.HMB != wantHMB || out.HMBToString != out.HMB || out.HMBType != "string" {
+		t.Fatalf("hmacSha256(Uint8Array, text) = %q / toString %q / type %q, want %q", out.HMB, out.HMBToString, out.HMBType, wantHMB)
+	}
+	if out.RBType != "string" || out.SHA256Type != "string" || out.HMType != "string" {
 		t.Fatalf("types = rb:%q sha:%q, want string", out.RBType, out.SHA256Type)
 	}
 }

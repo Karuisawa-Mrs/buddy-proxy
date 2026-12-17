@@ -9013,7 +9013,10 @@ type ExchangeLoginCodeRequest struct {
 	UpstreamId string                 `protobuf:"bytes,1,opt,name=upstream_id,json=upstreamId,proto3" json:"upstream_id,omitempty"`
 	AccountId  string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	// 浏览器里拿到的 code。
-	Code          string `protobuf:"bytes,3,opt,name=code,proto3" json:"code,omitempty"`
+	Code string `protobuf:"bytes,3,opt,name=code,proto3" json:"code,omitempty"`
+	// 发起这次登录时 LoginSession.login_id：宿主把它与 begin 返回的 state
+	// 一起回传给 exchangeCode（ctx.loginId / ctx.ticket），并发登录各自隔离。
+	LoginId       string `protobuf:"bytes,5,opt,name=login_id,json=loginId,proto3" json:"login_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -9065,6 +9068,13 @@ func (x *ExchangeLoginCodeRequest) GetAccountId() string {
 func (x *ExchangeLoginCodeRequest) GetCode() string {
 	if x != nil {
 		return x.Code
+	}
+	return ""
+}
+
+func (x *ExchangeLoginCodeRequest) GetLoginId() string {
+	if x != nil {
+		return x.LoginId
 	}
 	return ""
 }
@@ -10429,13 +10439,14 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\aaccount\x18\x03 \x01(\v2\x1d.agentfacade.admin.v1.AccountR\aaccount\x12@\n" +
 	"\n" +
 	"credential\x18\x04 \x01(\v2 .agentfacade.admin.v1.CredentialR\n" +
-	"credential\"t\n" +
+	"credential\"\x8f\x01\n" +
 	"\x18ExchangeLoginCodeRequest\x12\x1f\n" +
 	"\vupstream_id\x18\x01 \x01(\tR\n" +
 	"upstreamId\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12\x12\n" +
-	"\x04code\x18\x03 \x01(\tR\x04codeJ\x04\b\x04\x10\x05\"\x87\x01\n" +
+	"\x04code\x18\x03 \x01(\tR\x04code\x12\x19\n" +
+	"\blogin_id\x18\x05 \x01(\tR\aloginIdJ\x04\b\x04\x10\x05\"\x87\x01\n" +
 	"\x19ExchangeLoginCodeResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12@\n" +

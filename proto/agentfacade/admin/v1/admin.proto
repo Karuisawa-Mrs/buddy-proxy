@@ -1465,6 +1465,9 @@ message ExchangeLoginCodeRequest {
   string code = 3;
   // 4 曾是 intern-ai 的子站选择，现在没有了。
   reserved 4;
+  // 发起这次登录时 LoginSession.login_id：宿主把它与 begin 返回的 state
+  // 一起回传给 exchangeCode（ctx.loginId / ctx.ticket），并发登录各自隔离。
+  string login_id = 5;
 }
 
 message ExchangeLoginCodeResponse {

@@ -129,6 +129,37 @@ func (h *Host) hostObject(c *callHolder) map[string]any {
 				}
 				return moejs.String(cryptoSHA256(t.AsString().GoString())), nil
 			}),
+			"hmacSha256": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				decode := func(v moejs.Value) ([]byte, bool) {
+					if v.IsString() {
+						return []byte(v.AsString().GoString()), true
+					}
+					if !v.IsObject() {
+						return nil, false
+					}
+					switch b := r.ToGo(v).(type) {
+					case []byte:
+						return b, true
+					case []any:
+						out := make([]byte, len(b))
+						for i, e := range b {
+							n, ok := e.(int64)
+							if !ok || n < 0 || n > 255 {
+								return nil, false
+							}
+							out[i] = byte(n)
+						}
+						return out, true
+					}
+					return nil, false
+				}
+				k, kok := decode(moejs.Arg(args, 0))
+				t, tok := decode(moejs.Arg(args, 1))
+				if !kok || !tok {
+					return moejs.Null(), errors.New("host.crypto.hmacSha256: key and text strings or byte arrays required")
+				}
+				return moejs.String(cryptoHMACSHA256(k, t)), nil
+			}),
 			"randomBytes": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
 				nArg := moejs.Arg(args, 0)
 				if !nArg.IsNumber() {

@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"strings"
 	"time"
 
 	adminv1 "agentfacade/gen/agentfacade/admin/v1"
@@ -325,6 +326,7 @@ func (s *service) probeAccountQuota(
 			"accountId": row.ID,
 			"id":        row.ID,
 			"platform":  platform.ID,
+			"baseUrl":   strings.TrimSpace(platform.BaseURL),
 		})
 		if err != nil {
 			return pid, true, &quotaProbeRow{

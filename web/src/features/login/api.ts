@@ -163,12 +163,14 @@ export function useExchangeLoginCode() {
       upstreamId: string
       accountId: string
       code: string
+      loginId?: string
     }) => {
       const result = await client.exchangeLoginCode(
         create(ExchangeLoginCodeRequestSchema, {
           upstreamId: input.upstreamId,
           accountId: input.accountId,
           code: input.code,
+          loginId: input.loginId ?? '',
         })
       )
       assertOk(result, i18n.t('login.exchangeFailed'))

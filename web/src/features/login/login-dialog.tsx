@@ -224,6 +224,7 @@ function LoginResult({
 }
 
 type Session = {
+  loginId: string
   method: string
   authorizationUrl: string
   userCode: string
@@ -593,7 +594,10 @@ function CodeForm({
       className='grid gap-3'
       onSubmit={(event) => {
         event.preventDefault()
-        exchange.mutate({ upstreamId, accountId, code }, { onSuccess: onDone })
+        exchange.mutate(
+          { upstreamId, accountId, code, loginId: session.loginId },
+          { onSuccess: onDone }
+        )
       }}
     >
       <div className='grid gap-1.5'>

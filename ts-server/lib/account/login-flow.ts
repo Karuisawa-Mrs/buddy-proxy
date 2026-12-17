@@ -34,6 +34,10 @@ export interface LoginContext {
   platform: string;
   /** 地区（qoder / zcode / workbuddy 有，其它是空串）。 */
   region: string;
+  /** 本次登录 id（宿主用于隔离并发登录的 pending 状态）。 */
+  loginId?: string;
+  /** begin 返回的 ticket state；宿主在后续钩子原样回传。 */
+  ticket?: Record<string, unknown>;
 }
 
 /** 阶段一的结果：用户要点的那个链接。 */

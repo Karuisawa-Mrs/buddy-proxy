@@ -1303,6 +1303,7 @@ func (s *service) testQuotaCredential(
 		"accountId": target.row.ID,
 		"id":        target.row.ID,
 		"platform":  target.row.Platform,
+		"baseUrl":   strings.TrimSpace(target.row.BaseURL),
 	})
 	if err != nil {
 		return false, scrubCredentialText(err.Error(), values)

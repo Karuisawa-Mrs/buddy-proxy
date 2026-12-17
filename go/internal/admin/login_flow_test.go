@@ -127,7 +127,7 @@ const synthTokenLoginBody = `
 export const loginFlow = {
   method: "token",
   async begin(hostArg, ctx) {
-    return { method: "token", message: "请粘贴 token", state: {} };
+    return { method: "token", message: "请粘贴 token", state: { ticket: "tok-begin-ticket" } };
   },
   async commit(hostArg, ctx, session) {
     const id = "session:provider:" + ctx.accountId;
@@ -136,7 +136,7 @@ export const loginFlow = {
   },
   async exchangeCode(hostArg, ctx, code) {
     const id = "session:provider:" + ctx.accountId;
-    await host.store.set(id, { accessToken: "code:" + code });
+    await host.store.set(id, { accessToken: "code:" + code, loginId: String(ctx.loginId ?? ""), ticket: ctx.ticket ?? null });
     return { ok: true, message: "凭据已更新。", credentialId: id };
   },
   async importToken(hostArg, ctx, token) {
@@ -487,6 +487,37 @@ func TestExchangeCodeAndImportTokenCapabilityDispatch(t *testing.T) {
 	sessRaw := hostStore.get("tok-acct", "session:provider:tok-acct")
 	if len(sessRaw) == 0 || !strings.Contains(string(sessRaw), "AUTH-CODE-1") {
 		t.Fatalf("exchange stored session = %s, want submitted code in token", sessRaw)
+	}
+
+	// exchangeCode carries the owning login session id and begin ticket even
+	// when several logins for the same account are pending.
+	begA, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
+		UpstreamId: "synth-token", AccountId: "tok-acct",
+	}))
+	if err != nil || !begA.Msg.GetOk() {
+		t.Fatalf("BeginLogin A: err=%v ok=%v msg=%q", err, begA.Msg.GetOk(), begA.Msg.GetMessage())
+	}
+	begB, err := svc.BeginLogin(ctx, connect.NewRequest(&adminv1.BeginLoginRequest{
+		UpstreamId: "synth-token", AccountId: "tok-acct",
+	}))
+	if err != nil || !begB.Msg.GetOk() {
+		t.Fatalf("BeginLogin B: err=%v ok=%v msg=%q", err, begB.Msg.GetOk(), begB.Msg.GetMessage())
+	}
+	loginA := begA.Msg.GetSession().GetLoginId()
+	loginB := begB.Msg.GetSession().GetLoginId()
+	if loginA == "" || loginB == "" || loginA == loginB {
+		t.Fatalf("two pending logins should have distinct ids: %q %q", loginA, loginB)
+	}
+	ex2, err := svc.ExchangeLoginCode(ctx, connect.NewRequest(&adminv1.ExchangeLoginCodeRequest{
+		UpstreamId: "synth-token", AccountId: "tok-acct", Code: "AUTH-CODE-2", LoginId: loginA,
+	}))
+	if err != nil || !ex2.Msg.GetOk() {
+		t.Fatalf("ExchangeLoginCode with loginId: err=%v ok=%v msg=%q", err, ex2.Msg.GetOk(), ex2.Msg.GetMessage())
+	}
+	gotSession := string(hostStore.get("tok-acct", "session:provider:tok-acct"))
+	if !strings.Contains(gotSession, `"loginId":"`+loginA+`"`) ||
+		!strings.Contains(gotSession, `"ticket":{"ticket":"tok-begin-ticket"}`) {
+		t.Fatalf("exchange session = %s, want loginId %q and begin ticket", gotSession, loginA)
 	}
 
 	// importToken hook success: direct token backfill.

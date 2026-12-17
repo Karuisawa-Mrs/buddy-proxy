@@ -86,6 +86,7 @@ export const loginMethods: Partial<ServiceImpl<typeof AdminService>> = {
         upstreamId: String(request.upstreamId ?? ""),
         accountId: String(request.accountId ?? ""),
         code: String(request.code ?? ""),
+        loginId: String(request.loginId ?? ""),
       });
       return create(ExchangeLoginCodeResponseSchema, {
         ok: result.ok,

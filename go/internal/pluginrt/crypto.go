@@ -8,7 +8,7 @@ package pluginrt
 // base64url. These mirror the plugin-facing contract documented in the
 // plugins themselves (host.crypto.encryptSecret(pem, plaintext),
 // host.crypto.aes128CbcEncrypt(key, iv, plaintext), host.crypto.sha256(text),
-// host.crypto.randomBytes(n)); all are pure host-side cryptographic
+// host.crypto.hmacSha256(key, text), host.crypto.randomBytes(n)); all are pure host-side cryptographic
 // operations and carry no network access.
 //
 // Why base64url strings for sha256/randomBytes: the plugin consumers accept
@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -97,4 +98,13 @@ func cryptoRandomBytes(n int) (string, error) {
 		return "", fmt.Errorf("host.crypto.randomBytes: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// cryptoHMACSHA256 returns HMAC-SHA256(key, text) encoded as unpadded
+// base64url (same digest-string shape as cryptoSHA256; plugins decode either
+// hex/base64url/bytes).
+func cryptoHMACSHA256(keyBytes, msgBytes []byte) string {
+	mac := hmac.New(sha256.New, keyBytes)
+	_, _ = mac.Write(msgBytes)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }

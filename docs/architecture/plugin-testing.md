@@ -56,6 +56,8 @@ plugins/<id>/
 `host.store` / `host.config` / `host.log` / `host.crypto` / `host.uuid` /
 `host.stream.emit`，大小上限、调用时限、错误契约都不打折。
 
+`loginFlow.*` 钩子的 ctx 另带本次登录的 `loginId` 与 `ticket`：前者隔离同一账号的并发登录，后者是 `begin` 返回的 `state` 映射；e2e 模拟并发登录时在 `callMulti` 的 ctx 参数里传入这两项。
+
 ### 2.1 构建与运行
 
 在宿主仓库里：

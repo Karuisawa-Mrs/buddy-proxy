@@ -158,6 +158,59 @@ test("loginFlow.exchangeCode：state 不匹配与登录窗口过期都拒绝且�
   }
 });
 
+test("loginFlow：并发登录按 loginId 隔离 pending，exchangeCode 校验宿主回传的 ctx.ticket", async () => {
+  const upstream = await startFakeUpstream(async (req) => {
+    if (req.method === "POST" && req.url === TOKEN_PATH) {
+      return { status: 200, body: fixtureJson("token-exchange.json") };
+    }
+    return { status: 404, body: { error: "unexpected_path" } };
+  });
+  try {
+    await withPlugin({ config: configFor(upstream), nowMs: NOW }, async (session) => {
+      const ctxA = { accountId: ACCOUNT, loginId: "login-a" };
+      const ctxB = { accountId: ACCOUNT, loginId: "login-b" };
+      const tA = await session.callMulti("loginFlow.begin", [null, ctxA], { accountId: ACCOUNT });
+      const tB = await session.callMulti("loginFlow.begin", [null, ctxB], { accountId: ACCOUNT });
+      const pA = await session.storeGet(`${PENDING_KEY}:login-a`, ACCOUNT);
+      const pB = await session.storeGet(`${PENDING_KEY}:login-b`, ACCOUNT);
+      assert.ok(pA);
+      assert.ok(pB);
+      assert.equal(pA.state, tA.state.state);
+      assert.equal(pB.state, tB.state.state);
+      assert.notEqual(pA.codeVerifier, pB.codeVerifier);
+
+      // 把 B 的 ticket state 当成 A 的登录窗口提交，必须拒绝且不发 token 请求。
+      const cross = "auth-cross";
+      await assert.rejects(
+        () =>
+          session.callMulti(
+            "loginFlow.exchangeCode",
+            [null, { accountId: ACCOUNT, loginId: "login-a", ticket: tB.state }, cross],
+            { accountId: ACCOUNT },
+          ),
+        /登录会话与当前登录窗口/,
+      );
+      assert.equal(upstream.requests.length, 0);
+
+      const codeA = b64Json({ code: "auth-a", state: tA.state.state });
+      const result = await session.callMulti(
+        "loginFlow.exchangeCode",
+        [null, { accountId: ACCOUNT, loginId: "login-a", ticket: tA.state }, codeA],
+        { accountId: ACCOUNT },
+      );
+      assert.equal(result.ok, true);
+      assert.equal(upstream.requests.length, 1);
+      const form = new URLSearchParams(upstream.requests[0].body);
+      assert.equal(form.get("code"), "auth-a");
+      assert.equal(form.get("code_verifier"), pA.codeVerifier);
+      assert.equal(await session.storeGet(`${PENDING_KEY}:login-a`, ACCOUNT), null);
+      assert.ok(await session.storeGet(`${PENDING_KEY}:login-b`, ACCOUNT));
+    });
+  } finally {
+    await upstream.close();
+  }
+});
+
 test("loginFlow.exchangeCode：base64 query 形态与原始 code 形态均可换 token", async () => {
   let calls = 0;
   const upstream = await startFakeUpstream(async () => {

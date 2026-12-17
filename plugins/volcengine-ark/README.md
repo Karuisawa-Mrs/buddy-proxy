@@ -73,9 +73,9 @@ npm test
 
 ## 已知假设与未实现（离线无法在线核实）
 
-1. **登录两段式依赖 pending 落 store**：宿主 `loginFlow.exchangeCode(host, ctx, code)` 只收授权码、不回传 `begin` 的 ticket，PKCE `code_verifier` 只能由 `begin` 存进 `host.store` 再取回（账号作用域），所以同一时刻每个账号只保留最近一次登录会话。
-2. **quotaProbe 入参不含平台行 base URL**：宿主传给 `quotaProbe` 的 `{accountId, platform}` 没有平台行的 `base_url`，插件用 `accountRef.baseUrl` → `VOLCENGINE_ARK_BASE_URL` → manifest 默认值判 plan。若平台行配的是自定义/代理地址（非 `/api/plan/`、`/api/coding/`），会被当成按量付费返回 `unknown`——这是宿主契约缺口（见交付报告）。
-3. **宿主 `host.crypto` 没有 hmacSha256**：控制面 V4 签名需要 HMAC-SHA256；本文件带纯 JS SHA256+HMAC 实现（与 `plugins/workbuddy-cn` 先例同形，非 Node crypto），并靠 e2e 里的 SDK 对拍向量钉住输出。若宿主将来补 `crypto.hmacSha256`，可切回原语。
+1. **登录两段式**：宿主在 `loginFlow.begin/poll/commit/exchangeCode` 的 ctx 回传本次登录的 `loginId` 与 `begin` 返回的 state 映射（`ctx.ticket`）。本插件按 `loginId` 隔离 `host.store` 里的 pending（PKCE `code_verifier`/state），并发登录不会互相覆盖；`exchangeCode` 同时校验 `ctx.ticket.state` 与 pending.state。旧宿主不传 `loginId`/`ticket` 时回退到账号作用域的单条 `login:pending:volcengine-ark`。
+2. **quotaProbe 入参带平台行 base URL**：宿主传给 `quotaProbe` 的 ctx 含 `baseUrl`（平台行 `base_url`，刷新与凭据测试都传）；插件按 `ctx.baseUrl` → `VOLCENGINE_ARK_BASE_URL` → manifest 默认值判 plan。若平台行配的是自定义/代理地址（非 `/api/plan/`、`/api/coding/`），会被当成按量付费返回 `unknown`。
+3. **宿主 `host.crypto` 已提供 hmacSha256**：控制面 V4 签名优先走 `host.crypto.hmacSha256`（接受字符串或 Uint8Array，返回 base64url）；旧宿主没有该原语时回退到本文件内置的纯 JS SHA256+HMAC（与 `plugins/workbuddy-cn` 先例同形，非 Node crypto）。e2e 用 SDK 对拍向量钉住签名。
 4. **粘贴的 base64 授权码内部结构离线不可见**：按 JSON / query / `code#state` 三种形态解析，解不出就把整段当 code 提交给 token 端点。
 5. **数据面只接 `/chat/completions`**：`/responses` 未接；`/models` 不需要（模型由调用方指定）。
 6. **火山控制面响应解析**：沿用 magpie 已核实的字段形状（Agent Plan 多形态桶 `Quota`/`Used`/`Total`、Coding Plan `QuotaUsage[]`）；真实账号未在线验证。

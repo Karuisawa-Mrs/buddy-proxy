@@ -29,7 +29,6 @@ test("quotaProbe：GetCodingPlanUsage 签名命中 volc-sdk-golang 对拍向量�
     await withPlugin(
       {
         config: {
-          VOLCENGINE_ARK_BASE_URL: `${upstream.url}/api/coding/v3`,
           VOLCENGINE_ARK_OPENAPI_URL: upstream.url,
         },
         store: storeWithSecrets(),
@@ -38,7 +37,7 @@ test("quotaProbe：GetCodingPlanUsage 签名命中 volc-sdk-golang 对拍向量�
       async (session) => {
         const probe = await session.call(
           "quotaProbe",
-          { accountId: ACCOUNT, platform: "volcengine-ark" },
+          { accountId: ACCOUNT, platform: "volcengine-ark", baseUrl: `${upstream.url}/api/coding/v3` },
           { accountId: ACCOUNT },
         );
         assert.equal(probe.state, "ok");

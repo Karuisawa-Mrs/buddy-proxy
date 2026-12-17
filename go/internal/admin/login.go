@@ -521,7 +521,8 @@ func (s *service) BeginLogin(
 			Ok: false, Message: loginErrorTextOf(fmt.Errorf("unknown upstream: 这个上游还没有登录的办法：%s", row.Platform)),
 		}), nil
 	}
-	loginCtx := loginContextOf(row.ID, row.Platform, s.kindWordOfRow(row), "")
+	loginID := newLoginID()
+	loginCtx := loginContextOf(row.ID, row.Platform, s.kindWordOfRow(row), "", loginID, nil)
 	var raw json.RawMessage
 	var callErr error
 	if multi := s.loginMultiCaller(); multi != nil {
@@ -548,7 +549,7 @@ func (s *service) BeginLogin(
 		poll[k] = v
 	}
 	sess := &storedLogin{
-		LoginID:          newLoginID(),
+		LoginID:          loginID,
 		UpstreamID:       row.Platform,
 		AccountID:        row.ID,
 		Status:           "pending",
@@ -633,12 +634,83 @@ func (s *service) loginMultiCaller() loginHookMultiCaller {
 	return m
 }
 
-// loginContextOf is the TS LoginContext passed to every loginFlow hook.
-func loginContextOf(accountID, platform, kind, region string) map[string]any {
-	return map[string]any{
+// loginContextOf is the context passed to every loginFlow hook.
+// Besides the TS LoginContext identity fields (accountId/id/platform/kind/
+// region), it carries the login session's loginId and the begin-returned
+// state map as ctx.ticket so plugins can isolate concurrent logins and
+// validate exchangeCode against the same ticket.
+func loginContextOf(accountID, platform, kind, region, loginID string, ticket map[string]any) map[string]any {
+	ctx := map[string]any{
 		"accountId": accountID, "id": accountID,
 		"platform": platform, "kind": kind, "region": region,
 	}
+	if loginID != "" {
+		ctx["loginId"] = loginID
+	}
+	if len(ticket) > 0 {
+		ctx["ticket"] = ticket
+	}
+	return ctx
+}
+
+// loginTicketOf returns the begin return's state map (stored flattened in
+// Poll beside the host marker "kind") so later loginFlow hooks can see the
+// same ticket without re-reading plugin-private state.
+func loginTicketOf(sess *storedLogin) map[string]any {
+	if sess == nil || len(sess.Poll) == 0 {
+		return nil
+	}
+	ticket := map[string]any{}
+	for k, v := range sess.Poll {
+		if k == "kind" {
+			continue
+		}
+		ticket[k] = v
+	}
+	if len(ticket) == 0 {
+		return nil
+	}
+	return ticket
+}
+
+// loginSessionForExchange resolves the login session that owns an
+// exchangeCode call: explicit loginId when supplied (validated against the
+// account), else the newest pending session of the account for older clients.
+func loginSessionForExchange(ctx context.Context, st loginStore, accountID, loginID string) *storedLogin {
+	if loginID != "" {
+		sess, err := loadLogin(ctx, st, loginID)
+		if err != nil || sess == nil {
+			return nil
+		}
+		if accountID != "" && sess.AccountID != accountID {
+			return nil
+		}
+		return sess
+	}
+	if accountID == "" {
+		return nil
+	}
+	rows, err := st.ListCacheByPrefix(ctx, loginCachePrefix)
+	if err != nil {
+		return nil
+	}
+	var best *storedLogin
+	var bestAt time.Time
+	for _, row := range rows {
+		var sess storedLogin
+		if err := json.Unmarshal([]byte(row.Data), &sess); err != nil {
+			continue
+		}
+		if sess.AccountID != accountID || sess.Status != "pending" {
+			continue
+		}
+		if best == nil || row.At.After(bestAt) {
+			cp := sess
+			best = &cp
+			bestAt = row.At
+		}
+	}
+	return best
 }
 
 // loginPollReply is loginFlow.poll's PollResult wire shape.
@@ -686,7 +758,7 @@ func (s *service) pollLoginOnce(ctx context.Context, st loginStore, sess *stored
 		"state":            state,
 	}
 	raw, err := multi.CallMulti(ctx, pluginID, sess.AccountID, "loginFlow.poll",
-		nil, loginContextOf(sess.AccountID, sess.UpstreamID, pluginID, ""), ticket)
+		nil, loginContextOf(sess.AccountID, sess.UpstreamID, pluginID, "", sess.LoginID, loginTicketOf(sess)), ticket)
 	if err != nil {
 		// TS pollLoop catch: an upstream poll error marks the login failed
 		// with the error's panel sentence.
@@ -726,7 +798,7 @@ func (s *service) commitLogin(ctx context.Context, st loginStore, multi loginHoo
 		return s.finishLogin(ctx, st, sess, "failed", "登录未成功。", "")
 	}
 	raw, err := multi.CallMulti(ctx, pluginID, sess.AccountID, "loginFlow.commit",
-		nil, loginContextOf(sess.AccountID, sess.UpstreamID, pluginID, ""), session)
+		nil, loginContextOf(sess.AccountID, sess.UpstreamID, pluginID, "", sess.LoginID, loginTicketOf(sess)), session)
 	if err != nil {
 		return s.finishLogin(ctx, st, sess, "failed", loginErrorTextOf(err), "")
 	}
@@ -845,7 +917,7 @@ func (s *service) LoginWithPassword(
 	if !hasLogin || multi == nil || !hasManifest || manifest.Login != "password" {
 		return fail(fmt.Sprintf("这个账号不支持账号密码登录：%s", name))
 	}
-	loginCtx := loginContextOf(row.ID, row.Platform, s.kindWordOfRow(row), "")
+	loginCtx := loginContextOf(row.ID, row.Platform, s.kindWordOfRow(row), "", "", nil)
 	extra := map[string]string{"remember": fmt.Sprintf("%t", req.Msg.GetRemember())}
 	if v := strings.TrimSpace(req.Msg.GetCaptchaVerifyParam()); v != "" {
 		extra["captchaVerifyParam"] = v
@@ -954,6 +1026,7 @@ func (s *service) ExchangeLoginCode(
 	upstreamID := strings.TrimSpace(req.Msg.GetUpstreamId())
 	accountID := strings.TrimSpace(req.Msg.GetAccountId())
 	code := strings.TrimSpace(req.Msg.GetCode())
+	loginID := strings.TrimSpace(req.Msg.GetLoginId())
 	noCap := func() *connect.Response[adminv1.ExchangeLoginCodeResponse] {
 		return connect.NewResponse(&adminv1.ExchangeLoginCodeResponse{
 			Ok: false, Message: fmt.Sprintf("这个平台不使用授权码：%s", upstreamID),
@@ -973,8 +1046,15 @@ func (s *service) ExchangeLoginCode(
 		acctID = row.ID
 		ctxKind = s.kindWordOfRow(row)
 	}
+	sess := loginSessionForExchange(ctx, st, acctID, loginID)
+	ctxLoginID := ""
+	var ticket map[string]any
+	if sess != nil {
+		ctxLoginID = sess.LoginID
+		ticket = loginTicketOf(sess)
+	}
 	raw, err := multi.CallMulti(ctx, pluginID, acctID, "loginFlow.exchangeCode",
-		nil, loginContextOf(acctID, upstreamID, ctxKind, ""), code)
+		nil, loginContextOf(acctID, upstreamID, ctxKind, "", ctxLoginID, ticket), code)
 	if err != nil {
 		if loginHookMissing(err) {
 			return noCap(), nil
@@ -1029,7 +1109,7 @@ func (s *service) ImportLoginToken(
 		ctxKind = s.kindWordOfRow(row)
 	}
 	raw, err := multi.CallMulti(ctx, pluginID, acctID, "loginFlow.importToken",
-		nil, loginContextOf(acctID, upstreamID, ctxKind, ""), token)
+		nil, loginContextOf(acctID, upstreamID, ctxKind, "", "", nil), token)
 	if err != nil {
 		if loginHookMissing(err) {
 			return noCap(), nil

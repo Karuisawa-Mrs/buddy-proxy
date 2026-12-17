@@ -12,8 +12,10 @@
 import { loginFlowOf, type LoginContext, type LoginOutcome } from "../../account/login-flow.ts";
 
 /** 照密码登录那条路的造法：平台即上游，没有地区的平台 region 留空串。 */
-function ctxOf(input: { upstreamId: string; accountId: string }): LoginContext {
-  return { accountId: input.accountId, platform: input.upstreamId, region: "" };
+function ctxOf(input: { upstreamId: string; accountId: string; loginId?: string }): LoginContext {
+  const ctx: LoginContext = { accountId: input.accountId, platform: input.upstreamId, region: "" };
+  if (input.loginId) ctx.loginId = input.loginId;
+  return ctx;
 }
 
 /** 没有这个能力时的回答：空凭据、空账号，面板只显示那句话。 */
@@ -30,6 +32,7 @@ export async function exchangeLoginCode(input: {
   upstreamId: string;
   accountId: string;
   code: string;
+  loginId?: string;
 }): Promise<LoginOutcome> {
   const flow = loginFlowOf(input.upstreamId);
   if (!flow?.exchangeCode) {
