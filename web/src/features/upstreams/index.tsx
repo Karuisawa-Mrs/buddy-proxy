@@ -91,7 +91,6 @@ import {
 import {
   platformPluginFacts,
   platformVisibleFor,
-  pluginsById,
 } from '@/lib/server-data'
 import { useAccountLogin } from '@/features/login/use-account-login'
 import { LoginDialog } from '@/features/login/login-dialog'
@@ -289,7 +288,6 @@ export function UpstreamsPage() {
   // 用 useMemo 稳住这份清单：重排拿它当依赖，每次渲染新建一份会白排一次。
   const pluginsQuery = usePlugins()
   const allPlugins = pluginsQuery.data?.plugins ?? []
-  const byId = useMemo(() => pluginsById(allPlugins), [allPlugins])
   // 后端全量返回；插件 OFF 的行前端不渲染（判据在 platformVisibleFor）。
   const platforms = useMemo(
     () =>
@@ -467,17 +465,12 @@ export function UpstreamsPage() {
                               <span className='font-mono text-xs break-all text-muted-foreground'>
                                 {upstream.id}
                               </span>
-                              {/* 开放平台的配置：模型目录与额度。有没有额度
-                                  区由服务端给的 quota_plugin_id 说了算。 */}
+                              {/* 开放平台的配置：模型目录。额度在账号表的额度列，
+                                  不写在平台名字下面。 */}
                               {!platformPluginFacts(upstream, allPlugins).seeded ? (
                                 <OpenPlatformFacts
                                   upstream={upstream}
                                   refresh={refreshOutcomes[upstream.id]}
-                                  plugin={
-                                    upstream.quotaPluginId
-                                      ? byId.get(upstream.quotaPluginId)
-                                      : undefined
-                                  }
                                 />
                               ) : null}
                             </div>

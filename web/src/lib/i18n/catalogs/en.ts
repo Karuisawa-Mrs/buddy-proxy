@@ -414,7 +414,6 @@ export const en: Record<keyof typeof zh, string> = {
   'openPlatforms.refreshPrefix': 'Refresh: {{message}}',
   'openPlatforms.neverFetched': 'never fetched',
   'openPlatforms.modelsLine': 'Model catalog: {{count}} models · last fetched: {{at}}',
-  'openPlatforms.quotaLine': 'Quota: {{label}}',
   'openPlatforms.kindsPending': 'Loading platform kinds',
   'openPlatforms.kindsError': 'Platform kinds unavailable',
   'openPlatforms.kindsErrorHint': 'Platform kinds unavailable: {{message}}',

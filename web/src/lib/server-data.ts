@@ -123,18 +123,27 @@ export function invalidateServerData(
  * 平台行在面板上显不显示：后端全量返回，藏行只由插件开关定。
  *
  * - 行 `plugin_ids` 为空（用户自建行）永不藏。
- * - `plugin_ids` 里没有任何 ACTIVE 插件才藏：任一插件不在登记表里（清单
- *   还没到）时当作可见，登记表未到手不能把行藏掉；挂着的插件至少有一个
- *   已登记，且全部已登记的插件都是 OFF，才不渲染该行（行还在库里）。
+ * - 只有挂了 FORWARD（dialect 播种）插件的行才受插件开关影响：挂着的插件
+ *   没有任何 ACTIVE（全部 OFF）时藏掉。任一插件不在登记表里（清单还没到）
+ *   时当作可见，登记表未到手不能把行藏掉。
+ * - 只挂 QUOTA/LOGIN 插件的开放平台行永不被插件开关藏掉：推理凭据在平台
+ *   行上，插件关了平台照样能接。
  *
  * 判据只此一处：平台页渲染、插件页匹配、弹窗下拉都吃它，不各造词表。
  */
 export function platformVisibleFor(
   row: Pick<Upstream, 'pluginIds'>,
-  plugins: readonly Pick<Plugin, 'id' | 'state'>[]
+  plugins: readonly Pick<Plugin, 'id' | 'state' | 'capabilities'>[]
 ): boolean {
   const ids = row.pluginIds ?? []
   if (ids.length === 0) return true
+  const seeded = ids.some((id) =>
+    plugins.some(
+      (item) =>
+        item.id === id && item.capabilities.includes(PluginCapability.FORWARD)
+    )
+  )
+  if (!seeded) return true
   // 变异点：只看第一个插件 OFF 就藏，会让「第一个 OFF、后面有 ACTIVE」的行消失。
   return ids.some((id) => {
     const plugin = plugins.find((item) => item.id === id)

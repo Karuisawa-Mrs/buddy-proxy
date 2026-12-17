@@ -875,78 +875,16 @@ describe('面板上的开放平台', () => {
     expect(String(toastError.mock.calls[0][0])).toContain('正被主路由引用')
   })
 
-  it('额度：没插件的整块不摆；有插件但快照里没这份的只显示插件名，不编数字', async () => {
+  it('平台名字下面不显示额度：账号表里的额度列才有摘要', async () => {
     const client = clientWith(
       [
         openPlatform({
-          id: 'no-plugin',
-          label: '没结论的甲',
-        }),
-        openPlatform({
-          id: 'unknown-plugin',
-          label: '没结论的乙',
-        }),
-        openPlatform({
-          id: 'no-snapshot',
-          label: '还没问到的',
-          // 登记表里有 qiniu：这一行地址对得上、插件匹配上了，只是快照里没这份。
-          quotaPluginId: 'qiniu',
-          quotaPluginLabel: '七牛云资源包',
-        }),
-      ],
-      {
-        ListPlugins: () =>
-          create(ListPluginsResponseSchema, {
-            plugins: [
-              create(PluginSchema, {
-                id: 'minimax',
-                label: 'MiniMax Code',
-                state: PluginState.ACTIVE,
-              }),
-              create(PluginSchema, {
-                id: 'qiniu',
-                label: '七牛云资源包',
-                state: PluginState.ACTIVE,
-                fields: [
-                  create(QuotaPluginFieldSchema, {
-                    name: 'account',
-                    label: '额度 Cookie',
-                    secret: true,
-                  }),
-                ],
-              }),
-            ],
-          }),
-      }
-    )
-
-    renderWithClient({ client, children: <UpstreamsPage /> })
-
-    await screen.findByText('没结论的甲')
-    // 没有插件的行（前两行）：地址对不上任何插件，额度区整块不摆，也不出现
-    // 插件名。
-    expect(within(rowOf('没结论的甲')).queryByText(/额度|七牛云资源包/)).toBeNull()
-    expect(within(rowOf('没结论的乙')).queryByText(/额度|七牛云资源包/)).toBeNull()
-    // 有插件但快照里没这份的那行（还没问到的）：显示匹配到的插件名，但不编
-    // 数字、不写「未知」。
-    expect(
-      within(rowOf('还没问到的')).getByText('额度：七牛云资源包')
-    ).toBeInTheDocument()
-    expect(screen.queryByText('未知')).not.toBeInTheDocument()
-
-    // 「不知道」不是一个 0：任何地方都不显示 0 点、0 元。
-    expect(screen.queryByText(/0 点/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/¥0/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/剩 0/)).not.toBeInTheDocument()
-  })
-
-  it('额度问到了：显示插件名与它算出来的值', async () => {
-    const client = clientWith(
-      [
-        openPlatform({
+          id: 'with-quota',
+          label: '有额度的',
           quotaPluginId: 'qiniu',
           quotaPluginLabel: '七牛云资源包',
           quota: create(UpstreamQuotaSchema, {
+            quotaState: 'ok',
             balance: create(BalanceSummarySchema, {
               available: 1200,
               unit: 'credits',
@@ -982,12 +920,13 @@ describe('面板上的开放平台', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    await screen.findByText('我的中转站')
-    // 插件名与它算出来的值：名字是平台行带来的（服务端匹配好）。
-    expect(screen.getByText('额度：七牛云资源包')).toBeInTheDocument()
-    expect(screen.getByText('1,200 点')).toBeInTheDocument()
-    // 「不知道」的那些格没有出现在这一行上。
-    expect(screen.queryByText(/未知/)).not.toBeInTheDocument()
+    await screen.findByText('有额度的')
+    // 平台名字下面不写额度：插件名、状态、数字都不出现。
+    expect(
+      within(rowOf('有额度的')).queryByText(
+        /额度：|七牛云资源包|1,200 点|未知/
+      )
+    ).toBeNull()
   })
 
   it('选一条模板：id、名字、地址三格被填上，提交带的是这三格', async () => {

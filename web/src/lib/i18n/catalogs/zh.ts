@@ -399,7 +399,6 @@ export const zh = {
   'openPlatforms.refreshPrefix': '刷新：{{message}}',
   'openPlatforms.neverFetched': '没拉过',
   'openPlatforms.modelsLine': '模型目录：{{count}} 个模型 · 上次拉取：{{at}}',
-  'openPlatforms.quotaLine': '额度：{{label}}',
   'openPlatforms.kindsPending': '类型清单还在加载',
   'openPlatforms.kindsError': '类型清单取不到',
   'openPlatforms.kindsErrorHint': '类型清单取不到：{{message}}',

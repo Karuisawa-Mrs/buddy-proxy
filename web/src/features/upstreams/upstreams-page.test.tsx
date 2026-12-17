@@ -243,6 +243,7 @@ describe('上游页的平台列表', () => {
               id: 'minimax',
               label: 'MiniMax Code',
               state: PluginState.OFF,
+              capabilities: [PluginCapability.FORWARD],
             }),
           ],
         }),
@@ -269,11 +270,13 @@ describe('上游页的平台列表', () => {
                 id: 'minimax',
                 label: 'MiniMax Code',
                 state: PluginState.OFF,
+                capabilities: [PluginCapability.FORWARD],
               }),
               create(PluginSchema, {
                 id: 'qiniu',
                 label: '七牛云资源包',
                 state: PluginState.ACTIVE,
+                capabilities: [PluginCapability.QUOTA],
               }),
             ],
           }),
@@ -283,6 +286,37 @@ describe('上游页的平台列表', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     expect(await screen.findByText('MiniMax Code')).toBeInTheDocument()
+  })
+
+  it('开放平台只挂 quota/login 插件：插件 OFF 时平台行仍可见', async () => {
+    const client = clientWith(
+      [
+        openPlatform({
+          id: 'opencode-go',
+          label: 'OpenCode Go',
+          kind: 'responses',
+          baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+          pluginIds: ['opencode-go'],
+        }),
+      ],
+      {
+        ListPlugins: () =>
+          create(ListPluginsResponseSchema, {
+            plugins: [
+              create(PluginSchema, {
+                id: 'opencode-go',
+                label: 'OpenCode Go',
+                state: PluginState.OFF,
+                capabilities: [PluginCapability.LOGIN, PluginCapability.QUOTA],
+              }),
+            ],
+          }),
+      }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    expect(await screen.findByText('OpenCode Go')).toBeInTheDocument()
   })
 
   it('用户自建行（plugin_ids 空）：有编辑、删除与自定义模型入口', async () => {
