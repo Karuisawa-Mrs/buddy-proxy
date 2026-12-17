@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -423,123 +422,67 @@ func TestUsageEventClientLabelAndUpstreamModel(t *testing.T) {
 	}
 }
 
-type qoderRewriteTransport struct{ target string }
-
-func (t qoderRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, err := url.Parse(t.target)
-	if err != nil {
-		return nil, err
-	}
-	cu := *req.URL
-	cu.Scheme = u.Scheme
-	cu.Host = u.Host
-	out := req.Clone(req.Context())
-	out.URL = &cu
-	out.Host = u.Host
-	return http.DefaultTransport.RoundTrip(out)
-}
-
-type qoderMemStore map[string]json.RawMessage
-
-func (s qoderMemStore) Get(ctx context.Context, accountID, key string) (json.RawMessage, error) {
-	return s[accountID+":"+key], nil
-}
-func (s qoderMemStore) Set(ctx context.Context, accountID, key string, v json.RawMessage) error {
-	s[accountID+":"+key] = v
-	return nil
-}
-
-// TestQoderPluginForwardQueuedHealthAndUsage drives the real qoder plugin
-// forward hook (loaded from plugins/qoder, with a loopback-rewriting host
-// fetch transport standing in for the allowed api2.qoder.sh host) and asserts
-// the queued answer becomes a failed usage_event + /health queued outcome,
-// and a success breaks it.
-func TestQoderPluginForwardQueuedHealthAndUsage(t *testing.T) {
+// TestPluginForwardQueuedHealthAndUsage drives a synthetic plugin forward
+// hook (temp dir, arbitrary id) that emits a queued KError while its config
+// flag is set and a normal text reply afterwards: the queued answer becomes
+// a failed usage row + /health queued outcome, and a success breaks it.
+func TestPluginForwardQueuedHealthAndUsage(t *testing.T) {
 	upstreamfailures.Reset()
 	t.Cleanup(upstreamfailures.Reset)
 
 	var queued atomic.Bool
 	queued.Store(true)
-	const queuedFrame = `{"code":"10605","message":"{\"isQueued\":true,\"retryAfterSeconds\":30}"}`
-	const okFrame = `{"body":"{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion\",\"model\":\"seed-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"qd-ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}"}`
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if queued.Load() {
-			_, _ = w.Write([]byte(queuedFrame))
-			return
-		}
-		_, _ = w.Write([]byte(okFrame))
-	}))
-	defer fake.Close()
-
-	host := pluginrt.NewHost([]string{filepath.Join("..", "..", "..", "plugins", "qoder")}, pluginrt.HostOptions{
+	const pluginJS = `export const manifest = { id: "qplug", api: "^1", kind: "openai", label: "Queued Plug", login: "key" };
+export async function forward(req, emit) {
+  const isQueued = await host.config.get("SYNTH_QUEUED");
+  if (isQueued === true) {
+    emit({ Kind: 12, Text: "模型排队中，请稍后重试", Code: "queued", Status: 429 });
+    return { status: 429 };
+  }
+  emit({ Kind: 1, Text: "qd-ok" });
+  emit({ Kind: 10, Stop: "stop" });
+  return { status: 200 };
+}
+`
+	dir := t.TempDir()
+	pdir := filepath.Join(dir, "qplug")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "index.js"), []byte(pluginJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host := pluginrt.NewHost([]string{dir}, pluginrt.HostOptions{
 		AllowInternal: true,
-		Fetch:         &http.Client{Transport: qoderRewriteTransport{target: fake.URL}},
-		Store:         qoderMemStore{},
 		ConfigGet: func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
-			if key == "QODER_SKIP_QUEUE_WAIT" {
-				return json.RawMessage("true"), nil
+			if key == "SYNTH_QUEUED" {
+				if queued.Load() {
+					return json.RawMessage("true"), nil
+				}
+				return json.RawMessage("false"), nil
 			}
 			return nil, nil
 		},
 	})
 	ctx := context.Background()
 	if err := host.Scan(ctx); err != nil {
-		t.Fatalf("scan qoder plugin: %v", err)
+		t.Fatalf("scan plugin: %v", err)
 	}
-	if !host.HasHook("qoder", "forward") {
-		t.Fatal("qoder plugin must export forward")
+	if !host.HasHook("qplug", "forward") {
+		t.Fatal("plugin must export forward")
 	}
-	session, _ := json.Marshal(map[string]any{
-		"schemaVersion": 1, "region": "global", "accessToken": "dt-test-not-real-0123456789",
-		"refreshToken": "rt-test-not-real-0123456789", "userId": "uid-test",
-		"expiresAtMs": time.Now().Add(time.Hour).UnixMilli(),
-		"machineId":   "mid-test", "machineToken": "mt-test", "machineType": "linux", "generation": 1,
-	})
-	_ = host
 
 	st, hctx := newHealthFixStore(t)
-	seedHealthFix(t, st, hctx, "qplat", "qoder", "qacct", true, `{"items":["seed-model"]}`)
-	if err := st.SetSecret(hctx, "session:provider:qacct", "session", string(session)); err != nil {
-		t.Fatalf("set session secret: %v", err)
-	}
+	seedHealthFix(t, st, hctx, "qplat", "openai", "qacct", true, `{"items":["seed-model"]}`)
 	if err := st.SetSecret(hctx, "key:provider:qacct:key", "api_key",
-		fmt.Sprintf(`{"apiKey":%q}`, "sk-qoder-test-not-real")); err != nil { // privacy:allow — 编造的样例
+		`{"apiKey":"sk-test-not-real-0123456789"}`); err != nil { // privacy:allow — 编造的样例
 		t.Fatalf("set key secret: %v", err)
 	}
-	// host store is a plain map here; seed the account-scoped session row.
-	hostStore := qoderMemStore{
-		"qacct:session:provider:qacct": session,
-	}
-
-	catalog := &pipeline.Catalog{Published: map[string][]pipeline.Target{
-		"seed-model": {{
-			PluginID: "qoder", AccountRef: "qacct", PlatformID: "qplat",
-			PlatformKind: "qoder", BaseURL: "https://api2.qoder.sh",
-			Dialect: dialect.DialectChat, Weight: 10,
-		}},
-	}}
-	_ = hostStore
-
 	usage := &captureUsage{}
-	// Per-test host with the seeded in-memory store.
-	h2 := pluginrt.NewHost([]string{filepath.Join("..", "..", "..", "plugins", "qoder")}, pluginrt.HostOptions{
-		AllowInternal: true,
-		Fetch:         &http.Client{Transport: qoderRewriteTransport{target: fake.URL}},
-		Store:         hostStore,
-		ConfigGet: func(ctx context.Context, pluginID, key string) (json.RawMessage, error) {
-			if key == "QODER_SKIP_QUEUE_WAIT" {
-				return json.RawMessage("true"), nil
-			}
-			return nil, nil
-		},
-	})
-	if err := h2.Scan(ctx); err != nil {
-		t.Fatalf("scan qoder host: %v", err)
-	}
 	s := &Server{
-		Pipe:                &pipeline.Pipe{Host: h2},
-		Upstream:            pipeline.Upstream{Base: "https://api2.qoder.sh", Dialect: dialect.DialectChat},
-		Routing:             catalog,
+		Pipe:                &pipeline.Pipe{Host: host},
+		Upstream:            pipeline.Upstream{Base: "https://fplat.example", Dialect: dialect.DialectChat},
+		Routing:             replyPluginCatalog("qplug", "qplat"),
 		Store:               st,
 		Admin:               healthFixAdmin(st),
 		Usage:               usage,
@@ -571,18 +514,15 @@ func TestQoderPluginForwardQueuedHealthAndUsage(t *testing.T) {
 	if status != http.StatusTooManyRequests || !strings.Contains(body, "排队") {
 		t.Fatalf("second queued request = %d (%s), want 429 queue reply", status, body)
 	}
-	if len(usage.rows) < 2 {
-		t.Fatalf("usage rows = %d, want >=2", len(usage.rows))
-	}
-	if len(usage.rows) < 2 {
-		t.Fatalf("usage rows = %d, want >=2", len(usage.rows))
+	if len(usage.rows) != 2 {
+		t.Fatalf("usage rows = %d, want 2", len(usage.rows))
 	}
 	last := usage.rows[len(usage.rows)-1]
 	if last.Ok || last.Status != 429 || last.UpstreamStatus != 429 || last.Error == "" {
 		t.Fatalf("queued usage row = %+v, want failed status 429/upstream 429/error", last)
 	}
-	if last.Client != "Qoder" || last.ProviderID != "qplat" || last.Model != "seed-model" {
-		t.Fatalf("queued usage attribution = client %q provider %q model %q, want Qoder/qplat/seed-model", last.Client, last.ProviderID, last.Model)
+	if last.Client != "开放平台（OpenAI 兼容）" || last.ProviderID != "qplat" || last.Model != "seed-model" {
+		t.Fatalf("queued usage attribution = client %q provider %q model %q, want openai/qplat/seed-model", last.Client, last.ProviderID, last.Model)
 	}
 	if state, _, _ := healthStateOf(t, gw.URL, "qplat"); state != "queued" {
 		t.Fatalf("state after two queued requests = %q, want queued", state)

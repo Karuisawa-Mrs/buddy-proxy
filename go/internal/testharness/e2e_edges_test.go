@@ -3,7 +3,7 @@ package testharness_test
 // e2e_edges_test.go — 真二进制 e2e 的边角补充：
 //
 //	1) benefits 非空 lastRunAt：走真实 periodic/benefits 运行路径
-//	   （PERIODIC_ENABLED=true、BENEFITS_DISABLED=false、真实 minimax 插件），
+//	   （PERIODIC_ENABLED=true、BENEFITS_DISABLED=false、合成 benefits 插件），
 //	   断言 /health benefits.lastRunAt 是真实运行时写出的非空 ISO 8601，
 //	   断言 lastOutcome 里有该账号，并验证进程能正常 StopAndWait。
 //	2) gemini / anthropic 平台 base 带版本段时的上游目标路径（版本段不双拼）。
@@ -16,7 +16,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,28 +29,30 @@ import (
 // ── 1) benefits 非空 ISO lastRunAt（真实 periodic 运行路径） ────────────────
 
 func TestE2EBenefitsLastRunAtISO(t *testing.T) {
+	const pluginJS = `export const manifest = { id: "synthben", api: "^1", kind: "openai", label: "Synth Benefits" };
+export async function benefits(accountRef) {
+  return { upstream: String(accountRef?.accountId ?? ""), ok: true, signedIn: true, credits: 3, report: ["签到 +3 点"] };
+}
+`
+	root := t.TempDir()
+	writeSynthPlugin(t, root, "synthben", pluginJS)
 	dataDir := t.TempDir()
 	e2eSeedPlatforms(t, dataDir, []e2ePlatform{
 		{
-			id:       "minimax",
-			label:    "MiniMax Code",
-			kind:     "minimax",
+			id:       "synthben",
+			label:    "Synth Benefits",
+			kind:     "openai",
 			baseURL:  "http://127.0.0.1:1",
-			models:   `{"items":["MiniMax-M2"]}`,
+			models:   `{"items":["m"]}`,
 			noCred:   true,
 			disabled: false,
 		},
 	}, func(ctx context.Context, st *store.Store) {
-		// 启用真实 minimax 插件：benefits 钩子由插件导出，周期第一步就会跑。
-		if err := st.UpsertPluginRow(ctx, store.PluginRow{
-			ID: "minimax", Source: "dir:minimax", State: "active",
-			Manifest: `{"id":"minimax","kind":"minimax"}`, UpdatedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("seed plugin minimax active: %v", err)
-		}
+		// 启用合成插件（temp dir）：benefits 钩子由插件导出，周期第一步就会跑。
+		pluginCfgSeedActivePlugin(t, ctx, st, "synthben", "openai")
 	})
 	gw := e2eGateway(t, dataDir, map[string]string{
-		"FACADE_PLUGINS_DIR": filepath.Join(repoRoot(t), "plugins"),
+		"FACADE_PLUGINS_DIR": root,
 		"PERIODIC_ENABLED":   "true",
 		"BENEFITS_DISABLED":  "false",
 	})
@@ -97,17 +98,17 @@ func TestE2EBenefitsLastRunAtISO(t *testing.T) {
 
 	outcomes, ok := benefits["lastOutcome"].([]any)
 	if !ok || len(outcomes) == 0 {
-		t.Fatalf("/health benefits.lastOutcome = %v, want at least one outcome from the real benefits round (body %s)", benefits["lastOutcome"], lastBody)
+		t.Fatalf("/health benefits.lastOutcome = %v, want at least one outcome from the synthetic benefits round (body %s)", benefits["lastOutcome"], lastBody)
 	}
 	found := false
 	for _, raw := range outcomes {
 		o, _ := raw.(map[string]any)
-		if o["upstream"] == "minimax-acct" {
+		if o["upstream"] == "synthben-acct" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("/health benefits.lastOutcome = %v, want an entry for minimax-acct", outcomes)
+		t.Fatalf("/health benefits.lastOutcome = %v, want an entry for synthben-acct", outcomes)
 	}
 
 	// 后台周期不能拖住退出：SIGTERM 后进程应正常收敛。

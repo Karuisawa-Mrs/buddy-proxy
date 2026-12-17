@@ -152,7 +152,7 @@ func TestSmokeHealthOk(t *testing.T) {
 	gw := startGW(t, map[string]string{
 		"FACADE_UPSTREAM_BASE":    up.URL(),
 		"FACADE_UPSTREAM_DIALECT": "chat",
-		"FACADE_PLUGINS_DIR":      filepath.Join(repoRoot(t), "plugins"),
+		"FACADE_PLUGINS_DIR":      t.TempDir(),
 	})
 	status, _, body := doJSON(t, http.MethodGet, gw.Base+"/health", nil, nil)
 	if status != 200 {
@@ -244,22 +244,21 @@ func TestSmokeOwnershipProbeDistinguishesTokens(t *testing.T) {
 
 // ── ② 厂商代表路（真二进制，env 上游按方言挂载时应发生的形状） ──────────────
 
-// minimax/zcode 目标面是 Anthropic：客户端走 chat 入口、上游按 anthropic
-// minimax/zcode 目标面是 Anthropic：客户端走 anthropic 入口
-// (/anthropic/v1/messages——bare /v1/messages 已按 2026-12-15 用户定版
-// 删除）、上游按 anthropic 方言转发时，上游应收到 Anthropic 形状请求
-// (/v1/messages、messages 完整)。
-func TestSmokeVendorAnthropicEntryForwardsShape(t *testing.T) {
+// ── ② 入口方言代表路（真二进制，env 上游按方言挂载时应发生的形状） ──────────
+
+// 客户端走 anthropic 入口（/anthropic/v1/messages——bare /v1/messages 已按
+// 2026-12-15 用户定版删除）、上游按 anthropic 方言转发时，上游应收到
+// Anthropic 形状请求（/v1/messages、messages 完整）。
+func TestSmokeAnthropicEntryForwardsShape(t *testing.T) {
 	up := fakeupstream.StartWithHandler(t, func(req fakeupstream.CapturedRequest) *fakeupstream.Response {
 		return &fakeupstream.Response{Status: 200, Body: `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"anthropic-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`}
 	})
 	gw := startGW(t, map[string]string{
 		"FACADE_UPSTREAM_BASE":    up.URL(),
 		"FACADE_UPSTREAM_DIALECT": "anthropic",
-		"FACADE_PLUGINS_DIR":      filepath.Join(repoRoot(t), "plugins"),
 	})
 	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/anthropic/v1/messages",
-		map[string]any{"model": "MiniMax-M3", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
+		map[string]any{"model": "m", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
 	if status != 200 {
 		t.Fatalf("POST /anthropic/v1/messages = %d, want 200 (body %s)", status, body)
 	}
@@ -273,18 +272,15 @@ func TestSmokeVendorAnthropicEntryForwardsShape(t *testing.T) {
 	}
 }
 
-// workbuddy/qoder 目标面是 OpenAI chat 形状：客户端 chat 入口转发到 chat
-// 上游时上游应收到 chat completions 形状（这是宿主兜底面的可达形状；
-// 插件自取面的 system 重写/COSY 签名见 GAP-1）。
-func TestSmokeVendorChatEntryForwardsShape(t *testing.T) {
+// 客户端 chat 入口转发到 chat 上游时上游应收到 chat completions 形状。
+func TestSmokeChatEntryForwardsShape(t *testing.T) {
 	up := chatFake(t)
 	gw := startGW(t, map[string]string{
 		"FACADE_UPSTREAM_BASE":    up.URL(),
 		"FACADE_UPSTREAM_DIALECT": "chat",
-		"FACADE_PLUGINS_DIR":      filepath.Join(repoRoot(t), "plugins"),
 	})
 	status, _, body := doJSON(t, http.MethodPost, gw.Base+"/v1/chat/completions",
-		map[string]any{"model": "glm-5.3", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
+		map[string]any{"model": "m", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
 	if status != 200 {
 		t.Fatalf("POST chat = %d, want 200 (body %s)", status, body)
 	}
@@ -293,87 +289,95 @@ func TestSmokeVendorChatEntryForwardsShape(t *testing.T) {
 	}
 }
 
-// tokenrhythm 明细面（额度经 quotaProbe）：GAP-3 修复后 host.store
-// 可达、fetch 回传带 bodyText——无凭据账号的确定性答案是 missing
-// （插件读不到凭据键 →「这个账号还没有账号密码」），不再是
-// unknown。ok/no_quota 需要真上游会话（钱包接口在插件写死的
-// API_BASE 上），fake 不可达，不在此断。
-func TestSmokeTokenrhythmQuotaProbeViaHost(t *testing.T) {
-	host := pluginrt.NewHost([]string{filepath.Join(repoRoot(t), "plugins", "tokenrhythm")}, pluginrt.HostOptions{AllowInternal: true, Store: quotaTestStoreOf(t)})
+// quotaProbe 经宿主 host.store 读账号凭据：空 store 时确定性答案是
+// missing，写入账号作用域的凭据缓存行后同一钩子回答 ok——钉住宿主注入
+// host.store（与 binary 的 pluginStoreOf 同键形）与调用期作用域。
+func TestSmokeQuotaProbeViaHostStore(t *testing.T) {
+	const pluginJS = `export const manifest = { id: "quotaprobeplug", api: "^1", label: "Quota Probe Plug" };
+export async function quotaProbe(accountRef) {
+  const acct = String(accountRef?.accountId ?? accountRef?.id ?? "");
+  const cred = await host.store.get("cred:provider:" + acct);
+  if (!cred) return { state: "missing", message: "还没有账号密码", views: [], recoverAt: null };
+  return { state: "ok", message: "ok", views: [], recoverAt: null };
+}
+`
+	dir := t.TempDir()
+	writeSynthPlugin(t, dir, "quotaprobeplug", pluginJS)
+	st := quotaTestStoreOf(t)
+	host := pluginrt.NewHost([]string{dir}, pluginrt.HostOptions{AllowInternal: true, Store: st})
 	if err := host.Scan(context.Background()); err != nil {
-		t.Fatalf("scan tokenrhythm plugin: %v", err)
+		t.Fatalf("scan quota probe plugin: %v", err)
 	}
-	raw, err := host.CallForAccount(context.Background(), "tokenrhythm", "acct-1", "quotaProbe",
-		map[string]any{"accountId": "acct-1", "id": "acct-1", "platform": "tokenrhythm"})
-	if err != nil {
-		t.Fatalf("quotaProbe call: %v", err)
+	call := func() (string, string) {
+		raw, err := host.CallForAccount(context.Background(), "quotaprobeplug", "acct-1", "quotaProbe",
+			map[string]any{"accountId": "acct-1", "id": "acct-1", "platform": "synthplat"})
+		if err != nil {
+			t.Fatalf("quotaProbe call: %v", err)
+		}
+		var probe struct {
+			State   string `json:"state"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			t.Fatalf("quotaProbe answer not JSON: %v (%s)", err, raw)
+		}
+		return probe.State, probe.Message
 	}
-	var probe struct {
-		State   string `json:"state"`
-		Message string `json:"message"`
+	if state, msg := call(); state != "missing" {
+		t.Fatalf("quotaProbe with empty host store = %q (%q), want missing", state, msg)
 	}
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		t.Fatalf("quotaProbe answer not JSON: %v (%s)", err, raw)
+	if err := st.st.SetCache(context.Background(), "acct-1:cred:provider:acct-1", `{"password":"pw-test-not-real"}`); err != nil {
+		t.Fatalf("seed credential cache: %v", err)
 	}
-	known := map[string]bool{"ok": true, "no_quota": true, "blocked": true, "unauthorized": true, "rate_limited": true, "missing": true, "unknown": true}
-	if !known[probe.State] {
-		t.Fatalf("quotaProbe state = %q, want one of the seven TS states (raw %s)", probe.State, raw)
-	}
-	// GAP-3 目标口径：store 已注入（quotaTestStore 与 binary 的
-	// pluginStoreOf 同键形）时，无凭据账号回答 missing——插件真读
-	// 到了 store 并判「还没有账号密码」；unknown 只剩给真读不到
-	// 的失败面（网络/401/限流），无凭据不再落这里。
-	if probe.State != "missing" {
-		t.Fatalf("quotaProbe with bound host store and no credential = %q (%q), want missing", probe.State, probe.Message)
+	if state, msg := call(); state != "ok" {
+		t.Fatalf("quotaProbe after seeding host store = %q (%q), want ok", state, msg)
 	}
 }
 
-// 四厂商 forwardStream 帧译代表路（宿主 CallStream 喂帧面，现行可达面）：
-// 每家喂一帧其上游方言帧，应出该方言对应的 ir 事件（Start/Text/Stop/Usage）
-// 或该家自己的错误事件——只断「译出事件且含上游文本/错误词」，不断内部形状。
-func TestSmokeVendorForwardStreamFrames(t *testing.T) {
-	cases := []struct {
-		name    string
-		plugin  string
-		frames  string
-		wantSub string // 事件里应出现的文本
-	}{
-		{name: "minimax anthropic frames", plugin: "minimax",
-			frames:  "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"MiniMax-M3\"}}\n{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"mm-ok\"}}\n{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}\n",
-			wantSub: "mm-ok"},
-		{name: "zcode anthropic frames", plugin: "zcode",
-			frames:  "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"glm-5.3\"}}\n{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"zc-ok\"}}\n{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}\n",
-			wantSub: "zc-ok"},
-		{name: "workbuddy chat frames", plugin: "workbuddy-cn",
-			frames:  "{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"wb-ok\"},\"finish_reason\":\"stop\"}]}\n",
-			wantSub: "wb-ok"},
-		{name: "qoder legacy envelope frames", plugin: "qoder",
-			frames:  "{\"statusCode\":200,\"body\":{\"id\":\"chatcmpl-1\",\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"qd-ok\"},\"finish_reason\":\"stop\"}]}}\n",
-			wantSub: "qd-ok"},
+// forwardStream 帧契约（宿主 CallStream 喂帧面）：SSE data: 前缀由宿主
+// 剥掉、空行与 event: 字段跳过、其余行原样作为帧；EOF 调 onStreamEnd 冲出
+// 尾巴。用临时目录合成插件钉住通用契约，不加载真实插件目录。
+func TestSmokeForwardStreamFrameContract(t *testing.T) {
+	const pluginJS = `export const manifest = { id: "streamplug", api: "^1", label: "Stream Plug" };
+export function forwardStream(req, frame, emit) {
+  let text = frame;
+  try {
+    const obj = JSON.parse(frame);
+    if (obj && typeof obj.text === "string") text = obj.text;
+  } catch (e) {}
+  emit({ Kind: 1, Text: text });
+}
+export function onStreamEnd(req, emit) {
+  emit({ Kind: 10, Stop: "stop" });
+}
+`
+	dir := t.TempDir()
+	writeSynthPlugin(t, dir, "streamplug", pluginJS)
+	host := pluginrt.NewHost([]string{dir}, pluginrt.HostOptions{AllowInternal: true})
+	if err := host.Scan(context.Background()); err != nil {
+		t.Fatalf("scan stream plugin: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			host := pluginrt.NewHost([]string{filepath.Join(repoRoot(t), "plugins", tc.plugin)}, pluginrt.HostOptions{AllowInternal: true})
-			if err := host.Scan(context.Background()); err != nil {
-				t.Fatalf("scan %s: %v", tc.plugin, err)
-			}
-			var events []ir.Event
-			err := host.CallStream(context.Background(), tc.plugin, []byte(`{"model":"m"}`),
-				strings.NewReader(tc.frames), func(ev ir.Event) error { events = append(events, ev); return nil })
-			if err != nil {
-				t.Fatalf("CallStream %s: %v", tc.plugin, err)
-			}
-			if len(events) == 0 {
-				t.Fatal("no events emitted, want the plugin frame translated")
-			}
-			joined := ""
-			for _, ev := range events {
-				joined += ev.Text + ev.Code + "|"
-			}
-			if !strings.Contains(joined, tc.wantSub) {
-				t.Fatalf("events = %+v, want text %q somewhere", events, tc.wantSub)
-			}
-		})
+	if !host.HasHook("streamplug", "forwardStream") {
+		t.Fatal("streamplug must export forwardStream")
+	}
+	body := "data: {\"text\":\"one\"}\n\nevent: ignored\ndata: {\"text\":\"two\"}\n\nplain-frame\n"
+	var events []ir.Event
+	err := host.CallStream(context.Background(), "streamplug", []byte(`{"model":"m"}`),
+		strings.NewReader(body), func(ev ir.Event) error { events = append(events, ev); return nil })
+	if err != nil {
+		t.Fatalf("CallStream: %v", err)
+	}
+	if len(events) != 4 {
+		t.Fatalf("events = %+v, want 3 text events + 1 stop from onStreamEnd", events)
+	}
+	wantTexts := []string{"one", "two", "plain-frame"}
+	for i, want := range wantTexts {
+		if events[i].Kind != ir.KText || events[i].Text != want {
+			t.Errorf("event %d = %+v, want KText %q", i, events[i], want)
+		}
+	}
+	if events[3].Kind != ir.KStop || events[3].Stop != "stop" {
+		t.Errorf("last event = %+v, want KStop stop from onStreamEnd", events[3])
 	}
 }
 

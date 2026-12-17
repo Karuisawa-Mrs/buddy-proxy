@@ -2,118 +2,92 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"agentfacade/internal/dialect"
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/pluginrt"
 )
 
-// TestPluginAnthropicUsageCacheAccounting drives the real minimax and zcode
-// plugins (both decode Anthropic-shaped upstream usage where input_tokens
-// EXCLUDES cache) through the gateway forward path against a fake upstream
-// answering Anthropic usage, and asserts prompt_tokens includes cache read +
-// cache creation.
-func TestPluginAnthropicUsageCacheAccounting(t *testing.T) {
-	const anthropicBody = `{"id":"msg_p","type":"message","role":"assistant","model":"up-model","content":[{"type":"text","text":"plg-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":3,"cache_read_input_tokens":5,"cache_creation_input_tokens":2}}`
-	cases := []struct {
-		name         string
-		pluginDir    string
-		pluginID     string
-		platformKind string
-		accountRef   string
-		clientLabel  string
-		session      map[string]any
-	}{
-		{
-			name: "zcode", pluginDir: filepath.Join("..", "..", "..", "plugins", "zcode"),
-			pluginID: "zcode", platformKind: "zcode", accountRef: "zacct", clientLabel: "ZCode",
-			session: map[string]any{
-				"token": "tok-zcode-test-not-real-0123456789", "deviceId": "dev-test",
-				"expiresAtMs": time.Now().Add(time.Hour).UnixMilli(), "generation": 1,
-			},
-		},
-		{
-			name: "minimax", pluginDir: filepath.Join("..", "..", "..", "plugins", "minimax"),
-			pluginID: "minimax", platformKind: "minimax", accountRef: "macct", clientLabel: "MiniMax Code",
-			session: map[string]any{
-				"accessToken": "tok-minimax-test-not-real-0123456789", "refreshToken": "rt-test-not-real",
-				"userId": "uid-test", "region": "cn", "generation": 1,
-				"expiresAtMs": time.Now().Add(time.Hour).UnixMilli(),
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(anthropicBody))
-			}))
-			defer fake.Close()
-			sessionJSON, err := json.Marshal(tc.session)
-			if err != nil {
-				t.Fatalf("marshal session: %v", err)
-			}
-			hostStore := qoderMemStore{
-				tc.accountRef + ":session:provider:" + tc.accountRef: sessionJSON,
-			}
-			host := pluginrt.NewHost([]string{tc.pluginDir}, pluginrt.HostOptions{
-				AllowInternal: true,
-				Fetch:         &http.Client{Transport: qoderRewriteTransport{target: fake.URL}},
-				Store:         hostStore,
-			})
-			ctx := context.Background()
-			if err := host.Scan(ctx); err != nil {
-				t.Fatalf("scan %s plugin: %v", tc.name, err)
-			}
-			if !host.HasHook(tc.pluginID, "forward") {
-				t.Fatalf("%s plugin must export forward", tc.name)
-			}
-			catalog := &pipeline.Catalog{Published: map[string][]pipeline.Target{
-				"seed-model": {{
-					PluginID: tc.pluginID, AccountRef: tc.accountRef, PlatformID: tc.pluginID + "plat",
-					PlatformKind: tc.platformKind, BaseURL: "https://" + tc.pluginID + ".example",
-					Dialect: dialect.DialectChat, Weight: 10,
-				}},
-			}}
-			usage := &captureUsage{}
-			s := &Server{
-				Pipe:     &pipeline.Pipe{Host: host},
-				Upstream: pipeline.Upstream{Base: "https://" + tc.pluginID + ".example", Dialect: dialect.DialectChat},
-				Routing:  catalog,
-				Usage:    usage,
-			}
-			gw := httptest.NewServer(s.Handler())
-			defer gw.Close()
+// usageSynthPluginJS is a minimal synthetic plugin (arbitrary id) that emits
+// Anthropic-shaped usage (input_tokens=10 excludes cache_read=5 and
+// cache_creation=2) on the forward path. The host must account
+// prompt_tokens = 10 + 5 + 2 = 17 for an Anthropic-dialect target.
+const usageSynthPluginJS = `export const manifest = { id: "usageplug", api: "^1", kind: "anthropic", label: "Usage Plug", login: "key" };
+export async function forward(req, emit) {
+  emit({ Kind: 1, Text: "plg-ok" });
+  emit({ Kind: 11, Usage: { Input: 10, Output: 3, CacheRead: 5, CacheWrite: 2 } });
+  emit({ Kind: 10, Stop: "stop" });
+  return { status: 200 };
+}
+`
 
-			const reqBody = `{"model":"seed-model","messages":[{"role":"user","content":"hi"}]}`
-			status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/chat/completions", reqBody, nil)
-			if status != http.StatusOK || !strings.Contains(string(body), "plg-ok") {
-				t.Fatalf("POST = %d (%s), want 200 with plg-ok", status, body)
-			}
-			if len(usage.rows) != 1 {
-				t.Fatalf("usage rows = %d, want 1", len(usage.rows))
-			}
-			row := usage.rows[0]
-			if !row.Ok || row.Status != 200 {
-				t.Fatalf("usage row = %+v, want ok/200", row)
-			}
-			if row.Input != 17 || row.Output != 3 {
-				t.Fatalf("usage tokens input=%d output=%d, want input=17 (10+5+2) output=3", row.Input, row.Output)
-			}
-			if row.Client != tc.clientLabel {
-				t.Fatalf("usage client = %q, want %q", row.Client, tc.clientLabel)
-			}
-		})
+// TestPluginAnthropicUsageCacheAccounting drives a synthetic plugin through
+// the gateway's Anthropic forward path against an Anthropic-dialect target
+// and asserts prompt_tokens includes cache read + cache creation.
+func TestPluginAnthropicUsageCacheAccounting(t *testing.T) {
+	dir := t.TempDir()
+	pdir := filepath.Join(dir, "usageplug")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "index.js"), []byte(usageSynthPluginJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host := pluginrt.NewHost([]string{dir}, pluginrt.HostOptions{AllowInternal: true})
+	ctx := context.Background()
+	if err := host.Scan(ctx); err != nil {
+		t.Fatalf("scan usage plugin: %v", err)
+	}
+	if !host.HasHook("usageplug", "forward") {
+		t.Fatal("usageplug must export forward")
+	}
+
+	catalog := &pipeline.Catalog{Published: map[string][]pipeline.Target{
+		"seed-model": {{
+			PluginID: "usageplug", AccountRef: "uacct", PlatformID: "uplat",
+			PlatformKind: "anthropic", BaseURL: "https://uplat.example",
+			Dialect: dialect.DialectAnthropic, Weight: 10,
+		}},
+	}}
+	usage := &captureUsage{}
+	s := &Server{
+		Pipe:     &pipeline.Pipe{Host: host},
+		Upstream: pipeline.Upstream{Base: "https://uplat.example", Dialect: dialect.DialectAnthropic},
+		Routing:  catalog,
+		Usage:    usage,
+	}
+	gw := httptest.NewServer(s.Handler())
+	defer gw.Close()
+
+	const reqBody = `{"model":"seed-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+	status, _, body := doReq(t, http.MethodPost, gw.URL+"/anthropic/v1/messages", reqBody, nil)
+	if status != http.StatusOK || !strings.Contains(string(body), "plg-ok") {
+		t.Fatalf("POST = %d (%s), want 200 with plg-ok", status, body)
+	}
+	if len(usage.rows) != 1 {
+		t.Fatalf("usage rows = %d, want 1", len(usage.rows))
+	}
+	row := usage.rows[0]
+	if !row.Ok || row.Status != 200 {
+		t.Fatalf("usage row = %+v, want ok/200", row)
+	}
+	if row.Input != 17 || row.Output != 3 {
+		t.Fatalf("usage tokens input=%d output=%d, want input=17 (10+5+2) output=3", row.Input, row.Output)
+	}
+	if row.Client != "Anthropic 兼容" {
+		t.Fatalf("usage client = %q, want %q", row.Client, "Anthropic 兼容")
 	}
 }
 
+// TestAnthropicUsageSelection pins the generic dialect-driven input-token
+// 口径 selection: Anthropic dialect uses the cache-inclusive口径, other
+// dialects and arbitrary plugin ids keep the total口径.
 func TestAnthropicUsageSelection(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -124,12 +98,8 @@ func TestAnthropicUsageSelection(t *testing.T) {
 	}{
 		{"anthropic direct", "", "", dialect.DialectAnthropic, true},
 		{"chat direct", "", "", dialect.DialectChat, false},
-		{"zcode plugin id", "zcode", "", dialect.DialectChat, true},
-		{"minimax plugin id", "minimax", "", dialect.DialectChat, true},
-		{"zcode platform kind", "", "zcode", dialect.DialectChat, true},
-		{"minimax platform kind", "", "minimax", dialect.DialectChat, true},
-		{"qoder plugin", "qoder", "qoder", dialect.DialectChat, false},
-		{"workbuddy plugin", "workbuddy-cn", "workbuddy", dialect.DialectChat, false},
+		{"responses direct", "", "", dialect.DialectResponses, false},
+		{"arbitrary plugin chat", "acme-plugin", "openai", dialect.DialectChat, false},
 	}
 	for _, tc := range cases {
 		if got := anthropicUsage(tc.pluginID, tc.platformKind, tc.d); got != tc.want {

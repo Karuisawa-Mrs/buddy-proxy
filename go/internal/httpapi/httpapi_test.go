@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -688,17 +689,12 @@ func TestFamilyMismatched404(t *testing.T) {
 
 // TestForwardResponsesQuotaOnlyPluginGoesDirect pins the dialect-row
 // forward path: a platform row whose only plugin is QUOTA+LOGIN (no
-// forward export — the opencode-go shape) must NOT take the plugin
-// forward path. The request goes straight to the platform row's
-// base_url with the account's stored inference key, answering 200.
+// forward export) must NOT take the plugin forward path. The request goes
+// straight to the platform row's base_url with the account's stored
+// inference key, answering 200.
 //
-// Red proof (pre-fix): Candidates filled PluginID with the platform id,
-// UsePlugin only checked registration + state, so the QUOTA-only plugin
-// was selected; ForwardViaPlugin then fetched the upstream through the
-// plugin face (no Authorization, wrong shape) and the upstream's 404
-// passed through verbatim. The fake upstream below models that: it
-// only answers 200 for the direct path (Bearer sk-direct), everything
-// else 404.
+// The plugin is a synthetic QUOTA-only plugin written to a temp dir (the
+// host must not run inference through a plugin that never exports forward).
 func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
 	const directKey = "sk-direct"
 	var gotPath, gotAuth string
@@ -716,6 +712,20 @@ func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
 	}))
 	t.Cleanup(up.Close)
 
+	dir := t.TempDir()
+	pdir := filepath.Join(dir, "quotaplug")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const pluginJS = `export const manifest = { id: "quotaplug", api: "^1", kind: "responses", label: "Quota Plug", login: "key" };
+export async function quotaProbe(accountRef) {
+  return { state: "missing", message: "no credential", views: [], recoverAt: null };
+}
+`
+	if err := os.WriteFile(filepath.Join(pdir, "index.js"), []byte(pluginJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	ctx := context.Background()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -727,14 +737,14 @@ func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
 	}
 	now := time.Now()
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
-		ID: "opencode-go", Label: "opencode-go", BaseURL: up.URL, Kind: "responses",
-		Models:      `{"items":["m"]}`,
+		ID: "quotaplug", Label: "quotaplug", BaseURL: up.URL, Kind: "responses",
+		Models:    `{"items":["m"]}`,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed platform: %v", err)
 	}
 	if err := st.UpsertProvider(ctx, store.ProviderRow{
-		ID: "acc-1", Platform: "opencode-go", Enabled: true, Weight: 10,
+		ID: "acc-1", Platform: "quotaplug", Enabled: true, Weight: 10,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed provider: %v", err)
@@ -743,19 +753,19 @@ func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
 		t.Fatalf("seed inference key: %v", err)
 	}
 
-	// opencode-go is registered ACTIVE; every other scanned plugin stays
-	// off (the default when absent from PluginStates).
-	host := pluginrt.NewHost([]string{pluginDir(t)}, pluginrt.HostOptions{
-		PluginStates: map[string]pluginrt.State{"opencode-go": pluginrt.StateActive},
+	// quotaplug is registered ACTIVE; every other scanned plugin stays off
+	// (the default when absent from PluginStates).
+	host := pluginrt.NewHost([]string{dir}, pluginrt.HostOptions{
+		PluginStates: map[string]pluginrt.State{"quotaplug": pluginrt.StateActive},
 	})
 	if err := host.Scan(ctx); err != nil {
 		t.Fatalf("scan plugins: %v", err)
 	}
-	if !host.HasHook("opencode-go", "quotaProbe") {
-		t.Fatal("opencode-go should export quotaProbe (the QUOTA-only shape)")
+	if !host.HasHook("quotaplug", "quotaProbe") {
+		t.Fatal("quotaplug should export quotaProbe (the QUOTA-only shape)")
 	}
-	if host.HasHook("opencode-go", "forward") {
-		t.Fatal("opencode-go must NOT export forward — this test needs the QUOTA-only shape")
+	if host.HasHook("quotaplug", "forward") {
+		t.Fatal("quotaplug must NOT export forward — this test needs the QUOTA-only shape")
 	}
 
 	upst := pipeline.Upstream{Base: up.URL, Dialect: dialect.DialectResponses}
@@ -787,15 +797,4 @@ func TestForwardResponsesQuotaOnlyPluginGoesDirect(t *testing.T) {
 	if gotAuth != "Bearer "+directKey {
 		t.Fatalf("upstream Authorization = %q, want the account's stored inference key (direct path)", gotAuth)
 	}
-}
-
-// pluginDir resolves the repo's plugins/ directory (the same dir the
-// admin face scans in tests).
-func pluginDir(t *testing.T) string {
-	t.Helper()
-	abs, err := filepath.Abs(filepath.Join("..", "..", "..", "plugins"))
-	if err != nil {
-		t.Fatalf("abs plugins dir: %v", err)
-	}
-	return abs
 }
