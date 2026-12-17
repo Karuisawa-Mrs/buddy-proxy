@@ -1792,6 +1792,36 @@ function emitAggregate(state, model, emit) {
   emit({ Kind: K.Stop, Stop: calls.length ? "tool" : normalizeChatFinish(agg.finish) });
   if (agg.usage) emit({ Kind: K.Usage, Usage: decodeChatUsage(agg.usage) });
 }
+
+// 整段响应文本 → ir 事件（forward 的事件面：流式逐帧译、非流式折叠聚合）。
+// forward 与测试辅助共用这一入口，行为完全一致。
+function emitResponseEvents(host, text, stream, model, emit) {
+  const state = newStreamState();
+  const frames = splitSseFrames(text);
+  if (stream) {
+    for (const fr of frames) translateFrame(host, state, fr.data, emit);
+    // translateFrame 已发 KError 收尾，这里不重复。
+    return;
+  }
+  const discard = () => {};
+  for (const fr of frames) translateFrame(host, state, fr.data, discard);
+  if (state.errorInfo) {
+    emit({
+      Kind: K.Error,
+      Text: state.errorInfo.text,
+      Code: state.errorInfo.code || "api_error",
+      Status: state.errorInfo.status,
+    });
+  } else {
+    emitAggregate(state, model, emit);
+  }
+}
+// 测试/离线辅助：以全新状态把整段响应文本译成事件数组（与 forward 同源）。
+export function __translateResponseEvents(text, stream, model) {
+  const events = [];
+  emitResponseEvents(currentHost(), String(text ?? ""), Boolean(stream), model, (ev) => events.push(ev));
+  return events;
+}
 // forwardStream(req, frame, emit)：宿主逐帧喂同一 req（ginm.go：同 req 值每帧复用引用）。
 // 译法状态按 req 对象身份存（WeakMap）；req 不是对象时用模块单例回退（单流串行调用下等价）。
 const streamStates = new WeakMap();
@@ -2117,29 +2147,7 @@ export async function forward(req, emit) {
       return { status, upstreamMaxTokens, upstreamError: rejection };
     }
     const text = respText(res);
-    if (emitFn) {
-      const state = newStreamState();
-      const frames = splitSseFrames(text);
-      if (req?.stream) {
-        for (const fr of frames) translateFrame(host, state, fr.data, emitFn);
-        if (state.errorInfo) {
-          // translateFrame 已发 KError 收尾，这里不重复。
-        }
-      } else {
-        const discard = () => {};
-        for (const fr of frames) translateFrame(host, state, fr.data, discard);
-        if (state.errorInfo) {
-          emitFn({
-            Kind: K.Error,
-            Text: state.errorInfo.text,
-            Code: state.errorInfo.code || "api_error",
-            Status: state.errorInfo.status,
-          });
-        } else {
-          emitAggregate(state, model, emitFn);
-        }
-      }
-    }
+    if (emitFn) emitResponseEvents(host, text, Boolean(req?.stream), model, emitFn);
     return { status, upstreamMaxTokens };
   }
 }

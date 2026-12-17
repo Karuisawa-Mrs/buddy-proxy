@@ -1,8 +1,9 @@
 // plugins/qoder-cn/index.js — Qoder（中国区）独立插件。
 //
-// 实现与 plugins/qoder（全球区）共用一份模块，入口固定区域为 cn：
-// 端点表、会话 region、模型目录全部只走中国区，不读账号/请求里的区域。
-import * as impl from "../qoder/index.js";
+// 与 plugins/qoder（全球区）源自同一份实现，复制为本目录 impl.js（独立仓库根，
+// 不再跨插件相对 import）；入口固定区域为 cn：端点表、会话 region、模型目录
+// 全部只走中国区，不读账号/请求里的区域。
+import * as impl from "./impl.js";
 
 impl.configureRegion("cn");
 
