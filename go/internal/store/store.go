@@ -980,6 +980,59 @@ func (s *Store) UpdatePlatformRow(ctx context.Context, r PlatformRow) error {
 	return nil
 }
 
+// RenamePlatform changes one platform's id and carries every structured
+// reference along in a single transaction (r.ID is the new id, oldID the
+// current one). The row update also applies the submitted
+// label/base_url/traits/headers/models_url/updated_at; models, kind,
+// region, created_at and plugin_ids stay as they are. usage_event is
+// history and is deliberately left pointing at the old id. Any failed
+// statement rolls the whole rename back.
+func (s *Store) RenamePlatform(ctx context.Context, oldID string, r PlatformRow) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: rename platform %q -> %q: %w", oldID, r.ID, err)
+	}
+	defer tx.Rollback()
+	traits := int64(0)
+	if r.TraitsFromCommon {
+		traits = 1
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE platform SET id = ?, label = ?, base_url = ?, traits_from_common = ?,
+			headers = ?, models_url = ?, updated_at = ? WHERE id = ?`,
+		r.ID, r.Label, r.BaseURL, traits, r.Headers, r.ModelsURL, r.UpdatedAt.UnixMilli(), oldID)
+	if err != nil {
+		return fmt.Errorf("store: rename platform %q -> %q: %w", oldID, r.ID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: rename platform %q -> %q: %w", oldID, r.ID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("store: rename platform %q -> %q: %w", oldID, r.ID, sql.ErrNoRows)
+	}
+	// Every structured reference to the platform id moves with it: the
+	// schema's platform-id columns minus usage_event (history stays).
+	cascades := []string{
+		"UPDATE provider SET platform = ? WHERE platform = ?",
+		"UPDATE platform_policy SET platform = ? WHERE platform = ?",
+		"UPDATE platform_model_override SET platform_id = ? WHERE platform_id = ?",
+		"UPDATE session_map SET upstream = ? WHERE upstream = ?",
+		"UPDATE platform_pin SET platform = ? WHERE platform = ?",
+		"UPDATE aggregate_target SET group_name = ? WHERE group_name = ?",
+		"UPDATE aggregate_usage SET group_name = ? WHERE group_name = ?",
+	}
+	for _, q := range cascades {
+		if _, err := tx.ExecContext(ctx, q, r.ID, oldID); err != nil {
+			return fmt.Errorf("store: rename platform %q -> %q: %w", oldID, r.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: rename platform %q -> %q commit: %w", oldID, r.ID, err)
+	}
+	return nil
+}
+
 // UpdatePlatformModels replaces the stored catalog JSON (TS
 // syncPlatformModels UPDATE; updated_at moves only when content changes —
 // the caller passes the already-decided updated_at).

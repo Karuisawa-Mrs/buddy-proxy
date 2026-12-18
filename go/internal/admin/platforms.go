@@ -52,6 +52,7 @@ type platformStore interface {
 	InsertPlatform(ctx context.Context, r store.PlatformRow) error
 	ClaimPlatformPlugin(ctx context.Context, platformID, pluginID string) error
 	UpdatePlatformRow(ctx context.Context, r store.PlatformRow) error
+	RenamePlatform(ctx context.Context, oldID string, r store.PlatformRow) error
 	UpdatePlatformModels(ctx context.Context, id, models string, updatedAt time.Time) error
 	DeletePlatformRow(ctx context.Context, id string) (bool, error)
 	SetPlatformPolicy(ctx context.Context, platform, policy string) error
@@ -83,6 +84,7 @@ const (
 	codePlatformIDReserved          = "PLATFORM_ID_RESERVED"            // InvalidArgument
 	codePlatformIDTakenByAccount    = "PLATFORM_ID_TAKEN_BY_ACCOUNT"    // AlreadyExists
 	codePlatformIDNotPreset         = "PLATFORM_ID_NOT_PRESET"          // InvalidArgument
+	codePlatformIDFixed             = "PLATFORM_ID_FIXED"               // InvalidArgument
 	codePlatformAlreadyExists       = "PLATFORM_ALREADY_EXISTS"         // AlreadyExists
 	codePlatformLabelMissing        = "PLATFORM_LABEL_MISSING"          // InvalidArgument
 	codePlatformBaseURLMissing      = "PLATFORM_BASE_URL_MISSING"       // InvalidArgument
@@ -510,12 +512,33 @@ func (s *service) UpdatePlatform(
 	if !found {
 		return nil, platErr(codePlatformNotFound, connect.CodeNotFound, fmt.Sprintf("no platform %s", id))
 	}
+	newID := strings.TrimSpace(req.Msg.GetNewId())
+	rename := newID != "" && newID != id
+	targetID := id
+	if rename {
+		targetID = newID
+	}
 	label := row.Label
 	if t := strings.TrimSpace(req.Msg.GetLabel()); t != "" {
 		label = t
 	}
 	pluginPlatform := s.isPluginKind(row.Kind)
 	baseURL := row.BaseURL
+	if rename {
+		if pluginPlatform {
+			return nil, platErr(codePlatformIDFixed, connect.CodeInvalidArgument,
+				fmt.Sprintf("平台 %s 由插件注册，id 固定不能改名", id))
+		}
+		if err := checkPlatformID(ctx, st, newID); err != nil {
+			return nil, err
+		}
+		if _, found, err := st.GetPlatformFull(ctx, newID); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		} else if found {
+			return nil, platErr(codePlatformAlreadyExists, connect.CodeAlreadyExists,
+				fmt.Sprintf("platform %s already exists", newID))
+		}
+	}
 	if !pluginPlatform && req.Msg.BaseUrl != nil {
 		baseURL = strings.TrimSpace(*req.Msg.BaseUrl)
 		if err := checkBaseURL(baseURL); err != nil {
@@ -542,14 +565,18 @@ func (s *service) UpdatePlatform(
 		traits = *req.Msg.TraitsFromCommon
 	}
 	updated := store.PlatformRow{
-		ID: id, Label: label, BaseURL: normalizeBaseURL(baseURL),
+		ID: targetID, Label: label, BaseURL: normalizeBaseURL(baseURL),
 		TraitsFromCommon: traits, Headers: serializeHeaders(headers),
 		UpdatedAt: time.Now(), ModelsURL: modelsURLVal,
 	}
-	if err := st.UpdatePlatformRow(ctx, updated); err != nil {
+	if rename {
+		if err := st.RenamePlatform(ctx, id, updated); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+	} else if err := st.UpdatePlatformRow(ctx, updated); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	saved, _, err := st.GetPlatformFull(ctx, id)
+	saved, _, err := st.GetPlatformFull(ctx, targetID)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
