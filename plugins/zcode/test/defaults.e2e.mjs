@@ -19,7 +19,7 @@ test("cfgNumber：空串回落代码默认而不是 0（静态守卫迁移）", 
   );
 });
 
-test("空配置串回落默认值：ZCODE_PROVIDER 空串 → zai", async () => {
+test("空配置串回落默认值：ZCODE_PROVIDER 空串 → bigmodel", async () => {
   const upstream = await startFakeUpstream(async () => ({
     status: 200,
     body: {
@@ -48,7 +48,49 @@ test("空配置串回落默认值：ZCODE_PROVIDER 空串 → zai", async () => 
           { accountId: "zc-acct" },
         );
         const req = upstream.requests[0];
-        assert.equal(JSON.parse(req.body).provider, "zai");
+        assert.equal(JSON.parse(req.body).provider, "bigmodel");
+      },
+    );
+  } finally {
+    await upstream.close();
+  }
+});
+
+test("显式 ZCODE_PROVIDER=zai 可覆盖默认 bigmodel，authorize_url 原样返回", async () => {
+  const authorizeUrl = "https://zcode.z.ai/login?flow=explicit-zai&channel=fake";
+  const upstream = await startFakeUpstream(async () => ({
+    status: 200,
+    body: {
+      code: 0,
+      data: {
+        flow_id: "flow-explicit",
+        poll_token: "poll-explicit",
+        authorize_url: authorizeUrl,
+        expires_at: 1797379200,
+      },
+    },
+  }));
+  try {
+    await withPlugin(
+      {
+        config: {
+          ZCODE_BASE_URL: upstream.url,
+          ZCODE_PROVIDER: "zai",
+        },
+        nowMs: NOW,
+      },
+      async (session) => {
+        const ticket = await session.callMulti(
+          "loginFlow.begin",
+          [null, { accountId: "zc-acct" }],
+          { accountId: "zc-acct" },
+        );
+        assert.equal(ticket.authorizationUrl, authorizeUrl);
+        assert.equal(ticket.state.login.authorizeUrl, authorizeUrl);
+        const req = upstream.requests[0];
+        assert.equal(req.method, "POST");
+        assert.equal(req.url, "/api/v1/oauth/cli/init");
+        assert.deepEqual(JSON.parse(req.body), { provider: "zai" });
       },
     );
   } finally {

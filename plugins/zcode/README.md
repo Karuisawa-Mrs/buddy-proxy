@@ -38,7 +38,7 @@ zcode 的地址与开关原本就经 `host.config.get` 现读，本单没有新�
 | `ZCODE_VERSION` | `4.2.0` | 模型头 `X-ZCode-App-Version` / UA |
 | `ZCODE_CLAIM_APP_VERSION` | `4.2.0` | 平台 API/投放头版本与查询串 `app_version` |
 | `ZCODE_CLIENT_LANGUAGE` | `zh-CN` | `X-Client-Language` |
-| `ZCODE_PROVIDER` | `zai` | 登录 init 的 `provider` |
+| `ZCODE_PROVIDER` | `bigmodel` | 登录 init 的 `provider`（国内 BigModel 流程；显式设 `zai` 仍走 Z.ai） |
 | `ZCODE_AUTO_CLAIM` | `true` | `jobs.run` 定时领取开关 |
 
 e2e 用 `ZCODE_BASE_URL` 指向 `127.0.0.1` 假上游；未设置或空串时落回默认值。
@@ -61,7 +61,8 @@ e2e 用 `ZCODE_BASE_URL` 指向 `127.0.0.1` 假上游；未设置或空串时落
 - `test/manifest.e2e.mjs`：manifest 全字段、宿主归一能力面
   `["forward","quota","credential","login","models"]`。
 - `test/login.e2e.mjs`：浏览器登录 `begin`（init 请求形状、poll token 头、票据、
-  默认 provider、相对/失败面）、`poll` pending → approved → `commit` 落库、
+  默认 provider（bigmodel）、authorize_url 原样返回、相对/失败面）、`poll` pending →
+  approved → `commit` 落库、
   `failed`/`expired`/ready 缺 token 映射、日志脱敏。
 - `test/credential-models.e2e.mjs`：`models` 默认目录与按额度桶 capabilities
   过滤；`credential.test` 有效/过期/未登录与 `credential.refresh` 无刷新通道。
@@ -81,6 +82,6 @@ e2e 用 `ZCODE_BASE_URL` 指向 `127.0.0.1` 假上游；未设置或空串时落
   `claimManual`（参数校验、单参兼容、`no_offer`、`claimed` 两套记忆与重复
   领取、`captcha_rejected`/终态码/401）。
 - `test/defaults.e2e.mjs`：`cfgNumber` 空串回落默认值的静态守卫迁移 +
-  `ZCODE_PROVIDER` 空串行为回落。
+  `ZCODE_PROVIDER` 空串回落默认 `bigmodel` 与显式 `zai` 覆盖。
 - `fixtures/`：`manifest.json`、`balance-ok.json`、`anthropic-message.json`、
   `touch-deliveries.json`（均为编造样例）。

@@ -76,7 +76,7 @@ test("loginFlow.begin：浏览器登录 init 请求形状与票据", async () =>
         ]) {
           assert.equal(req.headers[name], undefined, `init must not send ${name}`);
         }
-        assert.deepEqual(JSON.parse(req.body), { provider: "zai" });
+        assert.deepEqual(JSON.parse(req.body), { provider: "bigmodel" });
       },
     );
   } finally {
@@ -306,7 +306,7 @@ test("loginFlow：同一账号两次登录 deviceId 稳定，init/poll 符合参
           assert.match(req.headers.authorization, /^Bearer [0-9a-f]{64}$/);
           assert.equal(req.headers["user-agent"], "ZCode/4.2.0");
           assert.equal(req.headers["x-device-mid"], undefined);
-          assert.deepEqual(JSON.parse(req.body), { provider: "zai" });
+          assert.deepEqual(JSON.parse(req.body), { provider: "bigmodel" });
         }
         const pollReqs = upstream.requests.filter((r) => r.url.startsWith("/api/v1/oauth/cli/poll/"));
         assert.equal(pollReqs.length, 2);

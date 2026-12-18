@@ -125,7 +125,7 @@ const DEFAULT_VERSION = "4.2.0"; // auth.ts:46 ZCODE_VERSION
 const DEFAULT_CLAIM_VERSION = "4.2.0"; // transport.ts:46 ZCODE_CLAIM_APP_VERSION
 const DEFAULT_LANGUAGE = "zh-CN"; // transport.ts:67
 const TIMEZONE = "Asia/Shanghai"; // transport.ts TIMEZONE
-const DEFAULT_PROVIDER = "zai"; // auth.ts:43
+const DEFAULT_PROVIDER = "bigmodel"; // 国内登录流程默认（TS auth.ts:43 原默认 zai；ZCODE_PROVIDER 可显式覆盖为 zai）
 
 const POLL_INTERVAL_MS = 3000; // auth.ts:49
 const POLL_TIMEOUT_MS = 900_000; // auth.ts:54
