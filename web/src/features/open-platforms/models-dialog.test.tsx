@@ -675,7 +675,10 @@ describe('自定义模型弹窗', () => {
     expect(manualBox()).toHaveValue('')
     expect(field('显示名')).toHaveValue('')
     expect(field('上下文')).toHaveValue('')
-
+    // 默认支持 tool_call，thinking 默认档位可选、三档都摆着。
+    expect(selectOf('是否支持 Tool Call')).toHaveTextContent('是')
+    expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
+    expect(manualChips()).toEqual(['low', 'medium', 'high'])
     await user.type(manualBox(), 'glm-5')
     await user.click(saveButton())
 
@@ -1517,6 +1520,32 @@ describe('自定义模型弹窗：上游报的计费', () => {
     expect(dialogText()).not.toContain('¥')
   })
 
+  it('积分报价写「积分」，不摆契约值 CREDITS', async () => {
+    await openWith({
+      mode: 'token',
+      currency: 'CREDITS',
+      inputPerMillion: 8,
+      outputPerMillion: 28,
+    })
+
+    expect(dialogText()).toContain('输入 积分 8 / 输出 积分 28 每百万 token')
+    expect(dialogText()).not.toContain('CREDITS')
+  })
+
+  it('缓存维持也摆进那一行，跟缓存读分开', async () => {
+    await openWith({
+      mode: 'token',
+      currency: 'CNY',
+      inputPerMillion: 8,
+      cacheReadPerMillion: 2,
+      cacheRetentionPerMillion: 5,
+    })
+
+    expect(dialogText()).toContain(
+      '输入 ¥8 / 缓存读 ¥2 / 缓存维持 ¥5 每百万 token'
+    )
+  })
+
   it('换到没报计费的模型：那一行跟着不见', async () => {
     const user = setup()
     openDialog(
@@ -1550,7 +1579,7 @@ describe('自定义模型弹窗：上游报的计费', () => {
   })
 })
 
-describe('自定义模型弹窗：人工覆盖计费', () => {
+describe('自定义模型弹窗：计费那一块', () => {
   function dialogText(): string {
     return document.body.textContent ?? ''
   }
@@ -1579,46 +1608,83 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     ]
   }
 
-  /** 选一档计费方式。 */
-  async function chooseBillingMode(
-    user: ReturnType<typeof userEvent.setup>,
-    option: string
-  ) {
-    await chooseOption(user, '计费方式', option)
+  /** 展开「计费方式」那一块：它默认收起，展开后才有那几格。 */
+  async function expandBilling(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: '计费方式' }))
   }
 
-  it('默认「不设置」：只读行说的是平台报价，三个单价框不摆', async () => {
+  it('默认收起；展开后币种与全部单价都在，标签是每 1M tokens', async () => {
+    const user = setup()
     openDialog(client({ models: priced() }))
 
     await ready()
-    expect(selectOf('计费方式')).toHaveTextContent('不设置')
-    expect(dialogText()).toContain('平台报价')
-    expect(dialogText()).toContain(
-      '输入 ¥8 / 输出 ¥28 / 缓存读 ¥2 每百万 token'
-    )
-    expect(
-      screen.queryByLabelText('输入 / M tokens')
-    ).not.toBeInTheDocument()
+    // 收起时那几格根本不渲染，只摆上游报的那一行。
+    expect(dialogText()).toContain('输入 ¥8 / 输出 ¥28 / 缓存读 ¥2 每百万 token')
+    expect(screen.queryByRole('combobox', { name: '币种' })).toBeNull()
+    expect(screen.queryByLabelText('输入 / 1M Tokens')).toBeNull()
+    expect(screen.queryByLabelText('缓存维持 / 1M Tokens/Hour')).toBeNull()
+
+    const toggle = screen.getByRole('button', { name: '计费方式' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expandBilling(user)
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    // 展开就是全部：币种、四个单价、倍率，一起摆着，不再按方式二选一。
+    expect(screen.getByRole('combobox', { name: '币种' })).toHaveTextContent('CNY')
+    for (const label of [
+      '输入 / 1M Tokens',
+      '输出 / 1M Tokens',
+      '缓存读 / 1M Tokens',
+      '缓存维持 / 1M Tokens/Hour',
+      '计费倍率',
+    ]) {
+      expect(field(label)).toHaveValue('')
+    }
+    // 币种里有「积分」这一项，面板不写契约值 CREDITS。
+    await user.click(screen.getByRole('combobox', { name: '币种' }))
+    expect(await screen.findByRole('option', { name: '积分' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
   })
 
-  it('上游没报计费：那一块照样在，能选按 token 并自己填价', async () => {
+  it('上游没报计费也能填：存上去不带方式，四个单价与币种自己说话', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(client({ models: unpriced(), sent }))
 
     await ready()
-    // 一行只读的都没有（上游没说），但计费方式那一格在。
     expect(dialogText()).not.toContain('平台报价')
-    expect(selectOf('计费方式')).toBeVisible()
+    await expandBilling(user)
 
-    await chooseBillingMode(user, '按 token')
-    expect(field('输入 / M tokens')).toHaveValue('')
-    expect(field('输出 / M tokens')).toHaveValue('')
-    expect(field('缓存读 / M tokens')).toHaveValue('')
+    await user.type(field('输入 / 1M Tokens'), '16')
+    await user.type(field('输出 / 1M Tokens'), '64')
+    await user.type(field('缓存读 / 1M Tokens'), '3.2')
+    await user.type(field('缓存维持 / 1M Tokens/Hour'), '1.5')
+    await user.click(saveButton())
 
-    await user.type(field('输入 / M tokens'), '16')
-    await user.type(field('输出 / M tokens'), '64')
-    await user.type(field('缓存读 / M tokens'), '3.2')
+    await waitFor(() => {
+      expect(sent).toHaveLength(1)
+    })
+    // 没写 billingMode：填了 token 那几格，由后端推断成 token。
+    expect(sentOverride(sent[0])).toEqual({
+      id: 'glm-4.6',
+      billingCurrency: 'CNY',
+      billingInputPerMillion: 16,
+      billingOutputPerMillion: 64,
+      billingCacheReadPerMillion: 3.2,
+      billingCacheRetentionPerMillion: 1.5,
+    })
+    expect(sentOverride(sent[0])).not.toHaveProperty('billingMode')
+  })
+
+  it('同时填倍率与单价：一块都存下来，不按方式丢任何一格', async () => {
+    const user = setup()
+    const sent: SaveInput[] = []
+    openDialog(client({ models: unpriced(), sent }))
+
+    await ready()
+    await expandBilling(user)
+    await user.type(field('输入 / 1M Tokens'), '16')
+    await user.type(field('计费倍率'), '0.15')
     await user.click(saveButton())
 
     await waitFor(() => {
@@ -1626,23 +1692,22 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     })
     expect(sentOverride(sent[0])).toEqual({
       id: 'glm-4.6',
-      billingMode: 'token',
       billingCurrency: 'CNY',
       billingInputPerMillion: 16,
-      billingOutputPerMillion: 64,
-      billingCacheReadPerMillion: 3.2,
+      billingMultiplier: 0.15,
     })
+    expect(sentOverride(sent[0])).not.toHaveProperty('billingMode')
   })
 
-  it('按 token：币种能换，发上去是换过的那一个', async () => {
+  it('换币种：USD 发上去就是 USD', async () => {
     const user = setup()
     const sent: SaveInput[] = []
-    openDialog(client({ models: priced(), sent }))
+    openDialog(client({ models: unpriced(), sent }))
 
     await ready()
-    await chooseBillingMode(user, '按 token')
+    await expandBilling(user)
     await chooseOption(user, '币种', 'USD')
-    await user.type(field('输入 / M tokens'), '0.15')
+    await user.type(field('输入 / 1M Tokens'), '0.15')
     await user.click(saveButton())
 
     await waitFor(() => {
@@ -1652,65 +1717,27 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     expect(sentOverride(sent[0]).billingInputPerMillion).toBe(0.15)
   })
 
-  it('按倍率：只摆一个倍率格，发上去是 multiplier', async () => {
+  it('积分：界面写「积分」，发上去是契约值 CREDITS', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(client({ models: unpriced(), sent }))
 
     await ready()
-    await chooseBillingMode(user, '按倍率')
-    expect(
-      screen.queryByLabelText('输入 / M tokens')
-    ).not.toBeInTheDocument()
-
-    await user.type(field('计费倍率'), '0.15')
+    await expandBilling(user)
+    await chooseOption(user, '币种', '积分')
+    expect(screen.getByRole('combobox', { name: '币种' })).toHaveTextContent('积分')
+    await user.type(field('输入 / 1M Tokens'), '100')
     await user.click(saveButton())
 
     await waitFor(() => {
       expect(sent).toHaveLength(1)
     })
-    expect(sentOverride(sent[0])).toEqual({
-      id: 'glm-4.6',
-      billingMode: 'multiplier',
-      billingMultiplier: 0.15,
-    })
+    expect(sentOverride(sent[0]).billingCurrency).toBe('CREDITS')
+    expect(sentOverride(sent[0]).billingInputPerMillion).toBe(100)
+    expect(dialogText()).not.toContain('CREDITS')
   })
 
-  it('不收费：发的是 mode=none，不带任何价（与「不设置」不是一件事）', async () => {
-    const user = setup()
-    const sent: SaveInput[] = []
-    openDialog(client({ models: priced(), sent }))
-
-    await ready()
-    await chooseBillingMode(user, '不收费')
-    await user.click(saveButton())
-
-    await waitFor(() => {
-      expect(sent).toHaveLength(1)
-    })
-    expect(sentOverride(sent[0])).toEqual({ id: 'glm-4.6', billingMode: 'none' })
-  })
-
-  it('填了价又切回「不设置」：那一组格子一个都不发', async () => {
-    const user = setup()
-    const sent: SaveInput[] = []
-    openDialog(client({ models: unpriced(), sent }))
-
-    await ready()
-    await chooseBillingMode(user, '按 token')
-    await user.type(field('输入 / M tokens'), '16')
-    await chooseBillingMode(user, '不设置')
-    await user.click(saveButton())
-
-    await waitFor(() => {
-      expect(sent).toHaveLength(1)
-    })
-    // 「不设置」= 这一格回到没有，也就是跟着上游走。
-    expect(sentOverride(sent[0])).not.toHaveProperty('billingMode')
-    expect(sentOverride(sent[0])).not.toHaveProperty('billingInputPerMillion')
-  })
-
-  it('库里已有的人工计费：改别的格时原样带上去', async () => {
+  it('写了全部计费格的人工条目：展开每一格都在，改别的格原样带上去', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(
@@ -1721,19 +1748,27 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
           create(ModelOverrideSchema, {
             id: 'glm-4.6',
             billingMode: 'token',
-            billingCurrency: 'USD',
+            billingCurrency: 'CREDITS',
             billingInputPerMillion: 8,
             billingOutputPerMillion: 28,
+            billingCacheReadPerMillion: 2,
+            billingCacheRetentionPerMillion: 3,
+            billingMultiplier: 0.5,
           }),
         ],
       })
     )
 
     await ready()
-    expect(selectOf('计费方式')).toHaveTextContent('按 token')
-    expect(field('币种')).toHaveTextContent('USD')
-    expect(field('输入 / M tokens')).toHaveValue('8')
+    await expandBilling(user)
+    expect(screen.getByRole('combobox', { name: '币种' })).toHaveTextContent('积分')
+    expect(field('输入 / 1M Tokens')).toHaveValue('8')
+    expect(field('输出 / 1M Tokens')).toHaveValue('28')
+    expect(field('缓存读 / 1M Tokens')).toHaveValue('2')
+    expect(field('缓存维持 / 1M Tokens/Hour')).toHaveValue('3')
+    expect(field('计费倍率')).toHaveValue('0.5')
 
+    // 计费没碰：换掉的是那一整行，写着值的每一格都要重新带上。
     await user.type(field('显示名'), '!')
     await user.click(saveButton())
 
@@ -1744,9 +1779,69 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
       id: 'glm-4.6',
       displayName: 'GLM-4.6!',
       billingMode: 'token',
-      billingCurrency: 'USD',
+      billingCurrency: 'CREDITS',
       billingInputPerMillion: 8,
       billingOutputPerMillion: 28,
+      billingCacheReadPerMillion: 2,
+      billingCacheRetentionPerMillion: 3,
+      billingMultiplier: 0.5,
+    })
+  })
+
+  it('原有「不收费」：没碰计费就照抄 mode=none', async () => {
+    const user = setup()
+    const sent: SaveInput[] = []
+    openDialog(
+      client({
+        models: unpriced(),
+        sent,
+        overrides: [
+          create(ModelOverrideSchema, { id: 'glm-4.6', billingMode: 'none' }),
+        ],
+      })
+    )
+
+    await ready()
+    await user.type(field('显示名'), '!')
+    await user.click(saveButton())
+
+    await waitFor(() => {
+      expect(sent).toHaveLength(1)
+    })
+    expect(sentOverride(sent[0])).toEqual({
+      id: 'glm-4.6',
+      displayName: 'GLM-4.6!',
+      billingMode: 'none',
+    })
+  })
+
+  it('原有「不收费」又填了单价：不再照抄方式，交给后端推断', async () => {
+    const user = setup()
+    const sent: SaveInput[] = []
+    openDialog(
+      client({
+        models: unpriced(),
+        sent,
+        overrides: [
+          create(ModelOverrideSchema, { id: 'glm-4.6', billingMode: 'none' }),
+        ],
+      })
+    )
+
+    await ready()
+    await expandBilling(user)
+    await user.type(field('输入 / 1M Tokens'), '16')
+    await user.click(saveButton())
+
+    await waitFor(() => {
+      expect(sent).toHaveLength(1)
+    })
+    // 照抄 none 等于把刚填的价作废：这一格不写，让后端按填的格推断。
+    expect(sentOverride(sent[0])).not.toHaveProperty('billingMode')
+    expect(sentOverride(sent[0])).toMatchObject({
+      id: 'glm-4.6',
+      billingCurrency: 'CNY',
+      billingInputPerMillion: 16,
     })
   })
 
@@ -1796,19 +1891,41 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     expect(dialogText()).toContain('不收费')
   })
 
-  it('校验：负的单价拦下保存，并指到那一格', async () => {
+  it('校验：负的单价与缓存维持都拦下保存，并指到那一格', async () => {
     const user = setup()
     openDialog(client({ models: unpriced() }))
 
     await ready()
-    await chooseBillingMode(user, '按 token')
-    const input = field('输入 / M tokens')
-    await user.type(input, '-1')
+    await expandBilling(user)
 
+    const input = field('输入 / 1M Tokens')
+    await user.type(input, '-1')
     expect(
       await screen.findByText('glm-4.6 · 输入单价：不能是负数')
     ).toBeInTheDocument()
-    expect(saveButton()).toBeDisabled()
     expect(input).toHaveAttribute('aria-invalid', 'true')
+
+    await user.clear(input)
+    const retention = field('缓存维持 / 1M Tokens/Hour')
+    await user.type(retention, '-2')
+    expect(
+      await screen.findByText('glm-4.6 · 缓存维持单价：不能是负数')
+    ).toBeInTheDocument()
+    expect(retention).toHaveAttribute('aria-invalid', 'true')
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('校验：负的倍率拦下保存', async () => {
+    const user = setup()
+    openDialog(client({ models: unpriced() }))
+
+    await ready()
+    await expandBilling(user)
+    await user.type(field('计费倍率'), '-0.15')
+
+    expect(
+      await screen.findByText('glm-4.6 · 计费倍率：不能是负数')
+    ).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
   })
 })

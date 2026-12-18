@@ -47,7 +47,7 @@ export type OverrideField =
   | 'thinking'
   | 'toolCall'
   | 'credits'
-  /** 计费那一块：方式、币种、三个单价、倍率是同一件事，一起写。 */
+  /** 计费那一块：币种、四个单价、倍率是同一件事，一起写。 */
   | 'billing'
 
 /** 上面那几格，全部。 */
@@ -72,40 +72,45 @@ export type OverrideInput = {
   /** 没给这一格 = 没写；`levels` 空 = 这个模型明确不能选档。 */
   effortOptions?: { levels: string[] }
   credits?: number
-  /** 计费方式。没给 = 没写（沿用上游报的那份）；`none` = 明确不收费。 */
+  /**
+   * 计费方式。没给 = 没写（沿用上游报的那份）；`none` = 明确不收费。
+   *
+   * 人写的这一格只在原有那条写着同一个方式时照抄：填了单价/倍率之后还照抄原来的
+   * 方式，等于把新填的格作废。对不上就不写，由后端按填的格推断。
+   */
   billingMode?: string
+  /** token 模式的币种：CNY / USD / CREDITS（积分）。 */
   billingCurrency?: string
   billingInputPerMillion?: number
   billingOutputPerMillion?: number
   billingCacheReadPerMillion?: number
+  /** 缓存维持单价（每百万 token）。与上面几格可以同时填。 */
+  billingCacheRetentionPerMillion?: number
   billingMultiplier?: number
 }
 
+/** 能选的币种。与契约里那一格的取值范围一致：CREDITS 是积分。 */
+export const BILLING_CURRENCIES = ['CNY', 'USD', 'CREDITS'] as const
+
 /**
- * 计费方式那一格的四档。
+ * 计费那几个数字格。它们是同一块的一部分，写与比都按这一份。
  *
- * `unset` 不是 `none` 的另一种写法：`unset` 是「没写」，目录里仍是上游报的那份；
- * `none` 是人说的「不收费」，上游那份就被盖掉了 —— 两者不能合成一个「不显示」。
+ * 单价、缓存维持与倍率不再按「方式」二选一：都能同时填，只填了哪个就写哪个。
  */
-export type BillingModeChoice = 'unset' | 'none' | 'token' | 'multiplier'
-
-/** 能选的币种。与契约里那一格的取值范围一致。 */
-export const BILLING_CURRENCIES = ['CNY', 'USD'] as const
-
-/** 计费那几个数字格。它们是同一块的一部分，写与比都按这一份。 */
 const BILLING_PRICE_TEXTS: EditableText[] = [
   'billingInput',
   'billingOutput',
   'billingCacheRead',
+  'billingCacheRetention',
   'billingMultiplier',
 ]
 
 /**
  * 一个文字格写到人工条目里的哪一格。
  *
- * 计费那几格（每百万 token 的三个单价与倍率）归到 `billing` 一格：它们是一个
- * 说法，只改一个也要把整块写下去。用一张穷尽的表而不是包含判断：多一个文字格
- * 时编译器会提醒这里也要想一下。
+ * 计费那几格（每百万 token 的单价、缓存维持与倍率）归到 `billing` 一格：它们
+ * 是一个说法，只改一个也要把整块写下去。用一张穷尽的表而不是包含判断：多一个
+ * 文字格时编译器会提醒这里也要想一下。
  */
 const FIELD_OF_TEXT: Record<EditableText, OverrideField> = {
   displayName: 'displayName',
@@ -115,6 +120,7 @@ const FIELD_OF_TEXT: Record<EditableText, OverrideField> = {
   billingInput: 'billing',
   billingOutput: 'billing',
   billingCacheRead: 'billing',
+  billingCacheRetention: 'billing',
   billingMultiplier: 'billing',
 }
 
@@ -148,6 +154,7 @@ export type TextField =
   | 'billingInput'
   | 'billingOutput'
   | 'billingCacheRead'
+  | 'billingCacheRetention'
   | 'billingMultiplier'
 
 /**
@@ -183,9 +190,7 @@ export interface ModelRow {
   /** 是否支持 thinking、能不能选档（见 `ThinkingMode`）。 */
   thinking: ThinkingMode
   toolCall: TriState
-  /** 人写的计费方式（见 `BillingModeChoice`）。 */
-  billingMode: BillingModeChoice
-  /** 按 token 计时的币种：只有 CNY / USD。 */
+  /** 计费那块填着的币种：CNY / USD / CREDITS（积分）。 */
   billingCurrency: string
   /** 这一轮改过哪几格。没改的格不写进人工条目。 */
   touched: OverrideField[]
@@ -208,6 +213,7 @@ function emptyText(): Record<TextField, string> {
     billingInput: '',
     billingOutput: '',
     billingCacheRead: '',
+    billingCacheRetention: '',
     billingMultiplier: '',
   }
 }
@@ -247,6 +253,9 @@ export function toOverrideInput(item: ModelOverride): OverrideInput {
   }
   if (item.billingCacheReadPerMillion !== undefined) {
     input.billingCacheReadPerMillion = item.billingCacheReadPerMillion
+  }
+  if (item.billingCacheRetentionPerMillion !== undefined) {
+    input.billingCacheRetentionPerMillion = item.billingCacheRetentionPerMillion
   }
   if (item.billingMultiplier !== undefined) {
     input.billingMultiplier = item.billingMultiplier
@@ -315,15 +324,12 @@ export function changedFields(
 }
 
 /**
- * 计费那一块（方式、币种、四个数字）跟刚进来时是不是不一样。
+ * 计费那一块（币种、单价、缓存维持、倍率）跟刚进来时是不是不一样。
  *
  * 整块算一格：它们是一个说法，只改了币种也是改了计费。
  */
 function billingChanged(row: ModelRow, pristine: ModelRow): boolean {
-  if (row.billingMode !== pristine.billingMode) return true
-  if (row.billingMode === 'token' && row.billingCurrency !== pristine.billingCurrency) {
-    return true
-  }
+  if (row.billingCurrency !== pristine.billingCurrency) return true
   return BILLING_PRICE_TEXTS.some(
     (field) => row.text[field].trim() !== pristine.text[field].trim()
   )
@@ -381,7 +387,6 @@ export function newRow(): ModelRow {
     text: { ...emptyText(), effortOptions: 'low, medium, high' },
     thinking: 'levels',
     toolCall: 'yes',
-    billingMode: 'unset',
     billingCurrency: BILLING_CURRENCIES[0],
     touched: ['thinking', 'toolCall'],
   }
@@ -449,22 +454,15 @@ function rowOf(
       billingInput: priceText(saved?.billingInputPerMillion),
       billingOutput: priceText(saved?.billingOutputPerMillion),
       billingCacheRead: priceText(saved?.billingCacheReadPerMillion),
+      billingCacheRetention: priceText(saved?.billingCacheRetentionPerMillion),
       billingMultiplier: priceText(saved?.billingMultiplier),
     },
     thinking,
     toolCall: triState(saved?.toolCall, model?.toolCall),
-    billingMode: billingModeOf(saved?.billingMode),
     billingCurrency: saved?.billingCurrency ?? BILLING_CURRENCIES[0],
     touched: [],
     saved,
   }
-}
-
-/** 库里那一格 → 四档里的一档。认不得的值当「没写」。 */
-function billingModeOf(mode: string | undefined): BillingModeChoice {
-  return mode === 'none' || mode === 'token' || mode === 'multiplier'
-    ? mode
-    : 'unset'
 }
 
 /** 单价那一格的原文：没写就空着，0 要写成 0（0 是免费，不能当没写）。 */
@@ -589,16 +587,19 @@ export function overridesFromRows(rows: ModelRow[]): OverrideInput[] {
       const value = numberValue(row.text.credits)
       if (value !== undefined) entry.credits = value
     }
-    if (row.touched.includes('billing')) writeBilling(row, entry)
+    if (row.touched.includes('billing')) writeBilling(row, base, entry)
     entries.push(entry)
   }
   return entries
 }
 
-/** 库里那一份计费 → 发上去的那一条（没碰计费时用）。 */
+/**
+ * 库里那一份计费 → 发上去的那一条（没碰计费时用）。
+ *
+ * 换掉的是那一整行，所以写着值的每一格都要带上；方式与币种各自有值才带。
+ */
 function copyBilling(base: OverrideInput, entry: OverrideInput): void {
-  if (base.billingMode === undefined) return
-  entry.billingMode = base.billingMode
+  if (base.billingMode !== undefined) entry.billingMode = base.billingMode
   if (base.billingCurrency !== undefined) entry.billingCurrency = base.billingCurrency
   if (base.billingInputPerMillion !== undefined) {
     entry.billingInputPerMillion = base.billingInputPerMillion
@@ -609,6 +610,9 @@ function copyBilling(base: OverrideInput, entry: OverrideInput): void {
   if (base.billingCacheReadPerMillion !== undefined) {
     entry.billingCacheReadPerMillion = base.billingCacheReadPerMillion
   }
+  if (base.billingCacheRetentionPerMillion !== undefined) {
+    entry.billingCacheRetentionPerMillion = base.billingCacheRetentionPerMillion
+  }
   if (base.billingMultiplier !== undefined) {
     entry.billingMultiplier = base.billingMultiplier
   }
@@ -617,30 +621,48 @@ function copyBilling(base: OverrideInput, entry: OverrideInput): void {
 /**
  * 界面上的计费那一块 → 发上去的那几格。
  *
- * 「不设置」就一个字都不写：那一格在库里回到没有，也就是跟着上游报的那份走。
- * 其余三档只写该档用得到的格 —— 把另一档的数字一起发上去，库里就多出几个与
- * 方式对不上的价，下次读出来又是另一个意思。
+ * 这几格不再按「方式」二选一：单价、缓存维持、倍率都是同一条人工计费里能同时写
+ * 下的值，填了哪个就写哪个；空着的格不写（= 回到代码/上游那份值）。
+ *
+ * 方式那一格只在原有那条写着同一个方式时照抄：契约里写了方式就按方式算，填了
+ * 单价又照抄原来的 `none` 等于把刚填的价丢掉。原有方式与新填的格对不上就不写，
+ * 由后端按填的格推断（有单价/缓存维持/币种→token，否则有倍率→multiplier）。
  */
-function writeBilling(row: ModelRow, entry: OverrideInput): void {
-  if (row.billingMode === 'unset') return
-  entry.billingMode = row.billingMode
-  if (row.billingMode === 'token') {
-    const currency = row.billingCurrency.trim()
-    if (currency) entry.billingCurrency = currency
-    const prices = [
-      ['billingInputPerMillion', 'billingInput'],
-      ['billingOutputPerMillion', 'billingOutput'],
-      ['billingCacheReadPerMillion', 'billingCacheRead'],
-    ] as const
-    for (const [field, text] of prices) {
-      const value = numberValue(row.text[text])
-      if (value !== undefined) entry[field] = value
-    }
-    return
+function writeBilling(
+  row: ModelRow,
+  base: OverrideInput | undefined,
+  entry: OverrideInput
+): void {
+  const prices = [
+    ['billingInputPerMillion', 'billingInput'],
+    ['billingOutputPerMillion', 'billingOutput'],
+    ['billingCacheReadPerMillion', 'billingCacheRead'],
+    ['billingCacheRetentionPerMillion', 'billingCacheRetention'],
+  ] as const
+  let priced = false
+  for (const [field, text] of prices) {
+    const value = numberValue(row.text[text])
+    if (value === undefined) continue
+    entry[field] = value
+    priced = true
   }
-  if (row.billingMode === 'multiplier') {
-    const value = numberValue(row.text.billingMultiplier)
-    if (value !== undefined) entry.billingMultiplier = value
+  const multiplier = numberValue(row.text.billingMultiplier)
+  if (multiplier !== undefined) entry.billingMultiplier = multiplier
+  const currency = row.billingCurrency.trim()
+  const baseCurrency = base?.billingCurrency ?? BILLING_CURRENCIES[0]
+  // 换币种也是冲着按 token 计价去的：只换币种、没填价时也要把它写下去。
+  const currencyChanged = currency !== '' && currency !== baseCurrency
+  if (currency !== '' && (priced || currencyChanged)) entry.billingCurrency = currency
+  const mode: string = priced
+    ? 'token'
+    : multiplier !== undefined
+      ? 'multiplier'
+      : currencyChanged
+        ? 'token'
+        : 'none'
+  // 原有方式与新填的格说的是同一件事才照抄，否则交给后端按填的格推断。
+  if (base?.billingMode !== undefined && base.billingMode === mode) {
+    entry.billingMode = mode
   }
 }
 
@@ -773,26 +795,22 @@ export function listProblems(rows: readonly ModelRow[]): RowProblem[] {
     if (output) add(index, 'maxOutputTokens', output)
     const credits = creditsMessage(row.text.credits)
     if (credits) add(index, 'credits', credits)
-    // 计费那几格只在会发出去的时候校：选「不设置」时输框里剩下的字不发（那一格
-    // 回到跟着上游），为不发的东西拦保存只会让人蒒不着头脑。
-    if (row.billingMode === 'token') {
-      const prices = [
-        ['billingInput', i18n.t('openPlatforms.priceInput')],
-        ['billingOutput', i18n.t('openPlatforms.priceOutput')],
-        ['billingCacheRead', i18n.t('openPlatforms.priceCacheRead')],
-      ] as const
-      for (const [field, label] of prices) {
-        const problem = priceMessage(row.text[field], label)
-        if (problem) add(index, field, problem)
-      }
+    // 计费那几格全都校：它们不再按方式二选一，填进格子的都是会发出去的值。
+    const prices = [
+      ['billingInput', i18n.t('openPlatforms.priceInput')],
+      ['billingOutput', i18n.t('openPlatforms.priceOutput')],
+      ['billingCacheRead', i18n.t('openPlatforms.priceCacheRead')],
+      ['billingCacheRetention', i18n.t('openPlatforms.priceCacheRetention')],
+    ] as const
+    for (const [field, label] of prices) {
+      const problem = priceMessage(row.text[field], label)
+      if (problem) add(index, field, problem)
     }
-    if (row.billingMode === 'multiplier') {
-      const problem = priceMessage(
-        row.text.billingMultiplier,
-        i18n.t('openPlatforms.billingMultiplierLabel')
-      )
-      if (problem) add(index, 'billingMultiplier', problem)
-    }
+    const multiplier = priceMessage(
+      row.text.billingMultiplier,
+      i18n.t('openPlatforms.billingMultiplierLabel')
+    )
+    if (multiplier) add(index, 'billingMultiplier', multiplier)
     if (
       row.thinking === 'levels' &&
       splitLevels(row.text.effortOptions).length === 0

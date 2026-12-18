@@ -39,6 +39,8 @@ function priceFormat(): Intl.NumberFormat {
 function currencyPrefix(currency: string): string {
   const code = currency.trim().toUpperCase()
   if (code === '') return ''
+  // 积分不是一个货币符号：契约值 CREDITS，面板上就写「积分」。
+  if (code === 'CREDITS') return `${i18n.t('openPlatforms.currencyCredits')} `
   const symbol = CURRENCIES[code]
   return symbol === undefined ? `${code} ` : symbol
 }
@@ -55,6 +57,10 @@ function priceText(billing: ModelBilling): string | null {
     add(i18n.t('openPlatforms.billingInput'), billing.inputPerMillion)
     add(i18n.t('openPlatforms.billingOutput'), billing.outputPerMillion)
     add(i18n.t('openPlatforms.billingCacheRead'), billing.cacheReadPerMillion)
+    add(
+      i18n.t('openPlatforms.billingCacheRetention'),
+      billing.cacheRetentionPerMillion
+    )
     if (parts.length === 0) return null
     return `${parts.join(' / ')} ${i18n.t('openPlatforms.billingPerMillion')}`
   }

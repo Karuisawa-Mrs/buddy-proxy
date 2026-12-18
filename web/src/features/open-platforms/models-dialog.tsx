@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
+import { ExpandableRow } from '@/components/expandable-row'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -44,7 +45,6 @@ import {
   orderedLevels,
   touchField,
   withId,
-  type BillingModeChoice,
   type EditableText,
   type ModelRow,
   type ProblemField,
@@ -316,20 +316,7 @@ export function PlatformModelsDialog({
       touched: touchField(target.touched, 'thinking'),
     }))
 
-  /**
-   * 改计费方式。
-   *
-   * 「不设置」只是不发那几格（回到跟着上游），所以不把输入框里剩下的字清掉：
-   * 改主意再选回来，刚填的价还在。写不写由 `overridesFromRows` 按当前这一档算。
-   */
-  const patchBillingMode = (value: BillingModeChoice) =>
-    patch((target) => ({
-      ...target,
-      billingMode: value,
-      touched: touchField(target.touched, 'billing'),
-    }))
-
-  /** 改币种（只有 CNY / USD 两种，同一个价换币种就是另一个数）。 */
+  /** 改币种（CNY / USD / 积分，同一个价换币种就是另一个数）。 */
   const patchBillingCurrency = (value: string) =>
     patch((target) => ({
       ...target,
@@ -529,7 +516,9 @@ export function PlatformModelsDialog({
             </div>
 
             {row && base ? (
+              // 换一条模型就重挂一遍：展开的那一块（计费）回到默认收起。
               <ModelFields
+                key={row.key}
                 row={row}
                 catalogLevels={levelsOf(draft?.id ?? row.id)}
                 billing={billingOf(draft?.id ?? row.id)}
@@ -538,7 +527,6 @@ export function PlatformModelsDialog({
                 onChangeToolCall={patchToolCall}
                 onChangeThinking={patchThinking}
                 onChangeEfforts={patchEfforts}
-                onChangeBillingMode={patchBillingMode}
                 onChangeBillingCurrency={patchBillingCurrency}
               />
             ) : (
@@ -594,7 +582,6 @@ function ModelFields({
   onChangeToolCall,
   onChangeThinking,
   onChangeEfforts,
-  onChangeBillingMode,
   onChangeBillingCurrency,
 }: {
   row: ModelRow
@@ -608,7 +595,6 @@ function ModelFields({
   onChangeToolCall: (value: TriState) => void
   onChangeThinking: (value: ThinkingMode) => void
   onChangeEfforts: (levels: string[]) => void
-  onChangeBillingMode: (value: BillingModeChoice) => void
   onChangeBillingCurrency: (value: string) => void
 }) {
   const { t } = useTranslation()
@@ -685,7 +671,7 @@ function ModelFields({
       {/*
         生效的那份只读摆出来，跟上面人工填的「倍率」分开：两者不合并、不互算。
         标签说的是来源：人写了就是人的，没写就是上游报的。上游没报时这一行不摆，
-        但下面那块计费方式照旧摆 —— 那正是最需要人填的时候。
+        但下面那块计费照旧能填 —— 那正是最需要人填的时候。
       */}
       {billingText === null ? null : (
         <p className='text-sm text-muted-foreground'>
@@ -698,12 +684,34 @@ function ModelFields({
         </p>
       )}
 
-      <BillingFields
-        row={row}
-        problemId={problemId}
-        onChangeText={onChangeText}
-        onChangeMode={onChangeBillingMode}
-        onChangeCurrency={onChangeBillingCurrency}
+      {/*
+        计费那一块默认收起：多数模型不动它，展开之后才填。展开时摆的是同一条
+        人工计费里的全部格 —— 单价、缓存维持与倍率都能同时填，不再按方式二选一。
+      */}
+      <ExpandableRow
+        id='model-billing'
+        regionLabel={t('openPlatforms.billingModeLabel')}
+        indicator='down'
+        content={({ contentProps }) => (
+          <div {...contentProps} className='grid gap-2 py-2'>
+            <BillingFields
+              row={row}
+              problemId={problemId}
+              onChangeText={onChangeText}
+              onChangeCurrency={onChangeBillingCurrency}
+            />
+          </div>
+        )}
+        trigger={({ triggerProps, chevron }) => (
+          <button
+            type='button'
+            {...triggerProps}
+            className='flex w-full items-center gap-2 py-1 text-left text-sm font-medium hover:bg-accent'
+          >
+            {chevron}
+            {t('openPlatforms.billingModeLabel')}
+          </button>
+        )}
       />
 
       <div className='grid gap-2 sm:grid-cols-2'>
@@ -776,72 +784,87 @@ function ModelFields({
   )
 }
 
-/** 按 token 计费那三个格。基数写进标签：这三个数是每百万 token 的价。 */
+/**
+ * 按 token 计费的那几个格。基数写进标签：这几个数都是每百万 token 的价。
+ *
+ * 缓存维持的单位多一个 /Hour：它是「每百万 token 每小时」的占用价。
+ */
 const PRICE_FIELDS: {
   field: EditableText
-  label: 'openPlatforms.billingInputLabel' | 'openPlatforms.billingOutputLabel' | 'openPlatforms.billingCacheReadLabel'
+  label:
+    | 'openPlatforms.billingInputLabel'
+    | 'openPlatforms.billingOutputLabel'
+    | 'openPlatforms.billingCacheReadLabel'
+    | 'openPlatforms.billingCacheRetentionLabel'
 }[] = [
   { field: 'billingInput', label: 'openPlatforms.billingInputLabel' },
   { field: 'billingOutput', label: 'openPlatforms.billingOutputLabel' },
   { field: 'billingCacheRead', label: 'openPlatforms.billingCacheReadLabel' },
+  {
+    field: 'billingCacheRetention',
+    label: 'openPlatforms.billingCacheRetentionLabel',
+  },
 ]
 
 /**
- * 计费那一块：上面四档选一个，下面只摆这一档要填的格。
+ * 计费那一块：币种、四个单价与倍率同时摆着。
  *
- * 四档里的「不设置」与「不收费」不是一回事：「不设置」是这一格不写（目录里仍是
- * 上游报的那份），「不收费」是人明确说不收费。上游没报的时候这一块照样摆 ——
- * 那正是最需要人填的时候。
+ * 不再按「方式」二选一：这几格是同一条人工计费里能同时写下的值，填哪个就存哪个，
+ * 空着的格不写（回到代码/上游那份值）。上游没报的时候这一块照样能填 —— 那正是
+ * 最需要人填的时候。
  */
 function BillingFields({
   row,
   problemId,
   onChangeText,
-  onChangeMode,
   onChangeCurrency,
 }: {
   row: ModelRow
   problemId: (field: ProblemField) => string | undefined
   onChangeText: (field: EditableText, value: string) => void
-  onChangeMode: (value: BillingModeChoice) => void
   onChangeCurrency: (value: string) => void
 }) {
   const { t } = useTranslation()
+  /** 币种在界面上的写法：契约值是 CREDITS，面板上叫「积分」。 */
+  const currencyLabel = (code: string): string =>
+    code === 'CREDITS' ? t('openPlatforms.currencyCredits') : code
   return (
     <div className='grid gap-2'>
-      <div className='grid gap-1 sm:w-56'>
-        <Label htmlFor='model-billing-mode'>
-          {t('openPlatforms.billingModeLabel')}
-        </Label>
-        <Select
-          value={row.billingMode}
-          onValueChange={(value) => onChangeMode(value as BillingModeChoice)}
-        >
-          <SelectTrigger
-            id='model-billing-mode'
-            aria-label={t('openPlatforms.billingModeLabel')}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value='unset'>
-              {t('openPlatforms.billingModeUnset')}
-            </SelectItem>
-            <SelectItem value='none'>
-              {t('openPlatforms.billingModeNone')}
-            </SelectItem>
-            <SelectItem value='multiplier'>
-              {t('openPlatforms.billingModeMultiplier')}
-            </SelectItem>
-            <SelectItem value='token'>
-              {t('openPlatforms.billingModeToken')}
-            </SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      {row.billingMode === 'multiplier' ? (
-        <div className='grid gap-1 sm:w-56'>
+      <div className='grid gap-2 sm:grid-cols-3'>
+        <div className='grid gap-1'>
+          <Label htmlFor='model-billing-currency'>
+            {t('openPlatforms.currencyLabel')}
+          </Label>
+          <Select value={row.billingCurrency} onValueChange={onChangeCurrency}>
+            <SelectTrigger
+              id='model-billing-currency'
+              aria-label={t('openPlatforms.currencyLabel')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {BILLING_CURRENCIES.map((currency) => (
+                <SelectItem key={currency} value={currency}>
+                  {currencyLabel(currency)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {PRICE_FIELDS.map(({ field, label }) => (
+          <div key={field} className='grid gap-1'>
+            <Label htmlFor={`model-${field}`}>{t(label)}</Label>
+            <Input
+              id={`model-${field}`}
+              inputMode='decimal'
+              aria-invalid={problemId(field) ? true : undefined}
+              aria-describedby={problemId(field)}
+              value={row.text[field]}
+              onChange={(event) => onChangeText(field, event.target.value)}
+            />
+          </div>
+        ))}
+        <div className='grid gap-1'>
           <Label htmlFor='model-billing-multiplier'>
             {t('openPlatforms.billingMultiplierLabel')}
           </Label>
@@ -856,48 +879,7 @@ function BillingFields({
             }
           />
         </div>
-      ) : null}
-
-      {row.billingMode === 'token' ? (
-        <div className='grid gap-2 sm:grid-cols-4'>
-          <div className='grid gap-1'>
-            <Label htmlFor='model-billing-currency'>
-              {t('openPlatforms.currencyLabel')}
-            </Label>
-            <Select
-              value={row.billingCurrency}
-              onValueChange={onChangeCurrency}
-            >
-              <SelectTrigger
-                id='model-billing-currency'
-                aria-label={t('openPlatforms.currencyLabel')}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {BILLING_CURRENCIES.map((currency) => (
-                  <SelectItem key={currency} value={currency}>
-                    {currency}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {PRICE_FIELDS.map(({ field, label }) => (
-            <div key={field} className='grid gap-1'>
-              <Label htmlFor={`model-${field}`}>{t(label)}</Label>
-              <Input
-                id={`model-${field}`}
-                inputMode='decimal'
-                aria-invalid={problemId(field) ? true : undefined}
-                aria-describedby={problemId(field)}
-                value={row.text[field]}
-                onChange={(event) => onChangeText(field, event.target.value)}
-              />
-            </div>
-          ))}
-        </div>
-      ) : null}
+      </div>
     </div>
   )
 }
