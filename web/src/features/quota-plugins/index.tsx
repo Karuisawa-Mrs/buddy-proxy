@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight } from 'lucide-react'
+import { ExpandableRow, useSingleExpanded } from '@/components/expandable-row'
 import { PageShell } from '@/components/layout/page-shell'
 import {
   EmptyState,
@@ -36,8 +36,7 @@ export function QuotaPluginsPage() {
   const setPluginState = useSetPluginState()
 
   /** 展开着的那个插件。 */
-  const [expanded, setExpanded] = useState<string | null>(null)
-
+  const expandedRows = useSingleExpanded<string>()
   const plugins = useMemo(
     () => pluginsQuery.data?.plugins ?? [],
     [pluginsQuery.data]
@@ -99,7 +98,7 @@ export function QuotaPluginsPage() {
               className='grid gap-0'
             >
               {plugins.map((plugin) => {
-                const isExpanded = expanded === plugin.id
+                const isExpanded = expandedRows.isExpanded(plugin.id)
                 const active = plugin.state === PluginState.ACTIVE
                 const effective =
                   active &&
@@ -116,79 +115,87 @@ export function QuotaPluginsPage() {
                     })}
                     className='border-b last:border-b-0'
                   >
-                    <div className='flex items-center gap-2 px-4 py-3'>
-                      <button
-                        type='button'
-                        aria-expanded={isExpanded}
-                        aria-label={t('quotaPlugins.expandAria', {
-                          action: t(
-                            isExpanded
-                              ? 'quotaPlugins.collapse'
-                              : 'quotaPlugins.expand'
-                          ),
-                          label: plugin.label,
-                        })}
-                        onClick={() =>
-                          setExpanded(isExpanded ? null : plugin.id)
-                        }
-                        className='flex min-w-0 flex-1 items-center gap-2 text-left hover:bg-accent'
-                      >
-                        <ChevronRight
-                          className={`size-4 shrink-0 transition-transform ${
-                            isExpanded ? 'rotate-90' : ''
-                          }`}
-                        />
-                        <span className='font-medium'>{plugin.label}</span>
-                        {effective ? (
-                          <span className='text-xs text-emerald-600 dark:text-emerald-400'>
-                            {t('quotaPlugins.effective')}
-                          </span>
-                        ) : null}
-                      </button>
-                      <Switch
-                        checked={active}
-                        disabled={
-                          setPluginState.isPending &&
-                          setPluginState.variables?.pluginId === plugin.id
-                        }
-                        onCheckedChange={(checked) =>
-                          setPluginState.mutate({
-                            pluginId: plugin.id,
-                            state: checked
-                              ? PluginState.ACTIVE
-                              : PluginState.OFF,
-                          })
-                        }
-                        aria-label={t('quotaPlugins.switchAria', {
-                          label: plugin.label,
-                        })}
-                      />
-                    </div>
-                    {isExpanded ? (
-                      <div className='grid gap-4 px-4 pb-4 ps-10'>
-                        {config.isPending ? (
-                          <LoadingState label={t('quotaPlugins.settingsLoading')} />
-                        ) : config.isError ? (
-                          <ErrorState
-                            error={config.error}
-                            onRetry={() => config.refetch()}
+                    <ExpandableRow
+                      id={`plugin-settings-${plugin.id}`}
+                      regionLabel={t('quotaPlugins.itemAria', {
+                        label: plugin.label,
+                      })}
+                      expanded={isExpanded}
+                      onExpandedChange={(next) =>
+                        expandedRows.setExpanded(next ? plugin.id : null)
+                      }
+                      trigger={({ triggerProps, chevron }) => (
+                        <div className='flex items-center gap-2 px-4 py-3'>
+                          <button
+                            type='button'
+                            {...triggerProps}
+                            aria-label={t('quotaPlugins.expandAria', {
+                              action: t(
+                                isExpanded
+                                  ? 'quotaPlugins.collapse'
+                                  : 'quotaPlugins.expand'
+                              ),
+                              label: plugin.label,
+                            })}
+                            className='flex min-w-0 flex-1 items-center gap-2 text-left hover:bg-accent'
+                          >
+                            {chevron}
+                            <span className='font-medium'>{plugin.label}</span>
+                            {effective ? (
+                              <span className='text-xs text-emerald-600 dark:text-emerald-400'>
+                                {t('quotaPlugins.effective')}
+                              </span>
+                            ) : null}
+                          </button>
+                          <Switch
+                            checked={active}
+                            disabled={
+                              setPluginState.isPending &&
+                              setPluginState.variables?.pluginId === plugin.id
+                            }
+                            onCheckedChange={(checked) =>
+                              setPluginState.mutate({
+                                pluginId: plugin.id,
+                                state: checked
+                                  ? PluginState.ACTIVE
+                                  : PluginState.OFF,
+                              })
+                            }
+                            aria-label={t('quotaPlugins.switchAria', {
+                              label: plugin.label,
+                            })}
                           />
-                        ) : items.length === 0 ? (
-                          <p className='text-sm text-muted-foreground'>
-                            {t('quotaPlugins.noSettings')}
-                          </p>
-                        ) : (
-                          <div className='overflow-x-auto rounded-md border'>
-                            <ConfigItemsTable
-                              items={items}
-                              pendingRestart={
-                                config.data?.pendingRestart ?? false
-                              }
+                        </div>
+                      )}
+                      content={({ contentProps }) => (
+                        <div
+                          {...contentProps}
+                          className='grid gap-4 px-4 pb-4 ps-10'
+                        >
+                          {config.isPending ? (
+                            <LoadingState label={t('quotaPlugins.settingsLoading')} />
+                          ) : config.isError ? (
+                            <ErrorState
+                              error={config.error}
+                              onRetry={() => config.refetch()}
                             />
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
+                          ) : items.length === 0 ? (
+                            <p className='text-sm text-muted-foreground'>
+                              {t('quotaPlugins.noSettings')}
+                            </p>
+                          ) : (
+                            <div className='overflow-x-auto rounded-md border'>
+                              <ConfigItemsTable
+                                items={items}
+                                pendingRestart={
+                                  config.data?.pendingRestart ?? false
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    />
                   </div>
                 )
               })}

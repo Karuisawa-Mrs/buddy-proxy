@@ -287,6 +287,7 @@ describe('签到页', () => {
 
     const toggle = await screen.findByRole('button', { name: 'minimax 签到' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-controls', 'checkin-detail-minimax')
     expect(
       screen.queryByRole('region', { name: 'minimax 签到明细' }),
     ).toBeNull()
@@ -295,6 +296,7 @@ describe('签到页', () => {
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const detail = screen.getByRole('region', { name: 'minimax 签到明细' })
+    expect(detail).toHaveAttribute('id', 'checkin-detail-minimax')
     expect(within(detail).getByText('minimax: +12 点')).toBeInTheDocument()
     expect(within(detail).getByText(/上次签到/)).toBeInTheDocument()
   })

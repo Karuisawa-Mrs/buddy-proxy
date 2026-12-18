@@ -408,16 +408,24 @@ describe('上游页的平台列表', () => {
     // 没展开的时候看不到账号。
     expect(screen.queryByText('主账号')).not.toBeInTheDocument()
 
-    await user.click(
-      await screen.findByRole('button', {
-        name: '展开 minimax 的账号与凭据',
-      })
-    )
+    const toggle = await screen.findByRole('button', {
+      name: '展开 minimax 的账号与凭据',
+    })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-controls', 'platform-accounts-minimax')
+    await user.click(toggle)
+    expect(
+      screen.getByRole('button', { name: '收起 minimax 的账号与凭据' })
+    ).toHaveAttribute('aria-expanded', 'true')
+    const region = screen.getByRole('region', { name: '展开 minimax 的账号与凭据' })
+    expect(region).toHaveAttribute('id', 'platform-accounts-minimax')
 
     expect(await screen.findByText('主账号')).toBeInTheDocument()
     // 账号就是 provider 表里那一行：面板显示别名，不展示数字 id；
     // 这里只剩平台 id 那一处 minimax 文本。
     expect(screen.getAllByText('minimax')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: '收起 minimax 的账号与凭据' }))
+    expect(screen.queryByText('主账号')).not.toBeInTheDocument()
   })
 
   it('账号没填别名时显示未命名账号，不把数字 id 摆出来', async () => {

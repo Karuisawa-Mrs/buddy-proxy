@@ -200,9 +200,16 @@ describe('插件列表页', () => {
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
-    await user.click(
-      await screen.findByRole('button', { name: '展开 七牛云资源包 的设置' })
-    )
+    const toggle = await screen.findByRole('button', {
+      name: '展开 七牛云资源包 的设置',
+    })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-controls', 'plugin-settings-qiniu')
+    expect(screen.queryByRole('region', { name: '插件 七牛云资源包' })).toBeNull()
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const region = screen.getByRole('region', { name: '插件 七牛云资源包' })
+    expect(region).toHaveAttribute('id', 'plugin-settings-qiniu')
 
     expect(await screen.findByText('刷新间隔')).toBeInTheDocument()
     expect(screen.queryByText('是否开启 API KEY 验证')).not.toBeInTheDocument()
@@ -231,5 +238,35 @@ describe('插件列表页', () => {
       await screen.findByRole('button', { name: '展开 七牛云资源包 的设置' })
     )
     expect(await screen.findByText('插件无设置项')).toBeInTheDocument()
+  })
+
+  it('单开：展开另一个插件时前一个收起', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientOf({
+      plugins: [
+        plugin({ id: 'qiniu', label: '七牛云资源包' }),
+        plugin({ id: 'wallet', label: 'TokenRhythm 钱包' }),
+      ],
+    })
+
+    renderWithClient({ client, children: <QuotaPluginsPage /> })
+
+    const first = await screen.findByRole('button', {
+      name: '展开 七牛云资源包 的设置',
+    })
+    const second = screen.getByRole('button', {
+      name: '展开 TokenRhythm 钱包 的设置',
+    })
+    await user.click(first)
+    expect(
+      screen.getByRole('region', { name: '插件 七牛云资源包' })
+    ).toBeInTheDocument()
+
+    await user.click(second)
+    expect(first).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('region', { name: '插件 七牛云资源包' })).toBeNull()
+    expect(
+      screen.getByRole('region', { name: '插件 TokenRhythm 钱包' })
+    ).toBeInTheDocument()
   })
 })

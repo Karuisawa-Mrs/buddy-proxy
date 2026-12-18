@@ -1,7 +1,7 @@
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { ChevronDown, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
+import { ExpandableRow } from '@/components/expandable-row'
 import { Button } from '@/components/ui/button'
 import {
   NoQuotaNotice,
@@ -48,7 +48,6 @@ export function PlatformQuotaRow({
   refreshing?: boolean
 }) {
   const { t } = useTranslation()
-  const [expanded, setExpanded] = useState(false)
   const { upstreamId } = platform
   const accounts = platform.accounts.filter(hasQuota)
   const primary = primaryQuota(accounts)
@@ -62,88 +61,84 @@ export function PlatformQuotaRow({
       aria-label={t('balance.quotaRow', { id: upstreamId })}
       className='rounded-lg border'
     >
-      <div className='flex items-start justify-between gap-3 px-4 py-3'>
-        <span className='grid min-w-0 gap-1'>
-          <span className='flex items-center gap-2 text-sm font-medium'>
-            {platformTitle}
-            {refreshing ? (
-              <RefreshCw
-                className='size-3 animate-spin text-muted-foreground'
-                aria-label={t('balance.refreshingShort')}
-              />
-            ) : null}
-          </span>
-          <span className='text-xs text-muted-foreground'>
-            {accounts.length > 0
-              ? t('balance.accountCount', { count: accounts.length })
-              : t('balance.noAccounts')}
-            {stateText ? ` · ${stateText}` : ''}
-          </span>
-        </span>
-        <span className='flex min-w-0 items-center gap-2'>
-          <Button
-            variant='ghost'
-            size='sm'
-            aria-expanded={expanded}
-            aria-controls={id}
-            aria-label={t(
-              expanded ? 'balance.collapseDetail' : 'balance.expandDetail',
-              { name: platformTitle }
-            )}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            <ChevronDown
-              className={expanded ? 'size-4' : 'size-4 -rotate-90'}
-            />
-            {t(expanded ? 'balance.collapse' : 'balance.expand')}
-          </Button>
-          <span className='min-w-0'>
-            {primary ? (
-              <QuotaSummary quota={primary} align='start' />
-            ) : (
-              <span className='text-xs text-muted-foreground'>
-                {t('balance.noQuotaData')}
+      <ExpandableRow
+        id={id}
+        regionLabel={t('balance.quotaDetail', {
+          id: upstreamId || t('balance.unknownPlatform'),
+        })}
+        trigger={({ expanded, triggerProps, chevron }) => (
+          <div className='flex items-start justify-between gap-3 px-4 py-3'>
+            <span className='grid min-w-0 gap-1'>
+              <span className='flex items-center gap-2 text-sm font-medium'>
+                {platformTitle}
+                {refreshing ? (
+                  <RefreshCw
+                    className='size-3 animate-spin text-muted-foreground'
+                    aria-label={t('balance.refreshingShort')}
+                  />
+                ) : null}
               </span>
-            )}
-          </span>
-        </span>
-      </div>
-
-      {expanded ? (
-        <div
-          id={id}
-          role='region'
-          aria-label={t('balance.quotaDetail', {
-            id: upstreamId || t('balance.unknownPlatform'),
-          })}
-          className='border-t'
-        >
-          <ul aria-label={t('balance.accountQuotas')} className='divide-y'>
-            {accounts.length === 0 ? (
-              <li className='px-6 py-4'>
-                <NoQuotaNotice />
-              </li>
-            ) : (
-              accounts.map((account) => {
-                const label = accountLabel(account, t)
-                const heading = accountHeading(account, t)
-                return (
-                  <li
-                    key={`${account.upstreamId}|${account.accountId}`}
-                    aria-label={t('balance.accountQuota', { label })}
-                    className='grid gap-3 py-4'
-                  >
-                    <div className='grid gap-1 px-6'>
-                      <p className='text-sm font-medium'>{heading}</p>
-                    </div>
-                    <QuotaDetail quota={account} />
-                  </li>
-                )
-              })
-            )}
-          </ul>
-        </div>
-      ) : null}
+              <span className='text-xs text-muted-foreground'>
+                {accounts.length > 0
+                  ? t('balance.accountCount', { count: accounts.length })
+                  : t('balance.noAccounts')}
+                {stateText ? ` · ${stateText}` : ''}
+              </span>
+            </span>
+            <span className='flex min-w-0 items-center gap-2'>
+              <Button
+                variant='ghost'
+                size='sm'
+                {...triggerProps}
+                aria-label={t(
+                  expanded ? 'balance.collapseDetail' : 'balance.expandDetail',
+                  { name: platformTitle }
+                )}
+              >
+                {chevron}
+                {t(expanded ? 'balance.collapse' : 'balance.expand')}
+              </Button>
+              <span className='min-w-0'>
+                {primary ? (
+                  <QuotaSummary quota={primary} align='start' />
+                ) : (
+                  <span className='text-xs text-muted-foreground'>
+                    {t('balance.noQuotaData')}
+                  </span>
+                )}
+              </span>
+            </span>
+          </div>
+        )}
+        content={({ contentProps }) => (
+          <div {...contentProps} className='border-t'>
+            <ul aria-label={t('balance.accountQuotas')} className='divide-y'>
+              {accounts.length === 0 ? (
+                <li className='px-6 py-4'>
+                  <NoQuotaNotice />
+                </li>
+              ) : (
+                accounts.map((account) => {
+                  const label = accountLabel(account, t)
+                  const heading = accountHeading(account, t)
+                  return (
+                    <li
+                      key={`${account.upstreamId}|${account.accountId}`}
+                      aria-label={t('balance.accountQuota', { label })}
+                      className='grid gap-3 py-4'
+                    >
+                      <div className='grid gap-1 px-6'>
+                        <p className='text-sm font-medium'>{heading}</p>
+                      </div>
+                      <QuotaDetail quota={account} />
+                    </li>
+                  )
+                })
+              )}
+            </ul>
+          </div>
+        )}
+      />
     </li>
   )
 }

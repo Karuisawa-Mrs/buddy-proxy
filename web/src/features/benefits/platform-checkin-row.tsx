@@ -1,8 +1,6 @@
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown } from 'lucide-react'
+import { ExpandableRow } from '@/components/expandable-row'
 import { Badge } from '@/components/ui/badge'
-import { cn } from '@/lib/utils'
 import { formatLocalMoment } from '@/lib/format'
 import i18n from '@/lib/i18n'
 import { CheckinState, type BenefitStatus } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -57,94 +55,88 @@ export function PlatformCheckinRow({
   /** 账号 id → 别名。拿不到别名的账号退回显示 id。 */
   accountAliases: Map<string, string>
 }) {
-  const [expanded, setExpanded] = useState(false)
   const { t } = useTranslation()
   const id = detailId(upstreamId)
   const credits = benefits.reduce((total, benefit) => total + benefit.credits, 0)
-
   return (
     <li
       aria-label={t('benefits.platformRow', { id: upstreamId })}
       className='rounded-lg border'
     >
-      <button
-        type='button'
-        aria-label={t('benefits.platform', { id: upstreamId })}
-        aria-expanded={expanded}
-        aria-controls={expanded ? id : undefined}
-        onClick={() => setExpanded((open) => !open)}
-        className='flex w-full items-start justify-between gap-3 rounded-lg px-4 py-3 text-left hover:bg-muted/50'
-      >
-        <span className='grid min-w-0 gap-1'>
-          <span className='text-sm font-medium'>{title}</span>
-          <span
-            aria-label={t('benefits.platformSummary', { id: upstreamId })}
-            className='text-xs text-muted-foreground'
+      <ExpandableRow
+        id={id}
+        regionLabel={t('benefits.platformDetails', { id: upstreamId })}
+        indicator='down'
+        trigger={({ triggerProps, chevron }) => (
+          <button
+            type='button'
+            {...triggerProps}
+            aria-label={t('benefits.platform', { id: upstreamId })}
+            className='flex w-full items-start justify-between gap-3 rounded-lg px-4 py-3 text-left hover:bg-muted/50'
           >
-            {platformStateText(benefits)}
-          </span>
-        </span>
-        <span className='flex min-w-0 items-center gap-2'>
-          {credits > 0 ? (
-            <Badge>{t('benefits.points', { n: credits })}</Badge>
-          ) : null}
-          <ChevronDown
-            aria-hidden='true'
-            className={cn(
-              'size-4 shrink-0 text-muted-foreground transition-transform',
-              expanded && 'rotate-180',
-            )}
-          />
-        </span>
-      </button>
-
-      {expanded ? (
-        <div
-          id={id}
-          role='region'
-          aria-label={t('benefits.platformDetails', { id: upstreamId })}
-          className='grid gap-2 border-t px-6 py-4'
-        >
-          {benefits.map((benefit) => {
-            const label =
-              accountAliases.get(benefit.accountId)?.trim() ||
-              benefit.accountId
-            return (
-              <div
-                key={benefit.accountId}
-                aria-label={t('benefits.detailEntry', { id: upstreamId, label })}
-                className='grid gap-0.5 text-sm'
+            <span className='grid min-w-0 gap-1'>
+              <span className='text-sm font-medium'>{title}</span>
+              <span
+                aria-label={t('benefits.platformSummary', { id: upstreamId })}
+                className='text-xs text-muted-foreground'
               >
-                <span className='font-medium'>{label}</span>
-                {benefit.summary.trim() ? (
-                  <span className='text-muted-foreground'>
-                    {benefit.summary}
-                  </span>
-                ) : null}
-                {benefit.lines.length > 0 ? (
-                  <ul className='grid gap-0.5 text-muted-foreground'>
-                    {benefit.lines.map((line, index) => (
-                      <li key={`${index}-${line}`} className='break-words'>
-                        {line}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                {benefit.checkedAt > 0n ? (
-                  <span className='text-xs text-muted-foreground'>
-                    {t(
-                      benefit.checkinState === CheckinState.UNKNOWN
-                        ? 'benefits.lastChecked'
-                        : 'benefits.lastCheckin',
-                      { time: formatLocalMoment(benefit.checkedAt) },
-                    )}
-                  </span>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
+                {platformStateText(benefits)}
+              </span>
+            </span>
+            <span className='flex min-w-0 items-center gap-2'>
+              {credits > 0 ? (
+                <Badge>{t('benefits.points', { n: credits })}</Badge>
+              ) : null}
+              {chevron}
+            </span>
+          </button>
+        )}
+        content={({ contentProps }) => (
+          <div
+            {...contentProps}
+            className='grid gap-2 border-t px-6 py-4'
+          >
+            {benefits.map((benefit) => {
+              const label =
+                accountAliases.get(benefit.accountId)?.trim() ||
+                benefit.accountId
+              return (
+                <div
+                  key={benefit.accountId}
+                  aria-label={t('benefits.detailEntry', { id: upstreamId, label })}
+                  className='grid gap-0.5 text-sm'
+                >
+                  <span className='font-medium'>{label}</span>
+                  {benefit.summary.trim() ? (
+                    <span className='text-muted-foreground'>
+                      {benefit.summary}
+                    </span>
+                  ) : null}
+                  {benefit.lines.length > 0 ? (
+                    <ul className='grid gap-0.5 text-muted-foreground'>
+                      {benefit.lines.map((line, index) => (
+                        <li key={`${index}-${line}`} className='break-words'>
+                          {line}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {benefit.checkedAt > 0n ? (
+                    <span className='text-xs text-muted-foreground'>
+                      {t(
+                        benefit.checkinState === CheckinState.UNKNOWN
+                          ? 'benefits.lastChecked'
+                          : 'benefits.lastCheckin',
+                        { time: formatLocalMoment(benefit.checkedAt) }
+                      )}
+                    </span>
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      />
     </li>
   )
 }

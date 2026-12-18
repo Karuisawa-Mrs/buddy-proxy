@@ -1,9 +1,10 @@
-import { Fragment, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useIsFetching } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ChevronRight, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
+import { ExpandableRow, useSingleExpanded } from '@/components/expandable-row'
 import { PageShell } from '@/components/layout/page-shell'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -225,7 +226,7 @@ export function UpstreamsPage() {
   const updatePlatform = useUpdatePlatform()
   const refreshModels = useRefreshPlatformModels()
   /** 展开着的那个平台：点一行看它名下的账号与凭据。 */
-  const [expanded, setExpanded] = useState<string | null>(null)
+  const expandedRows = useSingleExpanded<string>()
   /** 正在给哪个平台新增账号。 */
   const [adding, setAdding] = useState<Upstream | null>(null)
   /** 正在给哪个开放平台新增账号并填 key。 */
@@ -257,7 +258,7 @@ export function UpstreamsPage() {
   /** 刚才那次签到的结果：签到是全局的，结果留在页面上，换个平台也还在。 */
   const [runResult, setRunResult] = useState<RunBenefitNowResponse | null>(null)
   // 签到状态是所有账号一份的：展开了才去取，没展开不费那个请求。
-  const benefits = useBenefitStatus({ enabled: expanded !== null })
+  const benefits = useBenefitStatus({ enabled: expandedRows.expanded !== null })
   const runBenefit = useRunBenefitNow()
 
   // 正在改的是哪一个：用 mutation 的 variables 判断，不用自己存一份 busy ——
@@ -417,21 +418,27 @@ export function UpstreamsPage() {
               </TableHeader>
               <TableBody>
                 {list.map((upstream) => {
-                  const isExpanded = expanded === upstream.id
+                  const isExpanded = expandedRows.isExpanded(upstream.id)
                   // 刷新模型目录摆不摆：开放平台（非 dialect 播种行）目录从上游拉；
                   // dialect 播种行的目录归插件，不摆。
                   const refreshControl = refreshModelsControl(
                     !platformPluginFacts(upstream, allPlugins).pluginPlatform
                   )
                   return (
-                    <Fragment key={upstream.id}>
-                      <TableRow
-                        data-state={isExpanded ? 'selected' : undefined}
-                        className='group cursor-pointer'
-                        onClick={() =>
-                          setExpanded(isExpanded ? null : upstream.id)
-                        }
-                      >
+                    <ExpandableRow
+                      key={upstream.id}
+                      id={`platform-accounts-${upstream.id}`}
+                      regionLabel={t('upstreams.expandAccounts', { id: upstream.id })}
+                      expanded={isExpanded}
+                      onExpandedChange={(next) =>
+                        expandedRows.setExpanded(next ? upstream.id : null)
+                      }
+                      trigger={({ toggle, triggerProps, chevron }) => (
+                        <TableRow
+                          data-state={isExpanded ? 'selected' : undefined}
+                          className='group cursor-pointer'
+                          onClick={toggle}
+                        >
                         {/* 平台这一列是能伸缩的那一列：文字（名字、id、地址、
                             额度）允许换行，窄屏时先压缩它。 */}
                         <TableCell className='whitespace-normal'>
@@ -441,7 +448,7 @@ export function UpstreamsPage() {
                             <Button
                               variant='ghost'
                               size='icon-sm'
-                              aria-expanded={isExpanded}
+                              {...triggerProps}
                               aria-label={t(
                                 isExpanded
                                   ? 'upstreams.collapseAccounts'
@@ -450,14 +457,10 @@ export function UpstreamsPage() {
                               )}
                               onClick={(event) => {
                                 event.stopPropagation()
-                                setExpanded(isExpanded ? null : upstream.id)
+                                triggerProps.onClick()
                               }}
                             >
-                              <ChevronRight
-                                className={`transition-transform ${
-                                  isExpanded ? 'rotate-90' : ''
-                                }`}
-                              />
+                              {chevron}
                             </Button>
                             <div className='grid gap-0.5'>
                               <span className='font-medium'>
@@ -597,10 +600,11 @@ export function UpstreamsPage() {
                           </div>
                         </TableCell>
                       </TableRow>
-                      {isExpanded ? (
+                      )}
+                      content={({ contentProps }) => (
                         <TableRow>
                           <TableCell colSpan={4} className='bg-muted/30 p-0'>
-                            <div className='grid gap-4 p-4'>
+                            <div {...contentProps} className='grid gap-4 p-4'>
                               {/* 签到是账号的事，但跟账号表不是一回事：
                                   单独一块，不占账号表的一列。 */}
                               <BenefitsPanel
@@ -679,8 +683,8 @@ export function UpstreamsPage() {
                             </div>
                           </TableCell>
                         </TableRow>
-                      ) : null}
-                    </Fragment>
+                      )}
+                    />
                   )
                 })}
               </TableBody>

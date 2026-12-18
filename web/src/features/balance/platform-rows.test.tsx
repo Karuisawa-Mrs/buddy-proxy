@@ -75,11 +75,13 @@ describe('一个平台一行', () => {
       name: '展开 tokenrhythm 的额度明细',
     })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-controls', 'quota-detail-tokenrhythm')
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const detail = within(row).getByRole('region', {
       name: 'tokenrhythm 额度明细',
     })
+    expect(detail).toHaveAttribute('id', 'quota-detail-tokenrhythm')
     expect(within(detail).getByText('账号 租户一')).toBeInTheDocument()
     expect(within(detail).getByText('账号 租户二')).toBeInTheDocument()
   })
@@ -104,8 +106,10 @@ describe('一个平台一行', () => {
     const toggle = within(row).getByRole('button', {
       name: '展开 qoder-cn 的额度明细',
     })
+    expect(toggle).toHaveAttribute('aria-controls', 'quota-detail-qoder-cn')
     await user.click(toggle)
     const detail = within(row).getByRole('region', { name: 'qoder-cn 额度明细' })
+    expect(detail).toHaveAttribute('id', 'quota-detail-qoder-cn')
     expect(within(detail).getByText('1,200 点')).toBeInTheDocument()
     const collapse = within(row).getByRole('button', {
       name: '收起 qoder-cn 的额度明细',
