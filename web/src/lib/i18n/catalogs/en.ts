@@ -538,7 +538,6 @@ export const en: Record<keyof typeof zh, string> = {
   'models.balanceWeightHint':
     'Weight is the probability of routing to this target, and the same session always lands on the same target. The session key comes from the request header or body; without one the request returns 400',
   'models.inherit': 'Inherited',
-  'models.targetBlocked': 'Unavailable: {{reason}}',
   'models.blockerUpstreamDisabled': 'Platform disabled',
   'models.blockerNoCredential': 'No usable credential',
   'models.blockerCredentialExpired': 'Credential expired',

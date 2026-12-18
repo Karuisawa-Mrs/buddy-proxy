@@ -524,7 +524,6 @@ export const zh = {
   'models.balanceWeightHint':
     '权重是被路由到这个目标的概率，同一会话始终落同一个目标；会话键来自请求头或请求体，取不到会返回 400',
   'models.inherit': '继承',
-  'models.targetBlocked': '接不了：{{reason}}',
   'models.blockerUpstreamDisabled': '平台已停用',
   'models.blockerNoCredential': '没有可用凭据',
   'models.blockerCredentialExpired': '凭据已过期',

@@ -345,30 +345,17 @@ export function PublishedModelsPage() {
                                         ? 'text-red-600 dark:text-red-400'
                                         : '',
                                   ].join(' ')}
+                                  title={target.blocked && blockerReason ? blockerReason : undefined}
                                 >
                                   {target.groupName} / {target.upstreamModel}
                                 </span>
-                                {target.blocked && blockerReason ? (
-                                  // 接不了的目标标红，写明为什么、什么时候能再接。
-                                  <span
-                                    className='shrink-0 rounded border border-red-500/40 px-1 text-[10px] font-medium text-red-600 dark:text-red-400'
-                                    title={blockerReason}
-                                  >
-                                    {t('models.targetBlocked', {
-                                      reason: blockerReason,
-                                    })}
-                                  </span>
-                                ) : null}
                               </div>
                               <span className='text-xs text-muted-foreground'>
                                 {[
                                   !target.enabled
                                     ? t('models.targetDisabled')
                                     : '',
-                                  target.blocked &&
-                                  target.recoversAtMs > 0n &&
-                                  target.blocker !== TargetBlocker.OUT_OF_CREDITS &&
-                                  target.blocker !== TargetBlocker.COOLING
+                                  target.blocked && target.recoversAtMs > 0n
                                     ? t('models.recoversAt', {
                                         at: formatLocalMoment(target.recoversAtMs),
                                       })
