@@ -1,0 +1,89 @@
+package admin
+
+import (
+	adminv1 "agentfacade/gen/agentfacade/admin/v1"
+	"agentfacade/internal/pluginrt"
+)
+
+// platformPluginKnownCapabilities mirrors the TS PlatformCapability list
+// (lib/upstream/platform-plugin.ts) so the panel's plugin badge reads the same
+// registered/missing words in both implementations.
+var platformPluginKnownCapabilities = []string{
+	"kind",
+	"configGroups",
+	"login",
+	"quota",
+	"forward",
+	"catalogRefresh",
+	"health",
+	"credential",
+	"startup",
+	"job",
+}
+
+// pluginStatusOf builds the Upstream.plugin field for a platform that has a
+// loaded plugin registered under that platform id. It is the Go counterpart of
+// TS pluginViewOf/platformPluginOf: no manifest match means nil (the panel must
+// not see a fabricated "all missing" status).
+func (s *service) pluginStatusOf(platformID string) *adminv1.PluginStatus {
+	if s == nil || s.deps.Plugins == nil || platformID == "" {
+		return nil
+	}
+	var found *pluginrt.Plugin
+	for _, pl := range s.deps.Plugins.List() {
+		if pl.Manifest.ID == platformID {
+			p := pl
+			found = &p
+			break
+		}
+	}
+	if found == nil {
+		return nil
+	}
+
+	got := map[string]bool{}
+	m := found.Manifest
+	if m.Kind != "" {
+		got["kind"] = true
+	}
+	if len(m.ConfigGroups) > 0 {
+		got["configGroups"] = true
+	}
+	if m.Login != "" {
+		got["login"] = true
+	}
+	for _, c := range s.deps.Plugins.CapabilitiesOf(platformID) {
+		switch c {
+		case pluginrt.CapForward:
+			got["forward"] = true
+		case pluginrt.CapQuota:
+			got["quota"] = true
+		case pluginrt.CapCredential:
+			got["credential"] = true
+		case pluginrt.CapLogin:
+			got["login"] = true
+		}
+	}
+
+	state := found.State
+	if st, ok := s.deps.Plugins.PluginStateOf(platformID); ok {
+		state = st
+	}
+	out := &adminv1.PluginStatus{
+		Id:         platformID,
+		Registered: []string{},
+		Missing:    []string{},
+		State:      pluginStateToProto(string(state)),
+	}
+	for _, name := range platformPluginKnownCapabilities {
+		if got[name] {
+			out.Registered = append(out.Registered, name)
+		} else {
+			out.Missing = append(out.Missing, name)
+		}
+	}
+	if state == pluginrt.StateFailed && found.Err != nil {
+		out.Why = found.Err.Error()
+	}
+	return out
+}

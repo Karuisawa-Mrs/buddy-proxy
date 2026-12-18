@@ -23,33 +23,11 @@ type HealthAccountSnapshotReader interface {
 	HealthAccountSnapshot(ctx context.Context, kind, accountID string) (any, bool)
 }
 
-const (
-	// queueWindowMs is how long a queued answer counts (TS QUEUE_WINDOW_MS):
-	// ten minutes — short enough to recover once upstream lets the model
-	// through, long enough for the measured queue bursts to land in it.
-	queueWindowMs = 10 * 60_000
-	// queueMinAttempts is the least number of finished requests before
-	// "every request was queued" means anything (TS QUEUE_MIN_ATTEMPTS): one
-	// is an accident, not a state. The unit is requests, not upstream
-	// attempts — one request retried inside the loop is still one caller who
-	// got no answer.
-	queueMinAttempts = 2
-)
-
 // queuedEveryTime is TS judgment.ts queuedEveryTime: there are enough finished
 // requests inside the window, and every one of them ended queued. A single
 // "ok" in the mix clears it — the platform can serve, it just made us wait.
 func queuedEveryTime(platform string, nowMs int64) bool {
-	recent := upstreamfailures.RecentUpstreamFailures(platform, queueWindowMs, nowMs)
-	if len(recent) < queueMinAttempts {
-		return false
-	}
-	for _, one := range recent {
-		if one.Kind != "queued" {
-			return false
-		}
-	}
-	return true
+	return upstreamfailures.QueuedEveryTime(platform, nowMs)
 }
 
 // noteOutcome records how one finished client request against platform ended

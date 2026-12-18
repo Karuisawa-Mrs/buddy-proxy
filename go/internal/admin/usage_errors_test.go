@@ -217,22 +217,22 @@ func TestGetUsageSummaryByModelUsesProviderPrefix(t *testing.T) {
 	}
 	buckets := resp.Msg.GetByModel()
 	wantKeys := []string{
-		"solo-model/solo-model",
-		"qoder/deepseek-v4-1-flash-261214",
 		"volcengine/deepseek-v4-1-flash-261214",
+		"qoder/deepseek-v4-1-flash-261214",
+		"solo-model/solo-model",
 	}
 	if len(buckets) != len(wantKeys) {
 		t.Fatalf("by_model buckets = %d, want %d", len(buckets), len(wantKeys))
 	}
 	for i, want := range wantKeys {
 		if got := buckets[i].GetKey(); got != want {
-			t.Fatalf("by_model[%d] key = %q, want %q (existing token order unchanged)", i, got, want)
+			t.Fatalf("by_model[%d] key = %q, want %q (tokens descending)", i, got, want)
 		}
 		if got := buckets[i].GetSummary().GetRequests(); got != 1 {
 			t.Fatalf("by_model[%d] requests = %d, want 1", i, got)
 		}
 	}
-	if got := buckets[0].GetKey(); got != "solo-model/solo-model" {
+	if got := buckets[2].GetKey(); got != "solo-model/solo-model" {
 		t.Fatalf("empty upstream id fallback = %q, want model itself in provider slot", got)
 	}
 }

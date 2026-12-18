@@ -228,7 +228,7 @@ func bucketsOf(m map[string]*usageTotals, byTokens bool) []*adminv1.UsageBucket 
 			at := out[i].Summary.GetPromptTokens() + out[i].Summary.GetCompletionTokens()
 			bt := out[j].Summary.GetPromptTokens() + out[j].Summary.GetCompletionTokens()
 			if bt != at {
-				return bt > at
+				return at > bt
 			}
 			return out[i].Key < out[j].Key
 		})

@@ -22,17 +22,18 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { BASE, addAccount, adminRpc, dataDir, login } from './panel.ts';
+import { BASE, addAccount, adminRpc, dataDir, dropPlatform, login } from './panel.ts';
 import { FIXTURE, startPanelUpstream } from './panel-upstream.ts';
 
-/** 平台那一行（预置的模拟客户端，名字照抄 lib/upstream/platform-catalog.ts）。 */
+/** 平台那一行（Qoder 中国区，插件启用后由插件平台表播种）。 */
 const PLATFORM = 'qoder-cn';
 const LABEL = 'Qoder（中国区）';
 
-/** 客户端问的那个模型：中国区目录里有它，老协议里叫 `dmodel`。 */
-const MODEL = 'deepseek-v4-pro';
+/** 客户端在网关发布目录里问的模型名（本用例自己发布）。 */
+const PUBLISHED_MODEL = 'e2e-queue-model';
+/** 发布模型映射到的上游模型：中国区目录里有它，老协议里叫 `dmodel`。 */
+const UPSTREAM_MODEL = 'deepseek-v4-pro';
 const UPSTREAM_KEY = 'dmodel';
-
 /** 平台那一行。 */
 function rowOf(screen: Screen, text: string): Locator {
   return screen.getByRole('row').filter({ hasText: text });
@@ -84,11 +85,11 @@ async function waitForState(
  * 了现在该做什么（换上游/换模型，或稍后再试）。
  */
 async function sendOnce(): Promise<{ status: number; body: string }> {
-  const answer = await fetch(`${BASE}/${PLATFORM}/v1/chat/completions`, {
+  const answer = await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL,
+      model: PUBLISHED_MODEL,
       messages: [{ role: 'user', content: '排上队了吗' }],
     }),
   });
@@ -102,18 +103,43 @@ test('排队中：第一次排队之后仍是「就绪」，两次之后才是�
 }) => {
   const upstream = await startPanelUpstream();
   upstream.reset();
-
-  // 排队等待那一次关掉：这一条不花录下来那 60 秒（面板上的热设置）。
-  await adminRpc('SetConfig', { key: 'QODER_SKIP_QUEUE_WAIT', value: 'true' });
-
-  const account = await addAccount(PLATFORM, '排队一号');
+  let account = '';
+  let saved = false;
+  const listed = await adminRpc<{ upstreams?: { id: string }[] }>('ListUpstreams');
+  const platformExisted = (listed.upstreams ?? []).some((u) => u.id === PLATFORM);
   try {
+    // 平台按 manifest 播种为 OFF；要先启用插件，平台行与转发能力才在。
+    await adminRpc('SetPluginState', { pluginId: PLATFORM, state: 'PLUGIN_STATE_ACTIVE' });
+    // 排队等待那一次关掉：这一条不花录下来那 60 秒（面板上的热设置）。
+    await adminRpc('SetConfig', { key: 'QODER_SKIP_QUEUE_WAIT', value: 'true' });
+
+    account = await addAccount(PLATFORM, '排队一号');
     // 会话铺进去（登录要人点同意，那份答复没录；见 tests/seed-session.ts）。
     execFileSync(
       process.execPath,
       ['--experimental-strip-types', 'tests/seed-session.ts', PLATFORM, account],
       { env: { ...process.env, FACADE_DATA_DIR: dataDir() }, stdio: 'pipe' },
     );
+
+    // 网关按主路由模型发布一条目标：客户端问 PUBLISHED_MODEL，上游收到 UPSTREAM_MODEL。
+    await adminRpc('SavePublishedModel', {
+      model: {
+        id: PUBLISHED_MODEL,
+        displayName: 'E2E 排队模型',
+        enabled: true,
+        published: true,
+        strategy: 'single',
+        targets: [
+          {
+            groupName: PLATFORM,
+            upstreamModel: UPSTREAM_MODEL,
+            weight: 1,
+            enabled: true,
+          },
+        ],
+      },
+    });
+    saved = true;
 
     await app.open();
     await login(screen);
@@ -159,7 +185,10 @@ test('排队中：第一次排队之后仍是「就绪」，两次之后才是�
       expect(hit.authorization).toContain('Bearer COSY.');
     }
   } finally {
+    if (saved) await adminRpc('DeletePublishedModel', { id: PUBLISHED_MODEL }).catch(() => {});
     await adminRpc('SetConfig', { key: 'QODER_SKIP_QUEUE_WAIT', clear: true }).catch(() => {});
-    await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    if (account) await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    await adminRpc('SetPluginState', { pluginId: PLATFORM, state: 'PLUGIN_STATE_OFF' }).catch(() => {});
+    if (!platformExisted) await dropPlatform(PLATFORM).catch(() => {});
   }
 });

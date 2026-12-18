@@ -95,3 +95,28 @@ func Reset() {
 	defer mu.Unlock()
 	attempts = map[string][]Attempt{}
 }
+
+const (
+	// QueueWindowMs is how long a queued answer counts (TS QUEUE_WINDOW_MS):
+	// ten minutes.
+	QueueWindowMs = 10 * 60_000
+	// QueueMinAttempts is the least number of finished requests before
+	// "every request was queued" means anything (TS QUEUE_MIN_ATTEMPTS).
+	QueueMinAttempts = 2
+)
+
+// QueuedEveryTime is TS judgment.ts queuedEveryTime: there are enough finished
+// requests inside the window, and every one of them ended queued. A single
+// "ok" in the mix clears it — the platform can serve, it just made us wait.
+func QueuedEveryTime(platform string, nowMs int64) bool {
+	recent := RecentUpstreamFailures(platform, QueueWindowMs, nowMs)
+	if len(recent) < QueueMinAttempts {
+		return false
+	}
+	for _, one := range recent {
+		if one.Kind != "queued" {
+			return false
+		}
+	}
+	return true
+}

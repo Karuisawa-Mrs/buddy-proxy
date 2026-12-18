@@ -41,6 +41,7 @@ import (
 	"agentfacade/gen/agentfacade/admin/v1/v1connect"
 	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/store"
+	"agentfacade/internal/upstreamfailures"
 )
 
 // ProviderReader is the store read face ListUpstreams forwards
@@ -337,7 +338,8 @@ func (s *service) ListUpstreams(
 				up.ModelCount = int32(len(models))
 			}
 		}
-		up.State = upstreamStateOfAccounts(ctx, bst, accountsByPlatform[up.Id], credsByID, cooldowns)
+		up.State = upstreamStateOfAccounts(ctx, bst, up.Id, accountsByPlatform[up.Id], credsByID, cooldowns, nowMs)
+		up.Plugin = s.pluginStatusOf(up.Id)
 		cooling := platformCoolingOf(ctx, bst, accountsByPlatform[up.Id], cooldowns, nowMs)
 		up.CooldownUntilMs = cooling.CooldownUntilMs
 		up.CooldownReason = cooling.CooldownReason
@@ -357,9 +359,11 @@ func (s *service) ListUpstreams(
 func upstreamStateOfAccounts(
 	ctx context.Context,
 	bst benefitsStore,
+	platformID string,
 	rows []store.ProviderRow,
 	credsByID map[string][]credentialView,
 	cooldowns map[string]store.CooldownRow,
+	nowMs int64,
 ) adminv1.UpstreamState {
 	if len(rows) == 0 {
 		return adminv1.UpstreamState_UPSTREAM_STATE_NO_CREDENTIAL
@@ -421,6 +425,9 @@ func upstreamStateOfAccounts(
 	}
 	if allCooling {
 		return adminv1.UpstreamState_UPSTREAM_STATE_COOLING
+	}
+	if upstreamfailures.QueuedEveryTime(platformID, nowMs) {
+		return adminv1.UpstreamState_UPSTREAM_STATE_QUEUED
 	}
 	return adminv1.UpstreamState_UPSTREAM_STATE_READY
 }
