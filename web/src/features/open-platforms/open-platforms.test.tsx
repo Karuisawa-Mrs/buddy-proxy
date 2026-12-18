@@ -527,6 +527,8 @@ describe('面板上的开放平台', () => {
     expect(
       screen.getByText(/^2个模型· 更新时间：/)
     ).toBeInTheDocument()
+    // 正面钉住文案：删成空串也照样没有 1970，只有这一句能抓住。
+    expect(screen.getByText('没拉过')).toBeInTheDocument()
     expect(screen.queryByText(/1970/)).not.toBeInTheDocument()
   })
 

@@ -155,12 +155,15 @@ describe('上游页的状态徽章', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    const badge = (await screen.findAllByText('额度用尽'))[0]
-    expect(badge.className).toContain('amber')
-    expect(badge.className).not.toContain('bg-destructive')
+    const tableRow = (await screen.findByText('没额度的')).closest('tr') as HTMLElement
+    // 状态徽章按结构取，不靠「第一处文字」：原因句也可能写着同样的字。
+    const badge = within(tableRow)
+      .getAllByText('额度用尽')
+      .find((element) => element.getAttribute('data-slot') === 'badge')
+    expect(badge).toBeDefined()
+    expect(badge?.className).toContain('amber')
+    expect(badge?.className).not.toContain('bg-destructive')
   })
-
-
 
   it('额度用尽：窗口结束时刻跟着说', async () => {
     const client = mockAdminClient({
@@ -253,6 +256,10 @@ describe('上游页的状态徽章', () => {
     expect(
       screen.queryByText('没有可用凭据：在「平台」页填写 API Key 或登录')
     ).not.toBeInTheDocument()
+    // 有账号只是没凭据：原因区留空，状态格里除了徽标没有第二句话。
+    const tableRow = screen.getByText('没有凭据的').closest('tr') as HTMLElement
+    const stateCell = within(tableRow).getByText('未登录').closest('td') as HTMLElement
+    expect(stateCell).toHaveTextContent(/^未登录$/)
   })
 
   it('其余不能接的状态各有自己的原句', async () => {

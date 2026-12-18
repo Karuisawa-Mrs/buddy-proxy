@@ -19,7 +19,7 @@ import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
  * 后端也有一份：lib/platforms.ts 的 POLICY_TEXT。两边要一起改 —— 后端的 toast
  * （策略已改为降级。）与面板的下拉是同屏出现的。
  */
-function policyLabel(policy: ProviderPolicy, t: TFunction): string {
+export function policyLabel(policy: ProviderPolicy, t: TFunction): string {
   switch (policy) {
     case ProviderPolicy.SINGLE:
       return t('upstreams.policySingle')
@@ -27,6 +27,9 @@ function policyLabel(policy: ProviderPolicy, t: TFunction): string {
       return t('upstreams.policyFallback')
     case ProviderPolicy.EXPIRY_FIRST:
       return t('upstreams.policyExpiryFirst')
+    case ProviderPolicy.UNSPECIFIED:
+      // 服务端没给值：标签留空，别把枚举名当成策略名。
+      return ''
     default: {
       // 兜底是给契约外的值留的（后端给了个没登记的枚举）：把枚举名给出来，别装作
       // 没有。

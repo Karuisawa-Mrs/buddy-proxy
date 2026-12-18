@@ -14,6 +14,8 @@ import {
   UpstreamState,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { UpstreamsPage } from '@/features/upstreams/index'
+import { policyLabel } from '@/features/upstreams/provider-policy'
+import type { TFunction } from 'i18next'
 import { mockAdminClient } from '@/test/mock-transport'
 import { renderWithClient } from '@/test/render'
 
@@ -466,6 +468,12 @@ describe('平台的生效策略', () => {
     const describedBy = trigger().getAttribute('aria-describedby')
     const description = document.getElementById(describedBy as string)
     expect(description?.textContent).toBe('')
+  })
+
+
+  it('UNSPECIFIED 的标签是空串，不是枚举名', () => {
+    const t = ((key: string) => key) as unknown as TFunction
+    expect(policyLabel(ProviderPolicy.UNSPECIFIED, t)).toBe('')
   })
 
   it('说明文字跟选择器关联在一起', async () => {

@@ -176,6 +176,9 @@ describe('平台下的账号', () => {
     // 额度分三种，点数不写成钱。
     expect(screen.getByText('余额')).toBeInTheDocument()
     expect(screen.getByText('1,200 点')).toBeInTheDocument()
+    // 注销在操作列最右：这一行里最后一个按钮就是它。
+    const logout = within(row).getByRole('button', { name: '注销 主账号' })
+    expect(within(row).getAllByRole('button').at(-1)).toBe(logout)
   })
 
   it('后端说了账号为什么不可用，就照它的话显示', async () => {
