@@ -676,7 +676,7 @@ export async function quotaProbe(accountRef) {
       if (windows.length === 0) {
         continue;
       }
-      return makeProbe("ok", `火山方舟 ${candidate.plan} 额度已取到（${windows.length} 窗）。`, {
+      return makeProbe("ok", "", {
         views: [{ upstreamId, accountId, tokenPlan: { windows } }],
       });
     }

@@ -46,6 +46,7 @@ test("quotaProbe：GetCodingPlanUsage 签名命中 volc-sdk-golang 对拍向量�
           { accountId: ACCOUNT },
         );
         assert.equal(probe.state, "ok");
+        assert.equal(probe.message, "");
 
         assert.equal(upstream.requests.length, 1);
         const r = upstream.requests[0];
@@ -110,6 +111,7 @@ test("quotaProbe：GetAFPUsage 签名命中第二个 SDK 向量，Agent Plan 桶
           { accountId: ACCOUNT },
         );
         assert.equal(probe.state, "ok");
+        assert.equal(probe.message, "");
         const r = upstream.requests[0];
         assert.equal(r.url, "/?Action=GetAFPUsage&Version=2024-01-01");
         assert.equal(
@@ -161,7 +163,7 @@ test("quotaProbe：默认 /api/v3 平台地址也会探测两种套餐，AK/SK �
           ["GetAFPUsage", "GetCodingPlanUsage"],
         );
         assert.equal(probe.views[0].tokenPlan.windows.length, 3);
-        assert.match(probe.message, /Coding Plan/);
+        assert.equal(probe.message, "");
       },
     );
   } finally {
