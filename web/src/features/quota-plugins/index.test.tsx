@@ -463,4 +463,43 @@ describe('插件列表页', () => {
     ).toBeNull()
     expect(within(row).queryByRole('region')).toBeNull()
   })
+
+  it('不能展开的行在箭头位置放等宽占位，标题与可展开行对齐', async () => {
+    const { client } = clientOf({
+      plugins: [
+        plugin({
+          id: 'checkin',
+          label: '签到插件',
+          capabilities: [PluginCapability.BENEFITS],
+        }),
+        plugin({ id: 'qiniu', label: '七牛云资源包' }),
+      ],
+    })
+
+    renderWithClient({ client, children: <QuotaPluginsPage /> })
+
+    const expandable = await screen.findByRole('listitem', {
+      name: '插件 签到插件',
+    })
+    const flat = screen.getByRole('listitem', { name: '插件 七牛云资源包' })
+    // 可展开行的箭头与不可展开行的占位同宽（size-4）。
+    const chevron = within(expandable)
+      .getByRole('button', { name: /的签到$/ })
+      .querySelector('svg')
+    expect(chevron?.getAttribute('class')).toContain('size-4')
+    const placeholder = flat.querySelector(
+      '[data-slot="expand-chevron-placeholder"]'
+    )
+    if (!placeholder) throw new Error('找不到箭头占位')
+    expect(placeholder.getAttribute('class')).toContain('size-4')
+    expect(placeholder.getAttribute('class')).toContain('shrink-0')
+    // 占位在标题前面。
+    const title = within(flat).getByText('七牛云资源包')
+    expect(
+      Boolean(
+        placeholder.compareDocumentPosition(title) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true)
+  })
 })

@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
   AddAccountResponseSchema,
+  BeginLoginResponseSchema,
   DeletePlatformResponseSchema,
   DeletePublishedModelResponseSchema,
   ListAccountsResponseSchema,
@@ -14,6 +15,7 @@ import {
   ListPluginsResponseSchema,
   ListPublishedModelsResponseSchema,
   ListUpstreamsResponseSchema,
+  LoginSessionSchema,
   PlatformKindSchema,
   PluginCapability,
   PluginSchema,
@@ -321,7 +323,7 @@ describe('上游页的平台列表', () => {
     expect(await screen.findByText('OpenCode Go')).toBeInTheDocument()
   })
 
-  it('用户自建行（plugin_ids 空）：有编辑、删除与自定义模型入口', async () => {
+  it('用户自建行（plugin_ids 空）：有编辑、删除与模型入口', async () => {
     const client = clientWith([codeOnly()])
 
     renderWithClient({ client, children: <UpstreamsPage /> })
@@ -332,9 +334,40 @@ describe('上游页的平台列表', () => {
     if (!row) throw new Error('找不到那一行')
     expect(within(row).getByRole('button', { name: '编辑' })).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: '删除' })).toBeInTheDocument()
-    expect(
-      within(row).getByRole('button', { name: '自定义模型' })
-    ).toBeInTheDocument()
+    // 自定义模型入口在模型信息那一列；操作列不再有同名按钮。
+    expect(within(row).getByRole('button', { name: /个模型/ })).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '自定义模型' })).not.toBeInTheDocument()
+  })
+
+  it('表头有模型信息列，操作列不再有竖向分隔线', async () => {
+    const client = clientWith([platform()])
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await screen.findByText('MiniMax Code')
+    expect(screen.getByRole('columnheader', { name: '模型' })).toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    for (const header of headers) {
+      expect(header.className).not.toContain('border-l')
+    }
+    const row = rowOf('MiniMax Code')
+    const cells = within(row).getAllByRole('cell')
+    for (const cell of cells) {
+      expect(cell.className).not.toContain('border-l')
+    }
+  })
+
+  it('新增账号按钮只留图标，保留 aria-label 与 title', async () => {
+    const client = clientWith([platform()])
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await screen.findByText('MiniMax Code')
+    const button = within(rowOf('MiniMax Code')).getByRole('button', {
+      name: '新增账号',
+    })
+    expect(button).toHaveAttribute('title', '新增账号')
+    expect(button).toHaveTextContent('')
   })
 
   it('状态按后端给的 state 显示', async () => {
@@ -526,6 +559,206 @@ describe('上游页的平台列表', () => {
     })
   })
 
+  it('插件登录平台：已有空账号行时复用它登录，不新建账号行', async () => {
+    const user = userEvent.setup({ delay: null })
+    const added: string[] = []
+    const began: { upstreamId: string; accountId: string }[] = []
+    const client = clientWith(
+      [
+        platform({
+          accounts: [
+            create(AccountSchema, {
+              id: 'minimax-empty',
+              platform: 'minimax',
+              alias: '',
+              enabled: true,
+              status: 'missing',
+              credentialCount: 0,
+            }),
+          ],
+        }),
+      ],
+      {
+        ListPlugins: () =>
+          create(ListPluginsResponseSchema, {
+            plugins: [
+              create(PluginSchema, {
+                id: 'minimax',
+                label: 'MiniMax Code',
+                state: PluginState.ACTIVE,
+                capabilities: [
+                  PluginCapability.FORWARD,
+                  PluginCapability.LOGIN,
+                ],
+              }),
+            ],
+          }),
+        AddAccount: () => {
+          added.push('minimax')
+          return create(AddAccountResponseSchema, { id: 'minimax-new' })
+        },
+        BeginLogin: (input) => {
+          began.push({
+            upstreamId: input.upstreamId ?? '',
+            accountId: input.accountId ?? '',
+          })
+          return create(BeginLoginResponseSchema, {
+            ok: true,
+            message: '在面板上填账号与密码。',
+            session: create(LoginSessionSchema, {
+              loginId: 'login-1',
+              upstreamId: input.upstreamId ?? '',
+              accountId: input.accountId ?? '',
+              status: 'pending',
+              method: 'password',
+              expiresAt: BigInt(Date.now() + 60_000),
+            }),
+          })
+        },
+      }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await user.click(await screen.findByRole('button', { name: '新增账号' }))
+    await waitFor(() => {
+      expect(began).toEqual([
+        { upstreamId: 'minimax', accountId: 'minimax-empty' },
+      ])
+    })
+    expect(added).toEqual([])
+  })
+
+  it('插件登录平台：已有账号行有凭据就不算空行，另建一行', async () => {
+    const user = userEvent.setup({ delay: null })
+    const added: string[] = []
+    const began: string[] = []
+    const client = clientWith([platform()], {
+      ListPlugins: () =>
+        create(ListPluginsResponseSchema, {
+          plugins: [
+            create(PluginSchema, {
+              id: 'minimax',
+              label: 'MiniMax Code',
+              state: PluginState.ACTIVE,
+              capabilities: [PluginCapability.FORWARD, PluginCapability.LOGIN],
+            }),
+          ],
+        }),
+      AddAccount: () => {
+        added.push('minimax')
+        return create(AddAccountResponseSchema, { id: 'minimax-new' })
+      },
+      BeginLogin: (input) => {
+        began.push(input.accountId ?? '')
+        return create(BeginLoginResponseSchema, {
+          ok: true,
+          message: '在面板上填账号与密码。',
+          session: create(LoginSessionSchema, {
+            loginId: 'login-1',
+            upstreamId: input.upstreamId ?? '',
+            accountId: input.accountId ?? '',
+            status: 'pending',
+            method: 'password',
+            expiresAt: BigInt(Date.now() + 60_000),
+          }),
+        })
+      },
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await user.click(await screen.findByRole('button', { name: '新增账号' }))
+    await waitFor(() => {
+      expect(added).toEqual(['minimax'])
+      expect(began).toEqual(['minimax-new'])
+    })
+  })
+
+  it('插件登录失败后重试：复用已经建出的空行，不再多建一行', async () => {
+    const user = userEvent.setup({ delay: null })
+    let upstreams = [
+      platform({
+        accountCount: 0,
+        hasEnabledAccount: false,
+        accounts: [],
+      }),
+    ]
+    let listCalls = 0
+    let addCalls = 0
+    const began: string[] = []
+    const client = clientWith(upstreams, {
+      ListPlugins: () =>
+        create(ListPluginsResponseSchema, {
+          plugins: [
+            create(PluginSchema, {
+              id: 'minimax',
+              label: 'MiniMax Code',
+              state: PluginState.ACTIVE,
+              capabilities: [PluginCapability.FORWARD, PluginCapability.LOGIN],
+            }),
+          ],
+        }),
+      ListUpstreams: () => {
+        listCalls += 1
+        return create(ListUpstreamsResponseSchema, { upstreams })
+      },
+      AddAccount: () => {
+        addCalls += 1
+        upstreams = [
+          platform({
+            accounts: [
+              create(AccountSchema, {
+                id: 'minimax-2',
+                platform: 'minimax',
+                alias: '',
+                enabled: true,
+                status: 'missing',
+                credentialCount: 0,
+              }),
+            ],
+          }),
+        ]
+        return create(AddAccountResponseSchema, { id: 'minimax-2' })
+      },
+      BeginLogin: (input) => {
+        began.push(input.accountId ?? '')
+        if (began.length === 1) {
+          throw new ConnectError('登录没起来', Code.Internal)
+        }
+        return create(BeginLoginResponseSchema, {
+          ok: true,
+          message: '在面板上填账号与密码。',
+          session: create(LoginSessionSchema, {
+            loginId: 'login-1',
+            upstreamId: input.upstreamId ?? '',
+            accountId: input.accountId ?? '',
+            status: 'pending',
+            method: 'password',
+            expiresAt: BigInt(Date.now() + 60_000),
+          }),
+        })
+      },
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await user.click(await screen.findByRole('button', { name: '新增账号' }))
+    await waitFor(() => {
+      expect(began).toEqual(['minimax-2'])
+      expect(addCalls).toBe(1)
+    })
+    // 失败后列表重取回来，那一行空账号已经在平台名下。
+    await waitFor(() => {
+      expect(listCalls).toBeGreaterThan(1)
+    })
+    await user.click(screen.getByRole('button', { name: '新增账号' }))
+    await waitFor(() => {
+      expect(began).toEqual(['minimax-2', 'minimax-2'])
+    })
+    expect(addCalls).toBe(1)
+  })
+
   it('平台列表取不到：给错误与重试，不假装是空的', async () => {
     const client = mockAdminClient({
       ListUpstreams: () => {
@@ -600,7 +833,7 @@ describe('平台的编辑与删除入口', () => {
     await screen.findByText('只有代码的平台')
     expect(
       within(rowOf('只有代码的平台')).getByRole('button', {
-        name: '自定义模型',
+        name: /个模型/,
       })
     ).toBeInTheDocument()
   })
@@ -648,16 +881,22 @@ describe('平台的编辑与删除入口', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('表里有行的平台：有「自定义模型」入口', async () => {
+  it('表里有行的平台：模型入口在第二列且可点击、带 hover 动效', async () => {
+    const user = userEvent.setup({ delay: null })
     const client = clientWith([openPlatform()])
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    // 控制组：没有把这一格连有行的平台一起藏了。
+    const entry = within(rowOf('我的中转站')).getByRole('button', {
+      name: /个模型/,
+    })
+    expect(entry.className).toContain('hover:bg-accent')
     expect(
-      within(rowOf('我的中转站')).getByRole('button', { name: '自定义模型' })
+      within(rowOf('我的中转站')).getByText(/^更新时间：/)
     ).toBeInTheDocument()
+    await user.click(entry)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
   })
 
   it('编辑模拟客户端：改名字能存，地址不带值', async () => {

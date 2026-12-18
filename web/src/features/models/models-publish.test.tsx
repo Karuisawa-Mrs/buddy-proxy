@@ -66,6 +66,73 @@ describe('主路由模型的发布与停用', () => {
     expect(screen.getAllByRole('button', { name: '停用' })).toHaveLength(1)
   })
 
+  it('发布/停用与编辑都是纯图标按钮，编辑在前、状态按钮在后', async () => {
+    const client = mockAdminClient({
+      ListPublishedModels: () =>
+        create(ListPublishedModelsResponseSchema, {
+          models: [model('off-model', false), model('on-model', true)],
+        }),
+    })
+
+    renderWithClient({ client, children: <PublishedModelsPage /> })
+
+    const publish = await screen.findByRole('button', { name: '发布' })
+    expect(publish).toHaveAttribute('title', '发布')
+    expect(publish).toHaveTextContent('')
+    expect(publish.querySelector('svg')?.getAttribute('class')).toContain(
+      'lucide-play'
+    )
+    const disable = screen.getByRole('button', { name: '停用' })
+    expect(disable).toHaveAttribute('title', '停用')
+    expect(disable).toHaveTextContent('')
+    expect(disable.querySelector('svg')?.getAttribute('class')).toContain(
+      'lucide-square'
+    )
+    // 同一行里编辑按钮在状态按钮前面。
+    const edits = screen.getAllByRole('button', { name: '编辑' })
+    const offRow = publish.closest('tr')
+    const onRow = disable.closest('tr')
+    if (!offRow || !onRow) throw new Error('找不到模型那一行')
+    const offEdit = edits.find((button) => offRow.contains(button))
+    const onEdit = edits.find((button) => onRow.contains(button))
+    if (!offEdit || !onEdit) throw new Error('找不到编辑按钮')
+    expect(
+      Boolean(
+        offEdit.compareDocumentPosition(publish) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true)
+    expect(
+      Boolean(
+        onEdit.compareDocumentPosition(disable) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true)
+  })
+
+  it('目标列用 / 分隔、目标名可换行，更新时间列已删', async () => {
+    const client = mockAdminClient({
+      ListPublishedModels: () =>
+        create(ListPublishedModelsResponseSchema, {
+          models: [model('on-model', true)],
+        }),
+    })
+
+    renderWithClient({ client, children: <PublishedModelsPage /> })
+
+    const target = await screen.findByText('minimax / MiniMax-M3')
+    expect(screen.queryByText(/→/)).not.toBeInTheDocument()
+    expect(target.className).toContain('min-w-0')
+    expect(target.className).toContain('flex-1')
+    expect(target.className).toContain('break-all')
+    expect(
+      screen.queryByRole('columnheader', { name: '更新时间' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: '平台目标' }).className).toContain(
+      'w-[32%]'
+    )
+  })
+
   it('点「发布」把模型原样存一遍，enabled 变成 true', async () => {
     const user = userEvent.setup({ delay: null })
     const saved: PublishedModel[] = []

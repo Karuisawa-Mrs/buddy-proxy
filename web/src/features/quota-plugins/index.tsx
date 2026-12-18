@@ -224,6 +224,12 @@ export function QuotaPluginsPage() {
                     ) : (
                       <div className='flex items-center gap-2 px-4 py-3'>
                         <span className='flex min-w-0 flex-1 items-center gap-2'>
+                          {/* 不能展开的行在箭头位置放等宽占位，标题与可展开行对齐。 */}
+                          <span
+                            aria-hidden='true'
+                            data-slot='expand-chevron-placeholder'
+                            className='size-4 shrink-0'
+                          />
                           {renderRowTitle(plugin)}
                         </span>
                         {renderRowActions(plugin)}

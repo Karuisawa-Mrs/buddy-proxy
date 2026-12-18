@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { create } from '@bufbuild/protobuf'
-import { Pause, Pencil, Plus, Rocket, Trash2 } from 'lucide-react'
+import { Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import {
   PublishedModelSchema,
   TargetBlocker,
@@ -51,7 +51,6 @@ import { ModelDialog } from '@/features/models/model-dialog'
 import { cooldownReasonLabel } from '@/features/upstreams/provider-accounts'
 import {
   formatCount,
-  formatDate,
   formatLocalMoment,
   formatTokenCount,
 } from '@/lib/format'
@@ -253,12 +252,11 @@ export function PublishedModelsPage() {
                   <TableHead>{t('models.headDisplayName')}</TableHead>
                   <TableHead>{t('models.headStrategy')}</TableHead>
                   <TableHead>{t('models.headContextOutput')}</TableHead>
-                  <TableHead>{t('models.headTargets')}</TableHead>
-                  <TableHead className='text-right'>
-                    {t('models.headRequests')}
+                  <TableHead className='min-w-56 w-[32%]'>
+                    {t('models.headTargets')}
                   </TableHead>
                   <TableHead className='text-right'>
-                    {t('models.headUpdated')}
+                    {t('models.headRequests')}
                   </TableHead>
                   <TableHead className='text-right'>
                     {t('models.headActions')}
@@ -325,7 +323,7 @@ export function PublishedModelsPage() {
                         )}
                       </span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className='min-w-56 w-[32%]'>
                       <div className='grid gap-1'>
                         <NoTargetLine model={model} />
                         {model.targets.length === 0 ? null : (
@@ -336,10 +334,10 @@ export function PublishedModelsPage() {
                               key={`${target.groupName}-${target.upstreamModel}`}
                               className='grid gap-0.5'
                             >
-                              <div className='flex items-center gap-1'>
+                              <div className='flex min-w-0 items-center gap-1'>
                                 <span
                                   className={[
-                                    'max-w-[200px] font-mono text-xs break-all',
+                                    'min-w-0 flex-1 font-mono text-xs break-all',
                                     // 当前目标只靠颜色认：文字标记一律不要。
                                     target.current
                                       ? 'text-emerald-600 dark:text-emerald-400'
@@ -348,12 +346,12 @@ export function PublishedModelsPage() {
                                         : '',
                                   ].join(' ')}
                                 >
-                                  {target.groupName} → {target.upstreamModel}
+                                  {target.groupName} / {target.upstreamModel}
                                 </span>
                                 {target.blocked && blockerReason ? (
                                   // 接不了的目标标红，写明为什么、什么时候能再接。
                                   <span
-                                    className='rounded border border-red-500/40 px-1 text-[10px] font-medium text-red-600 dark:text-red-400'
+                                    className='shrink-0 rounded border border-red-500/40 px-1 text-[10px] font-medium text-red-600 dark:text-red-400'
                                     title={blockerReason}
                                   >
                                     {t('models.targetBlocked', {
@@ -393,32 +391,8 @@ export function PublishedModelsPage() {
                         )
                       )}
                     </TableCell>
-                    <TableCell className='text-right text-xs text-muted-foreground'>
-                      {formatDate(model.updatedAt)}
-                    </TableCell>
                     <TableCell className='text-right'>
                       <div className='flex justify-end gap-2'>
-                        {model.enabled ? (
-                          <Button
-                            variant='outline'
-                            size='sm'
-                            disabled={busy}
-                            onClick={() => setDisabling(model)}
-                          >
-                            <Pause />
-                            {t('models.disable')}
-                          </Button>
-                        ) : (
-                          <Button
-                            variant='outline'
-                            size='sm'
-                            disabled={busy}
-                            onClick={() => void setEnabled(model, true)}
-                          >
-                            <Rocket />
-                            {t('models.publish')}
-                          </Button>
-                        )}
                         <Button
                           variant='ghost'
                           size='icon-sm'
@@ -428,6 +402,29 @@ export function PublishedModelsPage() {
                         >
                           <Pencil />
                         </Button>
+                        {model.enabled ? (
+                          <Button
+                            variant='ghost'
+                            size='icon-sm'
+                            title={t('models.disable')}
+                            aria-label={t('models.disable')}
+                            disabled={busy}
+                            onClick={() => setDisabling(model)}
+                          >
+                            <Square />
+                          </Button>
+                        ) : (
+                          <Button
+                            variant='ghost'
+                            size='icon-sm'
+                            title={t('models.publish')}
+                            aria-label={t('models.publish')}
+                            disabled={busy}
+                            onClick={() => void setEnabled(model, true)}
+                          >
+                            <Play />
+                          </Button>
+                        )}
                         <Button
                           variant='ghost'
                           size='icon-sm'

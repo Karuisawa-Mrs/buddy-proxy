@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, X } from 'lucide-react'
+import { ChevronDown, Plus } from 'lucide-react'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { ExpandableRow } from '@/components/expandable-row'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -13,6 +12,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -520,7 +525,6 @@ export function PlatformModelsDialog({
               <ModelFields
                 key={row.key}
                 row={row}
-                catalogLevels={levelsOf(draft?.id ?? row.id)}
                 billing={billingOf(draft?.id ?? row.id)}
                 problemId={(field) => problemIds.get(field)}
                 onChangeText={patchText}
@@ -575,7 +579,6 @@ export function PlatformModelsDialog({
 /** 选中那一条的几格。 */
 function ModelFields({
   row,
-  catalogLevels,
   billing,
   problemId,
   onChangeText,
@@ -585,8 +588,6 @@ function ModelFields({
   onChangeBillingCurrency,
 }: {
   row: ModelRow
-  /** 目录里这条模型报的档位。空 = 目录没报，这一格只列手工加的。 */
-  catalogLevels: string[]
   /** 生效的计费（人写了就是人的）。写不成一句话就什么都不摆（见 billingLine）。 */
   billing: ModelBilling | undefined
   /** 这一格的错误在界面上的位置：传给 aria-describedby。 */
@@ -601,7 +602,6 @@ function ModelFields({
   // 哪几格现在有毛病：标红并指到下面那句话。
   const contextProblem = problemId('contextWindow')
   const outputProblem = problemId('maxOutputTokens')
-  const creditsProblem = problemId('credits')
   const effortProblem = problemId('effortOptions')
   /** 生效那份计费，一行；写不出来时是 `null`。 */
   const billingText = billingLine(billing)
@@ -610,6 +610,75 @@ function ModelFields({
   const picked = splitLevels(row.text.effortOptions)
   return (
     <div className='grid gap-2 rounded-md border p-3'>
+      {/* 最上面一行：thinking / 档位 / tool call 并排。 */}
+      <div className='grid gap-2 sm:grid-cols-3'>
+        <div className='grid gap-1'>
+          <Label htmlFor='model-thinking'>
+            {t('openPlatforms.thinkingLabel')}
+          </Label>
+          <Select
+            // `unset`（人工新填的一条，目录里没有它）摆成「不支持 thinking」：
+            // 没动过就不写进人工条目，用户选了才真写下去。
+            value={row.thinking === 'unset' ? 'none' : row.thinking}
+            onValueChange={(value) =>
+              onChangeThinking(value as ThinkingMode)
+            }
+          >
+            <SelectTrigger
+              id='model-thinking'
+              aria-label={t('openPlatforms.thinkingLabel')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='none'>
+                {t('openPlatforms.thinkingNone')}
+              </SelectItem>
+              <SelectItem value='fixed'>
+                {t('openPlatforms.thinkingFixed')}
+              </SelectItem>
+              <SelectItem value='levels'>
+                {t('openPlatforms.thinkingLevels')}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className='grid gap-1'>
+          <Label htmlFor='model-effort-levels'>
+            {t('openPlatforms.levelsLabel')}
+          </Label>
+          <LevelsField
+            picked={picked}
+            disabled={row.thinking !== 'levels'}
+            problemId={effortProblem}
+            onChange={onChangeEfforts}
+          />
+        </div>
+        <div className='grid gap-1'>
+          <Label htmlFor='model-tool-call'>
+            {t('openPlatforms.toolCallLabel')}
+          </Label>
+          <Select
+            value={row.toolCall}
+            onValueChange={(value) => onChangeToolCall(value as TriState)}
+          >
+            <SelectTrigger
+              id='model-tool-call'
+              aria-label={t('openPlatforms.toolCallLabel')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='inherit'>
+                {t('openPlatforms.inherit')}
+              </SelectItem>
+              <SelectItem value='yes'>{t('openPlatforms.yes')}</SelectItem>
+              <SelectItem value='no'>{t('openPlatforms.no')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
       <div className='grid gap-2 sm:grid-cols-2'>
         <div className='grid gap-1'>
           <Label htmlFor='model-display-name'>
@@ -653,25 +722,11 @@ function ModelFields({
             }
           />
         </div>
-        <div className='grid gap-1'>
-          <Label htmlFor='model-credits'>
-            {t('openPlatforms.creditsLabel')}
-          </Label>
-          <Input
-            id='model-credits'
-            inputMode='decimal'
-            aria-invalid={creditsProblem ? true : undefined}
-            aria-describedby={creditsProblem}
-            value={row.text.credits}
-            onChange={(event) => onChangeText('credits', event.target.value)}
-          />
-        </div>
       </div>
 
       {/*
-        生效的那份只读摆出来，跟上面人工填的「倍率」分开：两者不合并、不互算。
-        标签说的是来源：人写了就是人的，没写就是上游报的。上游没报时这一行不摆，
-        但下面那块计费照旧能填 —— 那正是最需要人填的时候。
+        生效的那份只读摆出来：人写了就是人的，没写就是上游报的。上游没报时这一行
+        不摆，但下面那块计费照旧能填 —— 那正是最需要人填的时候。
       */}
       {billingText === null ? null : (
         <p className='text-sm text-muted-foreground'>
@@ -685,8 +740,9 @@ function ModelFields({
       )}
 
       {/*
-        计费那一块默认收起：多数模型不动它，展开之后才填。展开时摆的是同一条
-        人工计费里的全部格 —— 单价、缓存维持与倍率都能同时填，不再按方式二选一。
+        计费那一块在最下面、默认收起：多数模型不动它，展开之后才填。展开时摆的是
+        同一条人工计费里的全部格 —— 单价、缓存维持与倍率都能同时填，不再按方式
+        二选一。
       */}
       <ExpandableRow
         id='model-billing'
@@ -713,73 +769,6 @@ function ModelFields({
           </button>
         )}
       />
-
-      <div className='grid gap-2 sm:grid-cols-2'>
-        <div className='grid gap-1'>
-          <Label htmlFor='model-thinking'>
-            {t('openPlatforms.thinkingLabel')}
-          </Label>
-          <Select
-            // `unset`（人工新填的一条，目录里没有它）摆成「不支持 thinking」：
-            // 没动过就不写进人工条目，用户选了才真写下去。
-            value={row.thinking === 'unset' ? 'none' : row.thinking}
-            onValueChange={(value) =>
-              onChangeThinking(value as ThinkingMode)
-            }
-          >
-            <SelectTrigger
-              id='model-thinking'
-              aria-label={t('openPlatforms.thinkingLabel')}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='none'>
-                {t('openPlatforms.thinkingNone')}
-              </SelectItem>
-              <SelectItem value='fixed'>
-                {t('openPlatforms.thinkingFixed')}
-              </SelectItem>
-              <SelectItem value='levels'>
-                {t('openPlatforms.thinkingLevels')}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className='grid gap-1'>
-          <Label htmlFor='model-tool-call'>
-            {t('openPlatforms.toolCallLabel')}
-          </Label>
-          <Select
-            value={row.toolCall}
-            onValueChange={(value) => onChangeToolCall(value as TriState)}
-          >
-            <SelectTrigger
-              id='model-tool-call'
-              aria-label={t('openPlatforms.toolCallLabel')}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='inherit'>
-                {t('openPlatforms.inherit')}
-              </SelectItem>
-              <SelectItem value='yes'>{t('openPlatforms.yes')}</SelectItem>
-              <SelectItem value='no'>{t('openPlatforms.no')}</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {/* 不支持 thinking 的时候，档位这一块（连同加一档）整块不摆。 */}
-      {row.thinking === 'levels' ? (
-        <LevelsField
-          picked={picked}
-          catalogLevels={catalogLevels}
-          problemId={effortProblem}
-          onChange={onChangeEfforts}
-        />
-      ) : null}
     </div>
   )
 }
@@ -885,136 +874,85 @@ function BillingFields({
 }
 
 /**
- * 「可选档位」那一块。
+ * 档位可选项：固定这几档。
  *
- * 目录报的档位是建议：勾上就是收下这一档，去掉就是不要它。目录里没有的档位也能
- * 自己敲进来（`xhigh` 这类），自己加的那几档比勾选框多一个移除。两种来源在同一个
- * 块里同时看得见，不是两种模式。
+ * 目录报的档位与人工写下的档位都落在这张表里显示；老数据里有表外的档位时也照样
+ * 摆出来，免得改别的格就把原值丢了。
+ */
+export const LEVEL_OPTIONS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const
+
+/**
+ * 「可选档位」那一块：下拉框多选。
  *
- * 改的不是一串原文而是那几档：`orderedLevels` 排好之后再往上传，界面上的顺序就
- * 是存进 `effort_options` 的顺序。
+ * 可选项固定为 LEVEL_OPTIONS；已选着的档位按固定顺序写回 `effortOptions`。
+ * 目录或人工数据里有表外的档位时附在后面一起摆，不丢掉原值。
  */
 function LevelsField({
   picked,
-  catalogLevels,
+  disabled,
   problemId,
   onChange,
 }: {
-  /** 现在选着的档位，按摆出来的顺序。 */
+  /** 现在选着的档位。 */
   picked: string[]
-  /** 目录报的那几档：空 = 目录一档都没报。 */
-  catalogLevels: string[]
+  /** 现在不是「档位可选」：下拉不展开。 */
+  disabled: boolean
   /** 这一格的错误在界面上的位置。 */
   problemId: string | undefined
   onChange: (levels: string[]) => void
 }) {
   const { t } = useTranslation()
-  /** 刚敲进来的那一档，还没加。 */
-  const [text, setText] = useState('')
   const pickedSet = new Set(picked)
-  // 目录没报的档位就是人加的：多一个移除，跟勾选框分得开。
-  const manual = picked.filter((level) => !catalogLevels.includes(level))
-  const typed = text.trim()
-  const canAdd = typed !== '' && !pickedSet.has(typed)
-  const commit = (levels: string[]) =>
-    onChange(orderedLevels(levels, catalogLevels))
-  const add = () => {
-    if (!canAdd) return
-    commit([...picked, typed])
-    setText('')
+  const extras = picked.filter(
+    (level) => !(LEVEL_OPTIONS as readonly string[]).includes(level)
+  )
+  const options = [...LEVEL_OPTIONS, ...extras]
+  const toggle = (level: string, checked: boolean) => {
+    const next = checked
+      ? [...picked, level]
+      : picked.filter((item) => item !== level)
+    onChange(orderedLevels(next, LEVEL_OPTIONS))
   }
+  const selectedText = picked.length > 0 ? picked.join(', ') : '—'
 
   return (
-    <div className='grid gap-1'>
-      <Label>{t('openPlatforms.levelsLabel')}</Label>
-      <div
-        role='group'
-        aria-label={t('openPlatforms.levelsLabel')}
-        aria-invalid={problemId ? true : undefined}
-        aria-describedby={problemId}
-        className='grid gap-2'
-      >
-        {catalogLevels.length > 0 ? (
-          <div
-            role='group'
-            aria-label={t('openPlatforms.levelsCatalog')}
-            className='flex flex-wrap gap-x-4 gap-y-2'
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          id='model-effort-levels'
+          type='button'
+          variant='outline'
+          className='w-full justify-between font-normal'
+          disabled={disabled}
+          aria-label={t('openPlatforms.levelsLabel')}
+          aria-invalid={problemId ? true : undefined}
+          aria-describedby={problemId}
+        >
+          <span className='truncate font-mono text-sm'>{selectedText}</span>
+          <ChevronDown className='size-4 opacity-50' />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className='w-56'>
+        {options.map((level) => (
+          <DropdownMenuCheckboxItem
+            key={level}
+            checked={pickedSet.has(level)}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={(checked) => toggle(level, checked === true)}
           >
-            {catalogLevels.map((level) => (
-              <label key={level} className='flex items-center gap-1.5 text-sm'>
-                <Checkbox
-                  aria-label={level}
-                  checked={pickedSet.has(level)}
-                  onCheckedChange={(value) =>
-                    commit(
-                      value === true
-                        ? [...picked, level]
-                        : picked.filter((item) => item !== level)
-                    )
-                  }
-                />
-                <span className='font-mono'>{level}</span>
-              </label>
-            ))}
-          </div>
-        ) : null}
-        {manual.length > 0 ? (
-          <div
-            role='group'
-            aria-label={t('openPlatforms.levelsManual')}
-            className='flex flex-wrap items-center gap-2'
-          >
-            {manual.map((level) => (
-              <span
-                key={level}
-                className='inline-flex items-center gap-1 rounded-full border py-0.5 ps-2 pe-1'
-              >
-                <span className='font-mono text-sm'>{level}</span>
-                <Button
-                  type='button'
-                  size='icon-xs'
-                  variant='ghost'
-                  aria-label={t('openPlatforms.removeLevel', { level })}
-                  onClick={() =>
-                    commit(picked.filter((item) => item !== level))
-                  }
-                >
-                  <X />
-                </Button>
-              </span>
-            ))}
-          </div>
-        ) : null}
-        <div className='flex items-center gap-2'>
-          <Input
-            aria-label={t('openPlatforms.newLevelLabel')}
-            className='h-8 w-40 font-mono text-sm'
-            placeholder={t('openPlatforms.levelPlaceholder')}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter') return
-              event.preventDefault()
-              add()
-            }}
-          />
-          <Button
-            type='button'
-            size='sm'
-            variant='outline'
-            disabled={!canAdd}
-            onClick={add}
-          >
-            {t('openPlatforms.addLevel')}
-          </Button>
-        </div>
-      </div>
-      <p className='text-xs text-muted-foreground'>
-        {catalogLevels.length > 0
-          ? t('openPlatforms.levelsHintCatalog')
-          : t('openPlatforms.levelsHintManual')}
-      </p>
-    </div>
+            <span className='font-mono text-sm'>{level}</span>
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -1024,13 +962,30 @@ function LevelsField({
  * 所有平台都有这一份（模板平台的目录在代码里，也能被它补上）。它自己拿弹窗的
  * 开关，父组件不用记「现在开的是哪个平台」。
  */
-export function PlatformModelsButton({ platform }: { platform: Upstream }) {
+export function PlatformModelsButton({
+  platform,
+  children,
+  className,
+}: {
+  platform: Upstream
+  /** 触发那一格的内容；不传就是默认的「自定义模型」按钮。 */
+  children?: ReactNode
+  className?: string
+}) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button size='sm' variant='outline' onClick={() => setOpen(true)}>
-        {t('openPlatforms.customModelsTitle')}
+      <Button
+        size='sm'
+        variant={children ? 'ghost' : 'outline'}
+        className={className}
+        onClick={(event) => {
+          event.stopPropagation()
+          setOpen(true)
+        }}
+      >
+        {children ?? t('openPlatforms.customModelsTitle')}
       </Button>
       <PlatformModelsDialog
         open={open}

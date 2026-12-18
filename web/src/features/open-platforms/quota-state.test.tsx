@@ -46,9 +46,9 @@ describe('开放平台名字下面不显示额度', () => {
     })
 
     const at = formatLocalMoment(FETCHED_AT)
-    const label = screen.getByText(/^1个模型· 更新时间：$/)
-    expect(label).toBeInTheDocument()
-    expect(label.className).toContain('text-muted-foreground')
+    const count = screen.getByText('1 个模型')
+    expect(count).toBeInTheDocument()
+    expect(count.className).toContain('text-foreground')
     const time = screen.getByText(at)
     expect(time).toBeInTheDocument()
     expect(time.className).toContain('text-foreground')
@@ -56,6 +56,8 @@ describe('开放平台名字下面不显示额度', () => {
     expect(text).not.toMatch(/额度|余额|套餐额度/)
     expect(text).not.toContain('OpenCode Go 额度插件')
     expect(text).not.toContain('1,200 点')
+    expect(text).toContain('1 个模型')
+    expect(text).toContain('更新时间：')
   })
 
   it('额度结论与插件原话也不显示', () => {

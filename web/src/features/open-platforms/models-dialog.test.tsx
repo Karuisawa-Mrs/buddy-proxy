@@ -227,35 +227,55 @@ async function chooseOption(
   await user.click(await screen.findByRole('option', { name: option }))
 }
 
-/** 「可选档位」那几档的勾选框（目录报了档位时的形态）。 */
-function levelBoxes(): HTMLElement[] {
-  return screen.queryAllByRole('checkbox')
+const LEVEL_OPTIONS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+/** 「可选档位」那个下拉触发按钮。 */
+function levelTrigger(): HTMLElement {
+  return screen.getByRole('button', { name: '可选档位' })
 }
 
-/** 手工加的那几档：每档一个移除按钮，它的名字里就带着那一档。 */
-function manualChips(): string[] {
-  return screen
-    .queryAllByRole('button', { name: /^移除档位 / })
-    .map((button) =>
-      (button.getAttribute('aria-label') ?? '').replace('移除档位 ', '')
-    )
+/** 打开档位下拉，拿到里面列着的全部可选项（名字就是档位名）。 */
+async function levelOptions(
+  user: ReturnType<typeof userEvent.setup>
+): Promise<string[]> {
+  await user.click(levelTrigger())
+  const items = await screen.findAllByRole('menuitemcheckbox')
+  const names = items.map((item) => item.textContent?.trim() ?? '')
+  await user.keyboard('{Escape}')
+  return names
 }
 
-/** 在「新档位」那格敲进一档，再点「添加」。 */
-async function addLevel(
+/** 现在选着的档位（下拉里 aria-checked=true 的那几项）。 */
+async function pickedLevels(
+  user: ReturnType<typeof userEvent.setup>
+): Promise<string[]> {
+  await user.click(levelTrigger())
+  const items = await screen.findAllByRole('menuitemcheckbox')
+  const picked = items
+    .filter((item) => item.getAttribute('aria-checked') === 'true')
+    .map((item) => item.textContent?.trim() ?? '')
+  await user.keyboard('{Escape}')
+  return picked
+}
+
+/** 在档位下拉里勾上或去掉一档。 */
+async function toggleLevel(
   user: ReturnType<typeof userEvent.setup>,
   level: string
 ) {
-  await user.type(screen.getByLabelText('新档位'), level)
-  await user.click(screen.getByRole('button', { name: '添加' }))
-}
-
-/** 把手工加的那一档拿掉。 */
-async function removeLevel(
-  user: ReturnType<typeof userEvent.setup>,
-  level: string
-) {
-  await user.click(screen.getByRole('button', { name: `移除档位 ${level}` }))
+  await user.click(levelTrigger())
+  await user.click(
+    await screen.findByRole('menuitemcheckbox', { name: level })
+  )
+  await user.keyboard('{Escape}')
 }
 
 function saveButton(): HTMLElement {
@@ -327,16 +347,15 @@ describe('自定义模型弹窗', () => {
     expect(screen.getByText('共 3 个模型')).toBeInTheDocument()
     // 默认选第一条。
     expect(picker()).toHaveTextContent('glm-4.6')
-    // 摆出来的是第一条那几格。倍率给了 0 就写 0。
+    // 摆出来的是第一条那几格。上方不再有倍率输入框（倍率在下面计费里）。
     expect(field('显示名')).toHaveValue('GLM-4.6')
     expect(field('上下文')).toHaveValue('200000')
     expect(field('输出上限')).toHaveValue('128000')
-    expect(field('倍率')).toHaveValue('0')
-    // 目录里那条模型是「支持 thinking、但不报档位」：固定档位，没有档位那一块。
+    expect(screen.queryByLabelText('倍率')).toBeNull()
+    // 目录里那条模型是「支持 thinking、但不报档位」：固定档位，档位下拉灰着。
     expect(selectOf('是否支持 thinking')).toHaveTextContent('固定档位')
     expect(selectOf('是否支持 Tool Call')).toHaveTextContent('是')
-    expect(screen.queryByLabelText('可选档位')).toBeNull()
-    expect(levelBoxes()).toEqual([])
+    expect(levelTrigger()).toBeDisabled()
     // 别的模型那几格不摆。
     expect(screen.queryByDisplayValue('GLM-4.5 Air')).toBeNull()
   })
@@ -475,13 +494,10 @@ describe('自定义模型弹窗', () => {
     expect(field('显示名')).toHaveValue('GLM-4.5 Air')
     expect(field('上下文')).toHaveValue('128000')
     expect(field('输出上限')).toHaveValue('16384')
-    // 目录里没给倍率：格子空着，格子里也不写「没报」。
-    expect(field('倍率')).toHaveValue('')
-    expect(field('倍率').placeholder).toBe('')
-    // 目录报了两档：档位可选，两档都勾着。
+    expect(screen.queryByLabelText('倍率')).toBeNull()
+    // 目录报了两档：档位可选，两档都选着。
     expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
-    expect(screen.getByRole('checkbox', { name: 'low' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'high' })).toBeChecked()
+    expect(await pickedLevels(user)).toEqual(['low', 'high'])
     // 第一条的那几格已经不在界面上了。
     expect(screen.queryByDisplayValue('200000')).toBeNull()
   })
@@ -606,7 +622,8 @@ describe('自定义模型弹窗', () => {
 
     await ready()
     expect(field('上下文')).toHaveValue('123456')
-    expect(field('倍率')).toHaveValue('0')
+    // 上方倍率输入框已移除；人工写下的 credits 没碰也会原样带上去。
+    expect(screen.queryByLabelText('倍率')).toBeNull()
 
     const name = field('显示名')
     await user.clear(name)
@@ -675,10 +692,10 @@ describe('自定义模型弹窗', () => {
     expect(manualBox()).toHaveValue('')
     expect(field('显示名')).toHaveValue('')
     expect(field('上下文')).toHaveValue('')
-    // 默认支持 tool_call，thinking 默认档位可选、三档都摆着。
+    // 默认支持 tool_call，thinking 默认档位可选、默认选三档。
     expect(selectOf('是否支持 Tool Call')).toHaveTextContent('是')
     expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
-    expect(manualChips()).toEqual(['low', 'medium', 'high'])
+    expect(await pickedLevels(user)).toEqual(['low', 'medium', 'high'])
     await user.type(manualBox(), 'glm-5')
     await user.click(saveButton())
 
@@ -760,33 +777,29 @@ describe('自定义模型弹窗', () => {
     expect(saveButton()).toBeDisabled()
   })
 
-  it('目录报了档位：选「档位可选」时那三档都能勾上', async () => {
+  it('档位下拉固定七档可选，目录报的档位默认选着，能勾掉再勾上', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(client({ models: leveledCatalog(), sent }))
 
     await ready()
-    // 目录报了三档：一进来就是「档位可选」，三档都勾着。
+    // 目录报了三档：一进来就是「档位可选」，三档都选着。
     expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
-    const low = screen.getByRole('checkbox', { name: 'low' })
-    const high = screen.getByRole('checkbox', { name: 'high' })
-    const max = screen.getByRole('checkbox', { name: 'max' })
-    expect([low, high, max].map((box) => box.getAttribute('aria-checked'))).toEqual(
-      ['true', 'true', 'true']
-    )
-    // 每一档都能勾掉、也能再勾上。
-    await user.click(high)
-    expect(high).toHaveAttribute('aria-checked', 'false')
-    await user.click(high)
-    expect(high).toHaveAttribute('aria-checked', 'true')
+    expect(await levelOptions(user)).toEqual(LEVEL_OPTIONS)
+    expect(await pickedLevels(user)).toEqual(['low', 'high', 'max'])
+    // 每一档都能去掉、也能再选上。
+    await toggleLevel(user, 'high')
+    expect(await pickedLevels(user)).toEqual(['low', 'max'])
+    await toggleLevel(user, 'high')
+    expect(await pickedLevels(user)).toEqual(['low', 'high', 'max'])
 
-    await user.click(max)
+    await toggleLevel(user, 'max')
     await user.click(saveButton())
 
     await waitFor(() => {
       expect(sent).toHaveLength(1)
     })
-    // 勾着的那两档写进去，剩下的那档不写。
+    // 选着的那两档写进去，剩下的那档不写。
     expect(sentOverride(sent[0])).toMatchObject({
       id: 'glm-4.6-max',
       reasoning: true,
@@ -795,34 +808,29 @@ describe('自定义模型弹窗', () => {
     expect(sentEffort(sent[0])).toEqual(['low', 'high'])
   })
 
-  it('目录没报档位：自己加的档位摆成可移除的 chip，存下去', async () => {
+  it('目录没报档位：选「档位可选」后用固定档位下拉选，存下去', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(client({ sent }))
 
     await ready()
-    // 目录里 glm-4.6 只说了支持 thinking，一档都没报：先摆成固定档位，
-    // 没有勾选、也没有加一档那一行。
+    // 目录里 glm-4.6 只说了支持 thinking，一档都没报：先摆成固定档位，档位下拉灰着。
     expect(selectOf('是否支持 thinking')).toHaveTextContent('固定档位')
-    expect(levelBoxes()).toEqual([])
-    expect(screen.queryByLabelText('可选档位')).toBeNull()
+    expect(levelTrigger()).toBeDisabled()
 
     await chooseOption(user, '是否支持 thinking', '档位可选')
-    // 目录一档都没报：没有可勾的，只有加一档那一行。
-    expect(levelBoxes()).toEqual([])
-    expect(manualChips()).toEqual([])
-    expect(screen.getByRole('button', { name: '添加' })).toBeDisabled()
-    await addLevel(user, 'low')
-    // 回车等同点「添加」；敲进来的两端空白不算一档。
-    await user.type(screen.getByLabelText('新档位'), ' high {Enter}')
-    expect(manualChips()).toEqual(['low', 'high'])
+    // 目录一档都没报：一档都没选，可选的是固定那几档。
+    expect(await pickedLevels(user)).toEqual([])
+    await toggleLevel(user, 'low')
+    await toggleLevel(user, 'high')
+    expect(await pickedLevels(user)).toEqual(['low', 'high'])
 
     await user.click(saveButton())
 
     await waitFor(() => {
       expect(sent).toHaveLength(1)
     })
-    // 按加的先后写回去。
+    // 按固定档位顺序写回去。
     expect(sentEffort(sent[0])).toEqual(['low', 'high'])
     expect(sentOverride(sent[0])).toMatchObject({
       id: 'glm-4.6',
@@ -831,42 +839,35 @@ describe('自定义模型弹窗', () => {
     })
   })
 
-  it('手改过档位之后：目录没报的那一档能加，加错能删', async () => {
+  it('档位下拉：中途改档位后按固定顺序保存', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(client({ models: leveledCatalog(), sent }))
 
     await ready()
-    // 目录报了 low/high/max：勾选框只是建议，不是唯一取值。
-    expect(levelBoxes()).toHaveLength(3)
+    expect(await pickedLevels(user)).toEqual(['low', 'high', 'max'])
 
-    // 加了目录里没有的一档：它排在目录那几档后面，带着移除。
-    await addLevel(user, 'xhigh')
-    expect(manualChips()).toEqual(['xhigh'])
-    await addLevel(user, 'medium')
-    expect(manualChips()).toEqual(['xhigh', 'medium'])
-    // 已经选着的那档不会再添一遍。
-    await user.type(screen.getByLabelText('新档位'), 'low')
-    expect(screen.getByRole('button', { name: '添加' })).toBeDisabled()
-    await user.clear(screen.getByLabelText('新档位'))
-
-    // 目录里的那档不勾就是删掉；手工加的那档用移除。
-    await user.click(screen.getByRole('checkbox', { name: 'max' }))
-    expect(
-      screen.getByRole('checkbox', { name: 'max' })
-    ).toHaveAttribute('aria-checked', 'false')
-    await removeLevel(user, 'xhigh')
-    expect(manualChips()).toEqual(['medium'])
+    await toggleLevel(user, 'xhigh')
+    await toggleLevel(user, 'medium')
+    expect(await pickedLevels(user)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+    await toggleLevel(user, 'max')
+    await toggleLevel(user, 'xhigh')
+    expect(await pickedLevels(user)).toEqual(['low', 'medium', 'high'])
 
     await user.click(saveButton())
     await waitFor(() => {
       expect(sent).toHaveLength(1)
     })
-    // 目录那几档在前、手工加的排在后面。
-    expect(sentEffort(sent[0])).toEqual(['low', 'high', 'medium'])
+    expect(sentEffort(sent[0])).toEqual(['low', 'medium', 'high'])
   })
 
-  it('选「不支持 thinking」：档位那一块整块不摆，也不写档位', async () => {
+  it('选「不支持 thinking」：档位下拉灰掉，也不写档位', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(client({ sent }))
@@ -874,14 +875,13 @@ describe('自定义模型弹窗', () => {
     await ready()
     await chooseModel(user, 'glm-4.5-air')
     expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
-    expect(levelBoxes()).toHaveLength(2)
+    expect(await pickedLevels(user)).toEqual(['low', 'high'])
 
     await chooseOption(user, '是否支持 thinking', '不支持 thinking')
 
-    // 不是灰掉，是根本不渲染：勾选与「自己填」都没有。
-    expect(levelBoxes()).toEqual([])
-    expect(screen.queryByLabelText('可选档位')).toBeNull()
-    expect(screen.queryByRole('group', { name: '可选档位' })).toBeNull()
+    // 档位组件还在同一行的位置上，但灰着不可展开。
+    expect(levelTrigger()).toBeDisabled()
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
 
     await user.click(saveButton())
 
@@ -903,28 +903,18 @@ describe('自定义模型弹窗', () => {
 
     await ready()
     await chooseModel(user, 'glm-4.5-air')
-    // 先勾掉一档：这一行上就只剩下 low。
-    await user.click(screen.getByRole('checkbox', { name: 'high' }))
-    expect(screen.getByRole('checkbox', { name: 'high' })).toHaveAttribute(
-      'aria-checked',
-      'false'
-    )
+    // 先去掉一档：这一行上就只剩下 low。
+    await toggleLevel(user, 'high')
+    expect(await pickedLevels(user)).toEqual(['low'])
 
     await chooseOption(user, '是否支持 thinking', '不支持 thinking')
     await chooseOption(user, '是否支持 thinking', '档位可选')
 
     // 回来的不是上一回剩下的那一档，而是目录里那两档。
-    expect(screen.getByRole('checkbox', { name: 'low' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    )
-    expect(screen.getByRole('checkbox', { name: 'high' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    )
+    expect(await pickedLevels(user)).toEqual(['low', 'high'])
 
-    // 再勾掉一档：这一下是真的改了，可以存。
-    await user.click(screen.getByRole('checkbox', { name: 'high' }))
+    // 再去掉一档：这一下是真的改了，可以存。
+    await toggleLevel(user, 'high')
     await user.click(saveButton())
     await waitFor(() => {
       expect(sent).toHaveLength(1)
@@ -942,8 +932,7 @@ describe('自定义模型弹窗', () => {
     expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
 
     await chooseOption(user, '是否支持 thinking', '固定档位')
-    expect(screen.queryByLabelText('可选档位')).toBeNull()
-    expect(levelBoxes()).toEqual([])
+    expect(levelTrigger()).toBeDisabled()
 
     await user.click(saveButton())
 
@@ -977,8 +966,7 @@ describe('自定义模型弹窗', () => {
     await chooseModel(user, 'glm-4.5-air')
     // 目录说这条报了两档，人工说一档都没有：人工那份说得算，不能摆成「档位可选」。
     expect(selectOf('是否支持 thinking')).toHaveTextContent('固定档位')
-    expect(screen.queryByLabelText('可选档位')).toBeNull()
-    expect(levelBoxes()).toEqual([])
+    expect(levelTrigger()).toBeDisabled()
 
     // 这一格没碰：原样带回去，不然改个名字就把它淡成「没写档位」了。
     await user.type(field('显示名'), ' 改')
@@ -1007,19 +995,17 @@ describe('自定义模型弹窗', () => {
 
     await ready()
     expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
-    expect(manualChips()).toEqual(['low'])
-    await removeLevel(user, 'low')
+    expect(await pickedLevels(user)).toEqual(['low'])
+    await toggleLevel(user, 'low')
 
     const message = await screen.findByText(
       'glm-4.6 · 档位可选，就至少留一档'
     )
     expect(saveButton()).toBeDisabled()
-    expect(describedError(screen.getByRole('group', { name: '可选档位' }))).toBe(
-      message
-    )
+    expect(describedError(levelTrigger())).toBe(message)
   })
 
-  it('人工写过的那几档：摆成可移除的 chip，目录没报也能再添', async () => {
+  it('人工写过的那几档：下拉里原样选着，能再改', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(
@@ -1035,19 +1021,17 @@ describe('自定义模型弹窗', () => {
     )
 
     await ready()
-    // 人工写下的那两档原样摆出来，都可移除：这就是「手改过之后」进来时的样子。
-    expect(manualChips()).toEqual(['low', 'xhigh'])
-    expect(levelBoxes()).toEqual([])
+    // 人工写下的那两档原样选着。
+    expect(await pickedLevels(user)).toEqual(['low', 'xhigh'])
 
-    // 手改过的行上照样能再添一档。
-    await addLevel(user, 'medium')
-    expect(manualChips()).toEqual(['low', 'xhigh', 'medium'])
+    await toggleLevel(user, 'medium')
+    expect(await pickedLevels(user)).toEqual(['low', 'medium', 'xhigh'])
 
     await user.click(saveButton())
     await waitFor(() => {
       expect(sent).toHaveLength(1)
     })
-    expect(sentEffort(sent[0])).toEqual(['low', 'xhigh', 'medium'])
+    expect(sentEffort(sent[0])).toEqual(['low', 'medium', 'xhigh'])
   })
 
   it('人工条目只写了「支持 thinking」：档位仍从目录取', async () => {
@@ -1056,7 +1040,7 @@ describe('自定义模型弹窗', () => {
       client({
         overrides: [
           // 自定义模型表那一份只说了支持 thinking，一档都没写：档位不该因此
-          // 变成「不能选档」，目录里报的那两档仍要摆出来。
+          // 变成「不能选档」，目录里报的那两档仍要选出来。
           create(ModelOverrideSchema, { id: 'glm-4.5-air', reasoning: true }),
         ],
       })
@@ -1065,61 +1049,18 @@ describe('自定义模型弹窗', () => {
     await ready()
     await chooseModel(user, 'glm-4.5-air')
     expect(selectOf('是否支持 thinking')).toHaveTextContent('档位可选')
-    expect(screen.getByRole('checkbox', { name: 'low' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'high' })).toBeChecked()
+    expect(await pickedLevels(user)).toEqual(['low', 'high'])
   })
 
-  it('倍率没报：那一格空着，不写「没报」', async () => {
+  it('上方倍率输入框已移除，倍率只在计费折叠框里', async () => {
     const user = setup()
     openDialog(client({}))
 
     await ready()
-    await chooseModel(user, 'glm-4.5-air')
-    expect(field('倍率')).toHaveValue('')
-    expect(field('倍率').placeholder).toBe('')
-  })
-
-  it('倍率留空：那一条里没有 credits 字段', async () => {
-    const user = setup()
-    const sent: SaveInput[] = []
-    openDialog(client({ sent }))
-
-    await ready()
-    // 目录里没报倍率的那一条：格子空着，改的是别的格。
-    await chooseModel(user, 'glm-4.5-air')
-    expect(field('倍率')).toHaveValue('')
-    const context = field('上下文')
-    await user.clear(context)
-    await user.type(context, '1000')
-
-    await user.click(saveButton())
-
-    await waitFor(() => {
-      expect(sent).toHaveLength(1)
-    })
-    expect(sentOverride(sent[0])).toEqual({
-      id: 'glm-4.5-air',
-      contextWindow: 1000,
-    })
-    // 倍率没填：credits 这个键压根不出现（跟「免费」的 0 不是一回事）。
-    expect(sentOverride(sent[0])).not.toHaveProperty('credits')
-  })
-
-  it('倍率填 0：credits 是 0，不是「不知道」', async () => {
-    const user = setup()
-    const sent: SaveInput[] = []
-    openDialog(client({ sent }))
-
-    await ready()
-    await chooseModel(user, 'glm-4.5-air')
-    await user.type(field('倍率'), '0')
-
-    await user.click(saveButton())
-
-    await waitFor(() => {
-      expect(sent).toHaveLength(1)
-    })
-    expect(sentOverride(sent[0]).credits).toBe(0)
+    expect(screen.queryByLabelText('倍率')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '计费方式' }))
+    expect(screen.getByLabelText('计费倍率')).toBeInTheDocument()
+    expect(screen.queryByLabelText('倍率')).toBeNull()
   })
 
   it('校验：新加的一条没填 id 就拦下，并指到那一格', async () => {
@@ -1207,19 +1148,33 @@ describe('自定义模型弹窗', () => {
     expect(sent).toEqual([])
   })
 
-  it('校验：倍率不能是负数', async () => {
+  it('字段顺序：thinking / 档位 / tool call 最上面，计费折叠框最下面', async () => {
     const user = setup()
     openDialog(client({}))
 
     await ready()
-    const credits = field('倍率')
-    await user.clear(credits)
-    await user.type(credits, '-0.5')
+    const thinking = selectOf('是否支持 thinking')
+    const levels = levelTrigger()
+    const toolCall = selectOf('是否支持 Tool Call')
+    const displayName = field('显示名')
+    const billing = screen.getByRole('button', { name: '计费方式' })
+    const after = (a: Node, b: Node) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(after(thinking, levels)).toBe(true)
+    expect(after(levels, toolCall)).toBe(true)
+    expect(after(toolCall, displayName)).toBe(true)
+    expect(after(displayName, billing)).toBe(true)
 
-    expect(
-      await screen.findByText('glm-4.6 · 倍率：不能是负数')
-    ).toBeInTheDocument()
-    expect(saveButton()).toBeDisabled()
+    // 同一行：三个控件在同一个网格容器里。
+    expect(thinking.closest('.sm\\:grid-cols-3')).toBe(
+      toolCall.closest('.sm\\:grid-cols-3')
+    )
+    expect(levels.closest('.sm\\:grid-cols-3')).toBe(
+      toolCall.closest('.sm\\:grid-cols-3')
+    )
+    // 计费折叠框展开后，计费倍率在它里面。
+    await user.click(billing)
+    expect(field('计费倍率')).toBeInTheDocument()
   })
 
   it('自定义那部分取不到：保存禁用、显示原因，重试能再来一次', async () => {
@@ -1387,7 +1342,14 @@ describe('自定义模型弹窗', () => {
 
     const row = (await screen.findByText('WorkBuddy 海外')).closest('tr')
     if (!row) throw new Error('找不到 WorkBuddy 海外 那一行')
-    await user.click(within(row).getByRole('button', { name: '自定义模型' }))
+    // 操作列不再有「自定义模型」按钮；入口在模型信息那一列，带 hover 动效。
+    expect(
+      within(row).queryByRole('button', { name: '自定义模型' })
+    ).not.toBeInTheDocument()
+    const entry = within(row).getByRole('button', { name: /个模型/ })
+    expect(entry.className).toContain('hover:bg-accent')
+    expect(within(row).getByText('更新时间：—')).toBeInTheDocument()
+    await user.click(entry)
 
     const dialog = await screen.findByRole('dialog')
     const box = await within(dialog).findByRole('combobox', { name: '模型 id' })

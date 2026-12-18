@@ -475,9 +475,10 @@ describe('面板上的开放平台', () => {
     expect(
       screen.queryByText('https://api.example.com/v1')
     ).not.toBeInTheDocument()
-    // 模型目录：几个模型、上次拉取的时刻。
+    // 模型目录：第一行模型数、第二行更新时间。
+    expect(screen.getByText('2 个模型')).toBeInTheDocument()
     expect(
-      screen.getByText(/^2个模型· 更新时间：/)
+      screen.getByText(formatLocalMoment(FETCHED_AT))
     ).toBeInTheDocument()
     // 插件行没有了：匹配按地址说话，对不上就不显示、不提示。
     expect(screen.queryByText(/额度插件/)).not.toBeInTheDocument()
@@ -519,18 +520,17 @@ describe('面板上的开放平台', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(screen.getByText('3个模型')).toBeInTheDocument()
+    expect(screen.getByText('3 个模型')).toBeInTheDocument()
   })
 
-  it('没拉过：只写模型数，不写更新时间也不写 1970', async () => {
+  it('没拉过：模型数照写，更新时间用占位横线也不写 1970', async () => {
     const client = clientWith([openPlatform({ modelsFetchedAtMs: 0n })])
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(screen.getByText('2个模型')).toBeInTheDocument()
-    expect(screen.queryByText('没拉过')).not.toBeInTheDocument()
-    expect(screen.queryByText(/更新时间/)).not.toBeInTheDocument()
+    expect(screen.getByText('2 个模型')).toBeInTheDocument()
+    expect(screen.getByText('更新时间：—')).toBeInTheDocument()
     expect(screen.queryByText(/1970/)).not.toBeInTheDocument()
   })
 
@@ -540,11 +540,7 @@ describe('面板上的开放平台', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(
-      screen.getByText(
-        /^2个模型· 更新时间：/
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByText('2 个模型')).toBeInTheDocument()
     expect(screen.getByText(formatLocalMoment(FETCHED_AT))).toBeInTheDocument()
   })
 
@@ -1518,7 +1514,7 @@ describe('建平台时能选类型', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(screen.getByText(/个模型· 更新时间：/)).toBeInTheDocument()
+    expect(screen.getByText('2 个模型')).toBeInTheDocument()
   })
 
   it('卡片上没有其它格被顺带刪掉：清单没到手时模型目录仍显示', async () => {
@@ -1529,7 +1525,7 @@ describe('建平台时能选类型', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(screen.getByText(/个模型· 更新时间：/)).toBeInTheDocument()
+    expect(screen.getByText('2 个模型')).toBeInTheDocument()
     expect(screen.queryByText(/类型：/)).not.toBeInTheDocument()
   })
 })

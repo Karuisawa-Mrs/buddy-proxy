@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useIsFetching } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Pencil, Plus } from 'lucide-react'
+import { Pencil, Plus, RefreshCw } from 'lucide-react'
 import { ExpandableRow, useSingleExpanded } from '@/components/expandable-row'
 import { PageShell } from '@/components/layout/page-shell'
 import { Badge } from '@/components/ui/badge'
@@ -244,7 +244,21 @@ export function UpstreamsPage() {
   const startAddAccount = (upstream: Upstream) => {
     const facts = platformPluginFacts(upstream, allPlugins)
     if (facts.pluginPlatform && facts.canLogin) {
-      // 插件登录平台：先建行拿到账号 id，直接开这个账号的插件登录。
+      // 插件登录平台：有空账号行（没有凭据）就复用它发起登录，失败重试也不会
+      // 每次多建一行；只有没有可复用的空行时才新建账号行。登录成功后那一行有
+      // 了凭据就不再算空行。
+      const reusable = upstream.accounts.find(
+        (account) => account.credentialCount === 0
+      )
+      if (reusable) {
+        login.start({
+          upstreamId: upstream.id,
+          id: reusable.id,
+          label: reusable.alias || t('upstreams.unnamedAccount'),
+        })
+        return
+      }
+      // 先建行拿到账号 id，直接开这个账号的插件登录。
       addAccount.mutate(
         { platform: upstream.id, alias: '' },
         {
@@ -335,11 +349,12 @@ export function UpstreamsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('upstreams.headerPlatform')}</TableHead>
+                  <TableHead>{t('upstreams.headerModels')}</TableHead>
                   <TableHead>{t('upstreams.headerState')}</TableHead>
                   <TableHead>{t('upstreams.headerPolicy')}</TableHead>
                   {/* 操作列：列宽就是几个按钮的宽（w-max），窄屏时（xl 以下）
                       收窄一点让按钮换行摆，不把它们推出可视区。 */}
-                  <TableHead className='sticky right-0 z-20 w-max max-xl:w-40 xl:min-w-max border-l bg-background text-right whitespace-nowrap'>
+                  <TableHead className='sticky right-0 z-20 w-max max-xl:w-40 xl:min-w-max bg-background text-right whitespace-nowrap'>
                     {t('upstreams.headerActions')}
                   </TableHead>
                 </TableRow>
@@ -397,21 +412,64 @@ export function UpstreamsPage() {
                               <span className='font-mono text-xs break-all text-muted-foreground'>
                                 {upstream.id}
                               </span>
-                              {/* 开放平台的配置：模型目录。额度在账号表的额度列，
-                                  不写在平台名字下面。 */}
+                            </div>
+                          </div>
+                        </TableCell>
+                        {/* 模型信息单独一列：第一行模型数、第二行更新时间，点这一块
+                            打开自定义模型弹窗。刷新目录只给开放平台（插件平台的目录
+                            归代码）。 */}
+                        <TableCell className='whitespace-normal'>
+                          <div className='grid gap-0.5'>
+                            <div className='flex items-center gap-1'>
+                              <PlatformModelsButton
+                                platform={upstream}
+                                className='h-auto min-w-0 justify-start whitespace-normal px-2 py-1 text-left transition-colors hover:bg-accent hover:text-accent-foreground'
+                              >
+                                <OpenPlatformFacts upstream={upstream} />
+                              </PlatformModelsButton>
                               {isOpenPlatform ? (
-                                <OpenPlatformFacts
-                                  upstream={upstream}
-                                  refresh={refreshOutcomes[upstream.id]}
-                                  onRefreshModels={() => refreshCatalog(upstream)}
-                                  refreshing={
+                                <Button
+                                  variant='ghost'
+                                  size='icon-sm'
+                                  className='size-7 shrink-0 text-muted-foreground'
+                                  disabled={
                                     refreshModels.isPending &&
                                     refreshModels.variables?.platformId ===
                                       upstream.id
                                   }
-                                />
+                                  aria-label={t('upstreams.refreshModels')}
+                                  title={t('upstreams.refreshModels')}
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    refreshCatalog(upstream)
+                                  }}
+                                >
+                                  <RefreshCw
+                                    className={
+                                      refreshModels.isPending &&
+                                      refreshModels.variables?.platformId ===
+                                        upstream.id
+                                        ? 'size-3 animate-spin'
+                                        : 'size-3'
+                                    }
+                                  />
+                                </Button>
                               ) : null}
                             </div>
+                            {isOpenPlatform && refreshOutcomes[upstream.id] ? (
+                              <span
+                                className={
+                                  refreshOutcomes[upstream.id].ok
+                                    ? 'text-xs text-muted-foreground'
+                                    : 'text-xs text-destructive'
+                                }
+                              >
+                                {t('openPlatforms.refreshPrefix', {
+                                  message:
+                                    refreshOutcomes[upstream.id].message,
+                                })}
+                              </span>
+                            ) : null}
                           </div>
                         </TableCell>
                         {/* 状态这一列也是能伸缩的：结论那句允许换行，但也有
@@ -451,15 +509,11 @@ export function UpstreamsPage() {
                             收窄一点让按钮换行摆 —— 按钮不压缩，也不被推出
                             可视区。底色不透明：横向滚动时，从它背后过去的
                             列不会透出来。 */}
-                        <TableCell className='sticky right-0 z-10 w-max max-xl:w-40 xl:min-w-max border-l bg-background text-right whitespace-nowrap group-hover:bg-muted/50 group-data-[state=selected]:bg-muted'>
+                        <TableCell className='sticky right-0 z-10 w-max max-xl:w-40 xl:min-w-max bg-background text-right whitespace-nowrap group-hover:bg-muted/50 group-data-[state=selected]:bg-muted'>
                           <div
                             className='flex min-w-max max-xl:min-w-0 flex-wrap items-center justify-end gap-2'
                             onClick={(event) => event.stopPropagation()}
                           >
-                            {/* 自定义模型：写的是平台那一行上的人工元数据，所以跟
-                                「有行才能改」同一个判据。模板平台的目录在代码里，
-                                人写的那一份一样能覆盖它。 */}
-                            <PlatformModelsButton platform={upstream} />
                             {/* 能改能删看的是表里有没有它这一行：开放平台与模拟客户
                                 端都有行，只有代码没有行的才只能开关（在账号上）。 */}
                             <Button
@@ -471,14 +525,15 @@ export function UpstreamsPage() {
                             >
                               <Pencil />
                             </Button>
-                            {/* 删平台之前要先扫主路由模型：指向它的那些
-                                模型会跟着一起删，这事得在弹框里说清楚。 */}
+                            {/* 新增账号只留一个加号图标。 */}
                             <Button
-                              size='sm'
+                              size='icon-sm'
+                              variant='ghost'
+                              title={t('upstreams.addAccount')}
+                              aria-label={t('upstreams.addAccount')}
                               onClick={() => startAddAccount(upstream)}
                             >
                               <Plus />
-                              {t('upstreams.addAccount')}
                             </Button>
                             {/* 删平台之前要先扫主路由模型：指向它的那些
                                 模型会跟着一起删，这事得在弹框里说清楚。 */}
@@ -489,7 +544,7 @@ export function UpstreamsPage() {
                       )}
                       content={({ contentProps }) => (
                         <TableRow>
-                          <TableCell colSpan={4} className='bg-muted/30 p-0'>
+                          <TableCell colSpan={5} className='bg-muted/30 p-0'>
                             <div {...contentProps} className='grid gap-4 p-4'>
                               {/* 签到是账号的事，但跟账号表不是一回事：
                                   单独一块，不占账号表的一列。 */}
