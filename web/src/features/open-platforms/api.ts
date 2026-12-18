@@ -181,6 +181,8 @@ export function useUpdatePlatform() {
       id: string
       /** 改了平台 id 时带新值：契约里是 optional `new_id`，不给 = 不改。 */
       newId?: string
+      /** 改了平台方言时带新值：optional `kind`，空串/不给都不出现，不拿空串当有效值。 */
+      kind?: string
       label: string
       baseUrl?: string
       /**
@@ -200,6 +202,10 @@ export function useUpdatePlatform() {
         label: input.label,
         // optional string：不给 = 不改 id；给了才换。
         ...(input.newId !== undefined ? { newId: input.newId } : {}),
+        // optional string：只发非空值，空串/空白/undefined 都不出现。
+        ...(input.kind !== undefined && input.kind.trim() !== ''
+          ? { kind: input.kind }
+          : {}),
       }
       if (input.baseUrl !== undefined) init.baseUrl = input.baseUrl
       // optional string：不放 = 别动这一格；放空串 = 清空、回默认。判据与 baseUrl 同形。

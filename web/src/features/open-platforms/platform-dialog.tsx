@@ -50,7 +50,7 @@ export type PlatformSubmit = AddPlatformSubmit | UpdatePlatformSubmit
 /**
  * 新增那一单。
  *
- * 类型是建平台时选的一格：建完就改不了，所以只有这一单带它。
+ * 类型是建平台时选的一格，这一单必带 kind（改平台见 UpdatePlatformSubmit）。
  */
 export type AddPlatformSubmit = {
   id: string
@@ -69,11 +69,9 @@ export type AddPlatformSubmit = {
 /**
  * 修改那一单。
  *
- * 契约里 UpdatePlatform 没有 kind 这一格：类型建完就改不了，所以这里不带它 ——
- * 不是「带上但 hook 会挑掉」，是这一单本身就没有。
- *
+ * kind 是 optional string：只有用户把方言改成了不同的有效值才带，没改不带；
+ * 插件注册平台固定不可改，这一单里没有它。
  * 插件注册平台不提交地址字段：该字段不出现，而不是出现为空串。
- * **不出现**，不是出现但为空串。
  */
 export type UpdatePlatformSubmit = {
   id: string
@@ -97,6 +95,8 @@ export type UpdatePlatformSubmit = {
    * 明确写了一遍）。关掉这一格要带 `false`，它与「没给」不是一回事。
    */
   traitsFromCommon?: boolean
+  /** 非插件开放平台改了方言才带：optional string，没改不带。 */
+  kind?: string
   /**
    * 转发时注入的头（有序）：开放平台每次保存都发完整列表（含空列表 = 清空）。
    * 插件注册平台不提交该字段。
@@ -128,7 +128,7 @@ type Draft = {
   baseUrlEdited: boolean
   /**
    * 选中的那一条（就是 PlatformKind 的 kind）。
-   * 改平台时没有这一格 —— 类型建完就改不了。
+   * 新增时清单到手后默认第一条；改平台时初始化成该平台当前的 kind。
    */
   choice: string
   /** 自动填充模型参数这一格现在开着没有（这一格缺失时按关显示）。 */
@@ -303,6 +303,19 @@ export function PlatformDialog({
   const kindOptionHint = platformKindHint(kinds)
   // 「类型：xxx」那一行（改的时候）：判据在 platform-kinds.ts，卡片用的是同一个。
   const readonlyKind = platform ? platformKindReadout(kinds, platform) : null
+  // 非插件开放平台编辑时方言可改：当前值不在清单里也要选中显示，不空着。
+  const editableKind = editing && !pluginPlatform
+  const selectedKind = editableKind
+    ? draft.choice
+    : chosen
+      ? chosen.value
+      : ''
+  const kindFallback =
+    editableKind &&
+    draft.choice !== '' &&
+    !kindOptions.some((item) => item.value === draft.choice)
+      ? readonlyKind ?? draft.choice
+      : null
 
   // id 重不重、是不是账号名：看表里现有的平台与它们名下的账号（两边共用一个
   // 命名空间）。改平台时把自己那一行排掉 —— 它当然跟自己的 id 重。
@@ -387,6 +400,11 @@ export function PlatformDialog({
    * 预置名，留着上一条的名字（或模板名）跟现在选中的类型对不上。
    */
   const chooseKind = (value: string) => {
+    if (editing) {
+      // 改平台只换方言草稿；名字、地址是那一行上用户的值，不跟着方言动。
+      setDraft((prev) => ({ ...prev, choice: value }))
+      return
+    }
     const option = kindOptions.find((item) => item.value === value)
     setDraft((prev) => ({
       ...prev,
@@ -452,6 +470,11 @@ export function PlatformDialog({
       if (draft.traitsFromCommonEdited) {
         update.traitsFromCommon = draft.traitsFromCommon
       }
+      // 只有用户把方言改成了不同的有效值才带：optional string，没改不带。
+      const nextKind = draft.choice.trim()
+      if (nextKind !== '' && nextKind !== platform.kind) {
+        update.kind = nextKind
+      }
       onSubmit(update)
       return
     }
@@ -497,8 +520,8 @@ export function PlatformDialog({
         </DialogHeader>
 
         <div className='grid gap-4'>
-          {editing ? (
-            // 类型改不了（契约里 UpdatePlatform 没有这一格），只摆一行只读的。
+          {editing && pluginPlatform ? (
+            // 插件注册平台的方言由插件注册信息固定，只摆一行只读的。
             // kind 空着、清单没到手都说不准名字：那些时候整行不摆。
             readonlyKind ? (
               <p className='text-sm'>
@@ -509,7 +532,7 @@ export function PlatformDialog({
             <>
               {/* 模板表里是第三方厂商的地址与名字：先填几格再改。插件注册平台的
                   id 与地址由预置定，用不上这一块。 */}
-              {pluginPlatform ? null : (
+              {editing || pluginPlatform ? null : (
                 <div className='grid gap-2'>
                   <Label htmlFor='platform-template-search'>
                     {t('openPlatforms.templateSearchLabel')}
@@ -559,7 +582,7 @@ export function PlatformDialog({
                   {t('openPlatforms.kindLabel')}
                 </Label>
                 <Select
-                  value={chosen ? chosen.value : ''}
+                  value={selectedKind}
                   disabled={kindOptions.length === 0}
                   onValueChange={chooseKind}
                 >
@@ -575,6 +598,14 @@ export function PlatformDialog({
                         {item.label}
                       </SelectItem>
                     ))}
+                    {kindFallback !== null ? (
+                      <SelectItem
+                        key={`fallback-${draft.choice}`}
+                        value={draft.choice}
+                      >
+                        {kindFallback}
+                      </SelectItem>
+                    ) : null}
                   </SelectContent>
                 </Select>
                 {/* 清单取不到的时候补上原因。其余两档（还在加载 / 一条也没有）
@@ -891,8 +922,8 @@ function toDraft(platform?: Upstream): Draft {
     baseUrl: platform.baseUrl,
     // 改平台时这一格是行上的值（用户自己存的那份）：当成敲过的。
     baseUrlEdited: true,
-    // 改平台没有类型这一格（契约里 UpdatePlatform 没有它）。
-    choice: '',
+    // 改平台时方言草稿从当前值起步：没改就不往请求里带 kind。
+    choice: platform.kind,
     // 还没动过：提交时不带这一格。
     traitsFromCommon: traitsFromCommonOf(platform),
     traitsFromCommonEdited: false,

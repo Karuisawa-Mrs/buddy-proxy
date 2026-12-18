@@ -62,7 +62,11 @@ import {
   OpenPlatformFacts,
   type RefreshOutcome,
 } from '@/features/open-platforms/platform-facts'
-import { PlatformDialog } from '@/features/open-platforms/platform-dialog'
+import {
+  PlatformDialog,
+  type AddPlatformSubmit,
+  type UpdatePlatformSubmit,
+} from '@/features/open-platforms/platform-dialog'
 import { PlatformModelsButton } from '@/features/open-platforms/models-dialog'
 import { useBenefitStatus, useRunBenefitNow } from '@/features/upstreams/benefits'
 import { BenefitsPanel } from '@/features/upstreams/benefits-panel'
@@ -773,15 +777,14 @@ export function UpstreamsPage() {
           setEditingPlatform(null)
         }}
         onSubmit={(input) => {
-          // 新增那一单带 kind，改那一单不带 —— 看形状就分得清，不靠外面那个
-          // 状态碰巧对上。
-          if ('kind' in input) {
-            addPlatform.mutate(input, {
+          // 两单都可能带 kind（改平台也能改方言），按形状分不出来；看这次开的是哪一单。
+          if (addingPlatform) {
+            addPlatform.mutate(input as AddPlatformSubmit, {
               onSuccess: () => setAddingPlatform(false),
             })
             return
           }
-          updatePlatform.mutate(input, {
+          updatePlatform.mutate(input as UpdatePlatformSubmit, {
             onSuccess: () => setEditingPlatform(null),
           })
         }}

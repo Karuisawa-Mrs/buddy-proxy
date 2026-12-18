@@ -1,7 +1,15 @@
 import { create, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import {
   AddPlatformResponseSchema,
@@ -31,7 +39,9 @@ import { UpstreamsPage } from '@/features/upstreams/index'
 import { PLATFORM_TEMPLATES } from '@/features/open-platforms/templates'
 import { formatLocalMoment } from '@/lib/format'
 import { mockAdminClient } from '@/test/mock-transport'
-import { renderWithClient } from '@/test/render'
+import { AdminClientProvider } from '@/features/auth/client-provider'
+import { useUpdatePlatform } from '@/features/open-platforms/api'
+import { makeTestQueryClient, renderWithClient } from '@/test/render'
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
@@ -637,9 +647,9 @@ describe('面板上的开放平台', () => {
     expect(sent[1]).toBe(true)
   })
 
-  it('改平台：请求里没有 kind（整份入参逐字段对）', async () => {
+  it('改平台没改方言：请求里没有 kind（整份入参逐字段对）', async () => {
     const user = userEvent.setup({ delay: null })
-    // 把 UpdatePlatform 的入参整份抄下来逐字段对：契约里没有 kind 这一格，
+    // 把 UpdatePlatform 的入参整份抄下来逐字段对：没改方言就不带 kind，
     // 面板多带一格就是发错了。
     const sent: Record<string, unknown>[] = []
     const client = clientWith([openPlatform()], {
@@ -673,6 +683,65 @@ describe('面板上的开放平台', () => {
     expect(sent[0]).not.toHaveProperty('kind')
   })
 
+  it('改平台改了方言：UpdatePlatform 请求体带新 kind', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: Record<string, unknown>[] = []
+    const client = clientWith([openPlatform({ kind: 'openai' })], {
+      UpdatePlatform: (input) => {
+        sent.push({ ...(input as unknown as Record<string, unknown>) })
+        return create(UpdatePlatformResponseSchema, {})
+      },
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    const dialog = await openEdit(user, '我的中转站')
+    const kind = within(dialog).getByRole('combobox', { name: '类型' })
+    await waitFor(() => expect(kind).toHaveTextContent('OpenAI 兼容'))
+    await user.click(kind)
+    await user.click(
+      await screen.findByRole('option', { name: 'Anthropic 兼容' })
+    )
+    await user.click(within(dialog).getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toHaveProperty('kind', 'anthropic')
+  })
+
+  it('改平台：插件注册平台的方言只有只读展示，没有 Select，提交不带 kind', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: Record<string, unknown>[] = []
+    const client = clientWith([template()], {
+      ListPlatformKinds: () =>
+        create(ListPlatformKindsResponseSchema, {
+          kinds: [
+            ...twoKinds(),
+            create(PlatformKindSchema, {
+              kind: 'minimax',
+              label: 'MiniMax Code',
+              category: 'simulated',
+              presetId: 'minimax',
+            }),
+          ],
+        }),
+      UpdatePlatform: (input) => {
+        sent.push({ ...(input as unknown as Record<string, unknown>) })
+        return create(UpdatePlatformResponseSchema, {})
+      },
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    const dialog = await openEdit(user, 'MiniMax Code')
+    expect(within(dialog).getByText('类型：MiniMax Code')).toBeInTheDocument()
+    expect(
+      within(dialog).queryByRole('combobox', { name: '类型' })
+    ).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).not.toHaveProperty('kind')
+  })
   it('改平台失败：弹窗里显示服务端那句话，弹窗不关', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith([openPlatform()], {
@@ -1422,7 +1491,7 @@ describe('建平台时能选类型', () => {
     expect(address).toHaveValue('https://mine.example.com/v1')
   })
 
-  it('改平台：没有类型选择，只有一行只读的类型名', async () => {
+  it('改平台：开放平台显示可操作的方言 Select，默认选中当前方言', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith([openPlatform({ kind: 'anthropic' })])
 
@@ -1430,14 +1499,9 @@ describe('建平台时能选类型', () => {
 
     const dialog = await openEdit(user, '我的中转站')
 
-    // 名字就用清单里的那一条。
-    expect(
-      await within(dialog).findByText('类型：Anthropic 兼容')
-    ).toBeInTheDocument()
-    // 改不了：契约里 UpdatePlatform 没有这一格。
-    expect(
-      within(dialog).queryByRole('combobox', { name: '类型' })
-    ).not.toBeInTheDocument()
+    const kind = within(dialog).getByRole('combobox', { name: '类型' })
+    await waitFor(() => expect(kind).toHaveTextContent('Anthropic 兼容'))
+    expect(within(dialog).queryByText(/类型：/)).not.toBeInTheDocument()
   })
 
   it('平台卡片：不再显示类型与地址', async () => {
@@ -1662,5 +1726,68 @@ describe('改完平台，列表当场重取', () => {
     await waitFor(() => {
       expect(screen.queryByText('我的中转站')).not.toBeInTheDocument()
     })
+  })
+})
+
+describe('useUpdatePlatform：请求 init 里 kind 的 presence', () => {
+  function setup() {
+    const sent: Record<string, unknown>[] = []
+    const client = clientWith([], {
+      UpdatePlatform: (input) => {
+        sent.push({ ...(input as unknown as Record<string, unknown>) })
+        return create(UpdatePlatformResponseSchema, {})
+      },
+    })
+    const queryClient = makeTestQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <AdminClientProvider client={client}>{children}</AdminClientProvider>
+      </QueryClientProvider>
+    )
+    return { sent, wrapper }
+  }
+
+  it('提供了非空 kind：请求 init 带 kind', async () => {
+    const { sent, wrapper } = setup()
+    const { result } = renderHook(() => useUpdatePlatform(), { wrapper })
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        id: 'my-gateway',
+        label: '我的中转站',
+        kind: 'anthropic',
+      })
+    })
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toHaveProperty('kind', 'anthropic')
+  })
+
+  it('kind 是 undefined 或空串：请求 init 不出现 kind', async () => {
+    const { sent, wrapper } = setup()
+    const { result } = renderHook(() => useUpdatePlatform(), { wrapper })
+
+    await act(async () => {
+      await result.current.mutateAsync({ id: 'my-gateway', label: '没带 kind' })
+    })
+    await act(async () => {
+      await result.current.mutateAsync({
+        id: 'my-gateway',
+        label: '空串 kind',
+        kind: '',
+      })
+    })
+    await act(async () => {
+      await result.current.mutateAsync({
+        id: 'my-gateway',
+        label: '空白 kind',
+        kind: '   ',
+      })
+    })
+
+    expect(sent).toHaveLength(3)
+    for (const request of sent) {
+      expect(request).not.toHaveProperty('kind')
+    }
   })
 })

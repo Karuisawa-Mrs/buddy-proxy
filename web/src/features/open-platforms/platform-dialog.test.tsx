@@ -20,8 +20,8 @@ import {
 /**
  * 弹窗交上去的那一单。
  *
- * 新增与修改是两种单子：契约里 UpdatePlatform 没有 kind 这一格，所以改平台的
- * 那一单本身就不带它 —— 不是「带上但 hook 会挑掉」。这里直接看弹窗交出去的东西，
+ * 新增与修改是两种单子：改平台只有用户真的改了方言才带 kind，所以没改时那一单
+ * 里也没有它 —— 不是「带上但 hook 会挑掉」。这里直接看弹窗交出去的东西，
  * 发到线上的请求看不出来（hook 只挑它认识的字段）。
  */
 
@@ -169,7 +169,7 @@ const platform = create(UpstreamSchema, {
 })
 
 describe('平台弹窗交出去的那一单', () => {
-  it('改平台：没有 kind 这一格', async () => {
+  it('改平台没改方言：提交里没有 kind（整单逐字段对）', async () => {
     const user = userEvent.setup({ delay: null })
     const submitted: unknown[] = []
 
@@ -196,7 +196,7 @@ describe('平台弹窗交出去的那一单', () => {
       modelsUrl: '',
       headers: [],
     })
-    // 多一格都不行：类型建完就改不了。
+    // 多一格都不行：没改方言就不带 kind（optional presence）。
     expect(submitted[0]).not.toHaveProperty('kind')
     // 模型目录不由用户管：这一单里没有目录那几格（逐键对，不靠名字猜）。
     expect(Object.keys(submitted[0] as object).sort()).toEqual([
@@ -208,6 +208,99 @@ describe('平台弹窗交出去的那一单', () => {
     ])
   })
 
+
+  it('改开放平台：方言是可操作的 Select，改选后提交带新 kind', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+    render(
+      <PlatformDialog
+        open
+        platform={platform}
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+
+    const kind = screen.getByRole('combobox', { name: '类型' })
+    expect(kind).toHaveTextContent('OpenAI 兼容')
+    await user.click(kind)
+    await user.click(
+      await screen.findByRole('option', { name: 'Anthropic 兼容' })
+    )
+    await user.click(screen.getByRole('button', { name: '保存' }))
+
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toHaveProperty('kind', 'anthropic')
+  })
+
+  it('改开放平台：当前 kind 不在清单里时以下拉当前值兜底，不空着', () => {
+    const legacy = create(UpstreamSchema, {
+      id: 'legacy-gateway',
+      kind: 'legacy',
+      label: '旧方言平台',
+      baseUrl: 'https://api.example.com/v1',
+      models: [],
+      pluginIds: [],
+      accounts: [],
+    })
+    render(
+      <PlatformDialog
+        open
+        platform={legacy}
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={() => {}}
+        onOpenChange={() => {}}
+      />
+    )
+
+    expect(screen.getByRole('combobox', { name: '类型' })).toHaveTextContent(
+      'legacy'
+    )
+  })
+
+  it('切到另一个平台编辑：方言草稿重置成新平台的 kind，不串上一个的值', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+    const other = create(UpstreamSchema, {
+      id: 'other-gateway',
+      kind: 'openai',
+      label: '另一个中转站',
+      baseUrl: 'https://api.example.com/v1',
+      models: [],
+      pluginIds: [],
+      accounts: [],
+    })
+    const dialog = (target: Upstream) => (
+      <PlatformDialog
+        open
+        platform={target}
+        existing={[]}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+    const { rerender } = render(dialog(platform))
+    const kind = screen.getByRole('combobox', { name: '类型' })
+    await user.click(kind)
+    await user.click(
+      await screen.findByRole('option', { name: 'Anthropic 兼容' })
+    )
+    expect(kind).toHaveTextContent('Anthropic 兼容')
+
+    rerender(dialog(other))
+    expect(screen.getByRole('combobox', { name: '类型' })).toHaveTextContent(
+      'OpenAI 兼容'
+    )
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    expect(submitted[0]).not.toHaveProperty('kind')
+  })
   it('新增平台：带 kind，别的格不带', async () => {
     const user = userEvent.setup({ delay: null })
     const submitted: unknown[] = []
@@ -325,6 +418,10 @@ describe('改一个模拟客户端', () => {
     expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('模型接口 URL')).not.toBeInTheDocument()
+    // 插件注册平台的方言固定，没有可改的 Select。
+    expect(
+      screen.queryByRole('combobox', { name: '类型' })
+    ).not.toBeInTheDocument()
   })
 
   it('只改名字：交上去的那一单里没有 baseUrl、也没有 quotaPlugin', async () => {
