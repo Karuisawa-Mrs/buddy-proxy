@@ -128,7 +128,7 @@ func quotaProbeFromHealth(kind string, value map[string]any, region string) *quo
 	case vendorKindZcode:
 		return quotaProbeFromZcodeHealth(value, region)
 	}
-	return &quotaProbeRow{State: "unknown", Message: "不认识的平台类型"}
+	return &quotaProbeRow{State: "unknown"}
 }
 
 // --- minimax ---
@@ -155,12 +155,11 @@ func quotaProbeFromMinimaxHealth(h map[string]any, region string) *quotaProbeRow
 			msg = strAt(balanceProbe, "message")
 		}
 		row.State = "unknown"
-		row.Message = "未能查询 MiniMax 额度：" + msg
+		row.Message = msg
 		return row
 	}
 	if balanceState == "missing" && planState == "missing" {
 		row.State = "missing"
-		row.Message = "还没有登录 MiniMax，无法查询额度"
 		return row
 	}
 	nowMs := time.Now().UnixMilli()
@@ -218,11 +217,9 @@ func quotaProbeFromMinimaxHealth(h map[string]any, region string) *quotaProbeRow
 	hasCredit := pointsKnown && points > 0 && fallbackKnown && fallback
 	if allSpent && !hasCredit {
 		row.State = "no_quota"
-		row.Message = "MiniMax 套餐额度已用尽（积分不足或自动消耗开关关闭）"
 		return row
 	}
 	row.State = "ok"
-	row.Message = "MiniMax 额度已取到"
 	return row
 }
 
@@ -278,7 +275,6 @@ func quotaProbeFromQoderHealth(h map[string]any, _ string) *quotaProbeRow {
 	switch strAt(probe, "state") {
 	case "missing":
 		row.State = "missing"
-		row.Message = "还没有登录 Qoder，无法查询额度"
 		return row
 	case "unauthorized":
 		row.State = "unauthorized"
@@ -286,23 +282,20 @@ func quotaProbeFromQoderHealth(h map[string]any, _ string) *quotaProbeRow {
 		return row
 	case "failed":
 		row.State = "unknown"
-		row.Message = "未能查询 Qoder 额度：" + strAt(probe, "message")
+		row.Message = strAt(probe, "message")
 		return row
 	case "ok":
 	default:
 		row.State = "unknown"
-		row.Message = "未能查询 Qoder 额度：插件没答"
 		return row
 	}
 	credits := mapAt(h, "credits")
 	row.State = "ok"
-	row.Message = "Qoder 额度已取到"
 	if credits == nil {
 		return row
 	}
 	if exceeded, _ := boolAt(credits, "quotaExceeded"); exceeded {
 		row.State = "no_quota"
-		row.Message = "Qoder 额度已用尽（平台 quotaExceeded）"
 		return row
 	}
 	plan := mapAt(credits, "plan")
@@ -339,7 +332,6 @@ func quotaProbeFromWorkbuddyHealth(h map[string]any, _ string) *quotaProbeRow {
 	switch strAt(probe, "state") {
 	case "missing":
 		row.State = "missing"
-		row.Message = "还没有登录 WorkBuddy，无法查询额度"
 		return row
 	case "unauthorized":
 		row.State = "unauthorized"
@@ -347,17 +339,15 @@ func quotaProbeFromWorkbuddyHealth(h map[string]any, _ string) *quotaProbeRow {
 		return row
 	case "failed":
 		row.State = "unknown"
-		row.Message = "未能查询 WorkBuddy 额度：" + strAt(probe, "message")
+		row.Message = strAt(probe, "message")
 		return row
 	case "ok":
 	default:
 		row.State = "unknown"
-		row.Message = "未能查询 WorkBuddy 额度：插件没答"
 		return row
 	}
 	value := mapAt(probe, "value")
 	row.State = "ok"
-	row.Message = "WorkBuddy 额度已取到"
 	if value == nil {
 		return row
 	}
@@ -429,18 +419,7 @@ func quotaProbeFromWorkbuddyHealth(h map[string]any, _ string) *quotaProbeRow {
 		Note:         note,
 	}
 	if total <= 0 {
-		empty := []string{}
-		for _, lot := range lots {
-			if lot.Remaining <= 0 {
-				empty = append(empty, lot.SourceLabel)
-			}
-		}
-		msg := "WorkBuddy 额度已用尽：套餐额度与加油包均为 0"
-		if len(empty) > 0 {
-			msg = "WorkBuddy 额度已用尽：空批次：" + strings.Join(empty, "、")
-		}
 		row.State = "no_quota"
-		row.Message = msg
 	}
 	return row
 }
@@ -453,7 +432,6 @@ func quotaProbeFromZcodeHealth(h map[string]any, _ string) *quotaProbeRow {
 	switch strAt(probe, "state") {
 	case "missing":
 		row.State = "missing"
-		row.Message = "还没有登录 ZCode，无法查询额度"
 		return row
 	case "unauthorized":
 		row.State = "unauthorized"
@@ -461,17 +439,15 @@ func quotaProbeFromZcodeHealth(h map[string]any, _ string) *quotaProbeRow {
 		return row
 	case "failed":
 		row.State = "unknown"
-		row.Message = "未能查询 ZCode 额度：" + strAt(probe, "message")
+		row.Message = strAt(probe, "message")
 		return row
 	case "ok":
 	default:
 		row.State = "unknown"
-		row.Message = "未能查询 ZCode 额度：插件没答"
 		return row
 	}
 	value := mapAt(probe, "value")
 	row.State = "ok"
-	row.Message = "ZCode 额度已取到"
 	if value == nil {
 		return row
 	}
@@ -488,13 +464,8 @@ func quotaProbeFromZcodeHealth(h map[string]any, _ string) *quotaProbeRow {
 			row.RecoverAtMs = pending.effectiveAtMs
 			return row
 		}
-		claimNote := zcodeClaimNoteOf(mapAt(h, "claim"))
-		msg := "套餐额度已用完（平台没有返回额度桶）"
-		if claimNote != "" {
-			msg += "；" + claimNote
-		}
 		row.State = "no_quota"
-		row.Message = msg
+		row.Message = zcodeClaimNoteOf(mapAt(h, "claim"))
 		return row
 	}
 	lots := []balanceLotJSON{}

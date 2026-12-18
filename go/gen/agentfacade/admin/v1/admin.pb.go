@@ -4355,8 +4355,9 @@ type OpenPlatform struct {
 	Models []string `protobuf:"bytes,5,rep,name=models,proto3" json:"models,omitempty"`
 	// 上次拉目录的时刻（Unix 毫秒）。0 = 没拉过。
 	ModelsFetchedAtMs int64 `protobuf:"varint,7,opt,name=models_fetched_at_ms,json=modelsFetchedAtMs,proto3" json:"models_fetched_at_ms,omitempty"`
-	// 这个平台用哪一类适配器（kind 注册表里的那一个）：openai / qiniu / xinghuo /
-	// sensenova / intern-ai / tokenrhythm。建平台时确定，创建后不可修改。
+	// 这个平台用哪一类适配器（kind 注册表里的那一个）：openai / anthropic /
+	// responses 或插件声明的类。方言平台可在 UpdatePlatform 里改；插件注册的
+	// 平台类型固定。
 	Kind string `protobuf:"bytes,9,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 转发时要注入的头（有序）。值里可以写 {session-id}，网关用请求自己的会话
 	// 标识填进去；别的 {...} 一律当字面量。空 = 只按客户端头透传。
@@ -4710,7 +4711,10 @@ type UpdatePlatformRequest struct {
 	// 插件注册的平台类忽略这一格（同 base_url 口径）。
 	ModelsUrl *string `protobuf:"bytes,9,opt,name=models_url,json=modelsUrl,proto3,oneof" json:"models_url,omitempty"`
 	// 注入头。没给 = 别动这一格；给了空列表 = 清空。
-	Headers       *HeaderTemplateList `protobuf:"bytes,8,opt,name=headers,proto3" json:"headers,omitempty"`
+	Headers *HeaderTemplateList `protobuf:"bytes,8,opt,name=headers,proto3" json:"headers,omitempty"`
+	// 平台方言（适配器类型）。没给 = 不动；给了空串或非法值 = 拒绝。
+	// 插件注册的平台不可改（PLATFORM_KIND_FIXED）。
+	Kind          *string `protobuf:"bytes,11,opt,name=kind,proto3,oneof" json:"kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4792,6 +4796,13 @@ func (x *UpdatePlatformRequest) GetHeaders() *HeaderTemplateList {
 		return x.Headers
 	}
 	return nil
+}
+
+func (x *UpdatePlatformRequest) GetKind() string {
+	if x != nil && x.Kind != nil {
+		return *x.Kind
+	}
+	return ""
 }
 
 type UpdatePlatformResponse struct {
@@ -10083,7 +10094,7 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"models_url\x18\a \x01(\tR\tmodelsUrlJ\x04\b\x05\x10\x06R\fquota_plugin\"n\n" +
 	"\x13AddPlatformResponse\x12>\n" +
-	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"\x87\x03\n" +
+	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"\xa9\x03\n" +
 	"\x15UpdatePlatformRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\x06new_id\x18\n" +
@@ -10093,11 +10104,13 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x12traits_from_common\x18\a \x01(\bH\x02R\x10traitsFromCommon\x88\x01\x01\x12\"\n" +
 	"\n" +
 	"models_url\x18\t \x01(\tH\x03R\tmodelsUrl\x88\x01\x01\x12B\n" +
-	"\aheaders\x18\b \x01(\v2(.agentfacade.admin.v1.HeaderTemplateListR\aheadersB\t\n" +
+	"\aheaders\x18\b \x01(\v2(.agentfacade.admin.v1.HeaderTemplateListR\aheaders\x12\x17\n" +
+	"\x04kind\x18\v \x01(\tH\x04R\x04kind\x88\x01\x01B\t\n" +
 	"\a_new_idB\v\n" +
 	"\t_base_urlB\x15\n" +
 	"\x13_traits_from_commonB\r\n" +
-	"\v_models_urlJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\x04\x10\x05R\vmodels_autoR\x06modelsR\fquota_plugin\"q\n" +
+	"\v_models_urlB\a\n" +
+	"\x05_kindJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\x04\x10\x05R\vmodels_autoR\x06modelsR\fquota_plugin\"q\n" +
 	"\x16UpdatePlatformResponse\x12>\n" +
 	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"'\n" +
 	"\x15DeletePlatformRequest\x12\x0e\n" +

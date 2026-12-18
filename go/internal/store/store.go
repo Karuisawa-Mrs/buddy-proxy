@@ -963,8 +963,10 @@ func (s *Store) SetPluginRowState(ctx context.Context, id, state string) error {
 	return nil
 }
 
-// UpdatePlatformRow updates label/base_url/traits/headers/updated_at
-// (TS updateOpenPlatform UPDATE; kind is never in the SET).
+// UpdatePlatformRow updates label/base_url/traits/kind/headers/models_url/
+// updated_at. The caller passes the full row it wants stored; columns not in
+// the SET (models/region/created_at/plugin_ids) stay as they are, and an empty
+// Kind keeps the stored value (a rename/patch that did not touch kind).
 func (s *Store) UpdatePlatformRow(ctx context.Context, r PlatformRow) error {
 	traits := int64(0)
 	if r.TraitsFromCommon {
@@ -972,8 +974,8 @@ func (s *Store) UpdatePlatformRow(ctx context.Context, r PlatformRow) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE platform SET label = ?, base_url = ?, traits_from_common = ?,
-			headers = ?, models_url = ?, updated_at = ? WHERE id = ?`,
-		r.Label, r.BaseURL, traits, r.Headers, r.ModelsURL, r.UpdatedAt.UnixMilli(), r.ID)
+			kind = COALESCE(NULLIF(?, ''), kind), headers = ?, models_url = ?, updated_at = ? WHERE id = ?`,
+		r.Label, r.BaseURL, traits, r.Kind, r.Headers, r.ModelsURL, r.UpdatedAt.UnixMilli(), r.ID)
 	if err != nil {
 		return fmt.Errorf("store: update platform %q: %w", r.ID, err)
 	}
@@ -983,8 +985,8 @@ func (s *Store) UpdatePlatformRow(ctx context.Context, r PlatformRow) error {
 // RenamePlatform changes one platform's id and carries every structured
 // reference along in a single transaction (r.ID is the new id, oldID the
 // current one). The row update also applies the submitted
-// label/base_url/traits/headers/models_url/updated_at; models, kind,
-// region, created_at and plugin_ids stay as they are. usage_event is
+// label/base_url/traits/kind/headers/models_url/updated_at (empty Kind stays
+// as stored); models, region, created_at and plugin_ids stay as they are. usage_event is
 // history and is deliberately left pointing at the old id. Any failed
 // statement rolls the whole rename back.
 func (s *Store) RenamePlatform(ctx context.Context, oldID string, r PlatformRow) error {
@@ -999,8 +1001,8 @@ func (s *Store) RenamePlatform(ctx context.Context, oldID string, r PlatformRow)
 	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE platform SET id = ?, label = ?, base_url = ?, traits_from_common = ?,
-			headers = ?, models_url = ?, updated_at = ? WHERE id = ?`,
-		r.ID, r.Label, r.BaseURL, traits, r.Headers, r.ModelsURL, r.UpdatedAt.UnixMilli(), oldID)
+			kind = COALESCE(NULLIF(?, ''), kind), headers = ?, models_url = ?, updated_at = ? WHERE id = ?`,
+		r.ID, r.Label, r.BaseURL, traits, r.Kind, r.Headers, r.ModelsURL, r.UpdatedAt.UnixMilli(), oldID)
 	if err != nil {
 		return fmt.Errorf("store: rename platform %q -> %q: %w", oldID, r.ID, err)
 	}

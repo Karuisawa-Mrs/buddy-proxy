@@ -697,8 +697,9 @@ message OpenPlatform {
   repeated string models = 5;
   // 上次拉目录的时刻（Unix 毫秒）。0 = 没拉过。
   int64 models_fetched_at_ms = 7;
-  // 这个平台用哪一类适配器（kind 注册表里的那一个）：openai / qiniu / xinghuo /
-  // sensenova / intern-ai / tokenrhythm。建平台时确定，创建后不可修改。
+  // 这个平台用哪一类适配器（kind 注册表里的那一个）：openai / anthropic /
+  // responses 或插件声明的类。方言平台可在 UpdatePlatform 里改；插件注册的
+  // 平台类型固定。
   string kind = 9;
   // 转发时要注入的头（有序）。值里可以写 {session-id}，网关用请求自己的会话
   // 标识填进去；别的 {...} 一律当字面量。空 = 只按客户端头透传。
@@ -777,6 +778,9 @@ message UpdatePlatformRequest {
   optional string models_url = 9;
   // 注入头。没给 = 别动这一格；给了空列表 = 清空。
   HeaderTemplateList headers = 8;
+  // 平台方言（适配器类型）。没给 = 不动；给了空串或非法值 = 拒绝。
+  // 插件注册的平台不可改（PLATFORM_KIND_FIXED）。
+  optional string kind = 11;
 }
 
 message UpdatePlatformResponse {

@@ -494,9 +494,11 @@ func (s *service) AddPlatform(
 	return connect.NewResponse(&adminv1.AddPlatformResponse{Platform: platformToProto(row)}), nil
 }
 
-// UpdatePlatform patches label/base_url/traits/headers (TS
-// updateOpenPlatform). label/base_url/traits ride with presence; the
-// kind is fixed by construction (the wire has no kind cell).
+// UpdatePlatform patches label/base_url/traits/headers and the dialect kind
+// (TS updateOpenPlatform plus kind editing for non-plugin platforms).
+// label/base_url/traits/headers/models_url ride with presence; kind only
+// changes when the request carries it, and plugin-registered platforms are
+// fixed (PLATFORM_KIND_FIXED).
 func (s *service) UpdatePlatform(
 	ctx context.Context,
 	req *connect.Request[adminv1.UpdatePlatformRequest],
@@ -526,6 +528,18 @@ func (s *service) UpdatePlatform(
 	pluginPlatform := s.isPluginKind(row.Kind) ||
 		slices.Contains(row.PluginIDs, row.ID) ||
 		pluginOwnsPlatformID(s.deps.Plugins, row.ID)
+	kind := row.Kind
+	if req.Msg.Kind != nil {
+		if pluginPlatform {
+			return nil, platErr(codePlatformKindFixed, connect.CodeFailedPrecondition,
+				fmt.Sprintf("平台 %s 由插件注册，类型固定不能改", id))
+		}
+		requested := strings.TrimSpace(*req.Msg.Kind)
+		if err := checkCreatableKind(requested); err != nil {
+			return nil, err
+		}
+		kind = requested
+	}
 	baseURL := row.BaseURL
 	if rename {
 		if pluginPlatform {
@@ -570,7 +584,7 @@ func (s *service) UpdatePlatform(
 	updated := store.PlatformRow{
 		ID: targetID, Label: label, BaseURL: normalizeBaseURL(baseURL),
 		TraitsFromCommon: traits, Headers: serializeHeaders(headers),
-		UpdatedAt: time.Now(), ModelsURL: modelsURLVal,
+		UpdatedAt: time.Now(), ModelsURL: modelsURLVal, Kind: kind,
 	}
 	if rename {
 		if err := st.RenamePlatform(ctx, id, updated); err != nil {
