@@ -150,8 +150,6 @@ export default {
           env: {
             DATA_DIR_MARKER,
             ROUTER_PORT: '6799',
-            // 面板自己不带鉴权：闸门靠 admin-token，网关的 API KEY 拦不着它。
-            REQUIRE_API_KEY: 'false',
             // 自测不碰任何平台：定时任务（换令牌、签到）一律不跑。
             PERIODIC_ENABLED: 'false',
             // app 命令的 env 是白名单（只继承 PATH / HOME / 临时目录），

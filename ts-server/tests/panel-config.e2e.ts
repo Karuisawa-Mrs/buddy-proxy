@@ -112,7 +112,12 @@ test('配置页：界面上的项与 ListConfig 给的清单一致，分组 tab 
       await expect(screen.getByText(item.label, { exact: true })).toBeVisible();
     }
     // 表头一行 + 这一组的每一项：多出来的行就是界面自己编的项。
-    await expect(screen.getByRole('row')).toHaveCount(group.items.length + 1);
+    // 表头一行 + 这一组的每一项；REQUIRE_API_KEY 下面还跟一行 API KEY
+    // （它不属于 ListConfig 的项，是面板给这一项画的附加行）。
+    const extraRows = group.items.some((item) => item.key === 'REQUIRE_API_KEY') ? 1 : 0;
+    await expect(screen.getByRole('row')).toHaveCount(
+      group.items.length + 1 + extraRows,
+    );
   }
 
   await expect(browser).toHaveURL('/admin/config');
@@ -378,8 +383,8 @@ test('毫秒设置填越界、填不进数字框的值：一个 SetConfig 都不
 /**
  * 布尔项是下拉框：选「开启」落库的是 "true"，界面上的中文不外流到库里。
  *
- * 用「静默时报可重试」而不是 REQUIRE_API_KEY：e2e 的环境变量钉着后者
- * （e2e.config.ts 给了 false），改了也不生效，看不到落库的形状。
+ * 用「静默时报可重试」而不是 REQUIRE_API_KEY：后者的开关在界面上是内联
+ * Switch（且跟 API KEY 行联动），这里要钉的是带下拉框的通用布尔项编辑弹窗。
  */
 test('布尔项：选「开启」值列说「开启」、落库 true；改回「关闭」值列说「关闭」', async ({
   app,
@@ -446,14 +451,14 @@ test('布尔项：选「开启」值列说「开启」、落库 true；改回「
 });
 
 /**
- * 设置页「插件」TAB（2eec493）：现行实现是「有项才画 tab」——
- * ListConfig 只回启用中插件名下的项（带 plugin_id），前端按 plugin_id
- * 分组，无项时整个「插件」tab 不出现（不是出现但空）。
- * 启用一个带 BENEFITS 的插件后 tab 在、内有其分组与 BENEFITS_* 项。
- * 插件开关走 SetPluginState RPC；启用 qoder（带 benefits 导出）时服务端
- * 会播种预置平台行，收尾关插件并删掉那两行，不给后面的用例留状态。
+ * 设置页不再画「插件」TAB（2e18f12 起插件设置移到插件列表页）：配置页只
+ * 渲染固定组，ListConfig 里带 pluginId 的项（启用中插件名下的 BENEFITS_*
+ * 等）一律不混进固定组、更不会单独成 tab。
+ * 启用一个带 BENEFITS 的插件前后都该如此：插件开关走 SetPluginState RPC；
+ * 启用 qoder（带 benefits 导出）时服务端会播种预置平台行，收尾关插件并删掉
+ * 那两行，不给后面的用例留状态。
  */
-test('配置页插件 TAB：无启用插件不出现；启用带 BENEFITS 的插件后 TAB 在且有其分组', async ({
+test('配置页插件项：启用带 BENEFITS 的插件后仍不出现「插件」TAB，插件项不混入固定组', async ({
   app,
   screen,
   browser,
@@ -482,8 +487,7 @@ test('配置页插件 TAB：无启用插件不出现；启用带 BENEFITS 的插
   await expect(screen.getByRole('tab', { name: /插件/ })).toHaveCount(0);
 
   try {
-    // 启用 qoder：BENEFITS_DISABLED / BENEFITS_INTERVAL_MS 归它名下出现，
-    // 连同它声明归属的 QODER_* 项一起进「插件」tab。
+    // 启用 qoder：ListConfig 会带出它名下的 BENEFITS_* 项（带 pluginId）。
     await setPluginState('qoder', 'PLUGIN_STATE_ACTIVE');
     // 启用即播种预置行（qoder / qoder-cn），等它们落库再去面板上认。
     const listed = await adminRpc<{ items?: Array<{ key: string; pluginId?: string }> }>(
@@ -493,16 +497,16 @@ test('配置页插件 TAB：无启用插件不出现；启用带 BENEFITS 的插
     expect(benefits.map((item) => item.key)).toContain('BENEFITS_DISABLED');
     expect(benefits.map((item) => item.key)).toContain('BENEFITS_INTERVAL_MS');
 
-    // 面板侧：整页刷新后「插件」tab 在，分组标题是插件 label「Qoder」。
-    // 必须真 reload：同一 SPA 会话里 ListConfig 的 query 有 10s staleTime，
-    // 只点 link 不会重取，TAB 不会冒出来（这正是刷新要钉的东西）。
+    // 面板侧：整页刷新（重新取 ListConfig，10s staleTime 绕过）后，固定组还在，
+    // 「插件」TAB 仍不出现，插件项（签到相关两项）也不混进固定组。
     await browser.reload();
     await expect(screen.getByRole('heading', { name: '配置' })).toBeVisible();
-    await expect(screen.getByRole('tab', { name: /插件/ })).toBeVisible();
-    await screen.getByRole('tab', { name: /插件/ }).click();
-    await expect(screen.getByRole('heading', { name: 'Qoder' })).toBeVisible();
-    await expect(screen.getByText('关闭签到与领奖', { exact: true })).toBeVisible();
-    await expect(screen.getByText('签到间隔', { exact: true })).toBeVisible();
+    await expect(screen.getByRole('tab', { name: /网关/ })).toBeVisible();
+    await expect(screen.getByRole('tab', { name: /插件/ })).toHaveCount(0);
+    const tabs = await screen.getByRole('tab').allTextContents();
+    expect(tabs.some((name) => /插件|Qoder|签到/.test(name))).toBe(false);
+    await expect(screen.getByText('关闭签到与领奖', { exact: true })).toHaveCount(0);
+    await expect(screen.getByText('签到间隔', { exact: true })).toHaveCount(0);
   } finally {
     await setPluginState('qoder', 'PLUGIN_STATE_OFF').catch(() => {});
     await adminRpc('DeletePlatform', { id: 'qoder' }).catch(() => {});
