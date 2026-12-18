@@ -56,22 +56,26 @@ test("loginFlow.begin：浏览器登录 init 请求形状与票据", async () =>
         assert.equal(req.url, "/api/v1/oauth/cli/init");
         assert.equal(req.headers["content-type"], "application/json");
         assert.equal(req.headers.accept, "application/json");
-        assert.match(req.headers.authorization, /^Bearer [0-9a-f]{8,}$/);
-        assert.equal(req.headers["user-agent"], "ZCode/4.2.0 ai-sdk/provider-utils/4.0.27 runtime/node.js/24");
-        assert.equal(req.headers["x-zcode-app-version"], "4.2.0");
-        assert.equal(req.headers["x-title"], "Z Code@electron");
-        assert.equal(req.headers["x-platform"], "win32-x64");
-        assert.equal(req.headers["x-os-category"], "windows");
-        assert.equal(req.headers["x-release-channel"], "production");
-        assert.equal(req.headers["x-client-language"], "zh-CN");
-        assert.equal(req.headers["x-client-timezone"], "Asia/Shanghai");
-        assert.equal(req.headers["x-zcode-agent"], "glm");
-        assert.equal(req.headers["x-zcode-session-type"], "main");
-        assert.match(req.headers["x-device-mid"], /^[0-9a-f-]{36}$/);
-        assert.ok(req.headers["x-request-id"].length > 0);
-        assert.ok(req.headers["x-zcode-trace-id"].length > 0);
-        assert.ok(req.headers["x-query-id"].length > 0);
-        assert.ok(req.headers["x-session-id"].length > 0);
+        assert.match(req.headers.authorization, /^Bearer [0-9a-f]{64}$/);
+        assert.equal(req.headers["user-agent"], "ZCode/4.2.0");
+        for (const name of [
+          "x-device-mid",
+          "x-zcode-app-version",
+          "x-title",
+          "x-platform",
+          "x-os-category",
+          "x-release-channel",
+          "x-client-language",
+          "x-client-timezone",
+          "x-zcode-agent",
+          "x-zcode-session-type",
+          "x-request-id",
+          "x-zcode-trace-id",
+          "x-query-id",
+          "x-session-id",
+        ]) {
+          assert.equal(req.headers[name], undefined, `init must not send ${name}`);
+        }
         assert.deepEqual(JSON.parse(req.body), { provider: "zai" });
       },
     );
@@ -173,11 +177,12 @@ test("loginFlow.poll pending → approved，commit 才落库", async () => {
         for (const r of pollReqs) {
           assert.equal(r.headers.accept, "application/json");
           assert.equal(r.headers.authorization, "Bearer poll-token-1");
-          assert.equal(r.headers["user-agent"], "ZCode/4.2.0 ai-sdk/provider-utils/4.0.27 runtime/node.js/24");
-          assert.equal(r.headers["x-zcode-app-version"], "4.2.0");
-          assert.equal(r.headers["x-title"], "Z Code@electron");
-          assert.match(r.headers["x-device-mid"], /^[0-9a-f-]{36}$/);
-          assert.ok(r.headers["x-request-id"].length > 0);
+          assert.equal(r.headers["user-agent"], "ZCode/4.2.0");
+          assert.equal(r.method, "GET");
+          assert.equal(r.headers["x-zcode-app-version"], undefined);
+          assert.equal(r.headers["x-title"], undefined);
+          assert.equal(r.headers["x-device-mid"], undefined);
+          assert.equal(r.headers["x-request-id"], undefined);
         }
 
         const key = await session.callMulti(
@@ -236,6 +241,80 @@ test("loginFlow.poll：failed / expired / ready 缺 token", async () => {
         const noToken = await poll();
         assert.equal(noToken.state, "failed");
         assert.equal(noToken.message, "ZCode 说登录好了，但没有给 token");
+      },
+    );
+  } finally {
+    await upstream.close();
+  }
+});
+
+test("loginFlow：同一账号两次登录 deviceId 稳定，init/poll 符合参考契约", async () => {
+  let flows = 0;
+  let polls = 0;
+  const upstream = await startFakeUpstream(async (req) => {
+    if (req.method === "POST" && req.url === "/api/v1/oauth/cli/init") {
+      flows += 1;
+      return initReply({ flow_id: `flow-${flows}`, poll_token: `poll-token-${flows}` });
+    }
+    if (req.method === "GET" && req.url.startsWith("/api/v1/oauth/cli/poll/flow-")) {
+      polls += 1;
+      return {
+        status: 200,
+        body: {
+          code: 0,
+          data: {
+            status: "ready",
+            token: `zc-token-fake-${polls}`,
+            user: { user_id: `u-${polls}` },
+          },
+        },
+      };
+    }
+    return { status: 404, body: { error: "unexpected_path" } };
+  });
+  try {
+    await withPlugin(
+      { config: { ZCODE_BASE_URL: upstream.url }, nowMs: NOW },
+      async (session) => {
+        const loginOnce = async () => {
+          const ticket = await session.callMulti(
+            "loginFlow.begin",
+            [null, { accountId: ACCOUNT }],
+            { accountId: ACCOUNT },
+          );
+          return session.callMulti(
+            "loginFlow.poll",
+            [null, { accountId: ACCOUNT }, ticket],
+            { accountId: ACCOUNT },
+          );
+        };
+
+        const first = await loginOnce();
+        assert.equal(first.state, "approved");
+        const second = await loginOnce();
+        assert.equal(second.state, "approved");
+        assert.match(
+          first.session.deviceId,
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        );
+        assert.equal(second.session.deviceId, first.session.deviceId);
+
+        const inits = upstream.requests.filter((r) => r.url === "/api/v1/oauth/cli/init");
+        assert.equal(inits.length, 2);
+        for (const req of inits) {
+          assert.equal(req.method, "POST");
+          assert.match(req.headers.authorization, /^Bearer [0-9a-f]{64}$/);
+          assert.equal(req.headers["user-agent"], "ZCode/4.2.0");
+          assert.equal(req.headers["x-device-mid"], undefined);
+          assert.deepEqual(JSON.parse(req.body), { provider: "zai" });
+        }
+        const pollReqs = upstream.requests.filter((r) => r.url.startsWith("/api/v1/oauth/cli/poll/"));
+        assert.equal(pollReqs.length, 2);
+        for (const req of pollReqs) {
+          assert.equal(req.method, "GET");
+          assert.equal(req.headers["user-agent"], "ZCode/4.2.0");
+          assert.equal(req.headers["x-device-mid"], undefined);
+        }
       },
     );
   } finally {

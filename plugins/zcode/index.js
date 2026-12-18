@@ -270,17 +270,45 @@ function uuidOf(host) {
   if (typeof host?.uuid === "function") return String(host.uuid());
   return "";
 }
-// 随机源：优先 host.crypto.randomBytes；没有用 host.uuid()。uuid 形不成时回 ""（调用方当配错）。
+// 宿主 crypto 契约（plugin-development.md §3）：sha256 / hmacSha256 / randomBytes
+// 都返回 base64url（或字节数组）。登录 token 与设备派生需要 64 位小写 hex。
+function bytesToHex(bytes) {
+  return bytes.map((b) => Number(b).toString(16).padStart(2, "0")).join("");
+}
+function base64UrlToHex(text) {
+  const cleaned = String(text ?? "").replace(/-/g, "+").replace(/_/g, "/");
+  const bytes = [];
+  let acc = 0, bits = 0;
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (const ch of cleaned) {
+    if (ch === "=") break;
+    const idx = B64.indexOf(ch);
+    if (idx < 0) continue;
+    acc = (acc << 6) | idx;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((acc >> bits) & 0xff);
+    }
+  }
+  return bytesToHex(bytes);
+}
+function hex64Of(value) {
+  if (typeof value !== "string") return "";
+  const hex = /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : base64UrlToHex(value);
+  return /^[0-9a-f]{64}$/.test(hex) ? hex : "";
+}
+// 随机源：优先 host.crypto.randomBytes(32) 解码成 64 位 hex；没有用 host.uuid() 拼 64 位 hex。
 async function randomHex64(host) {
   const rb = host?.crypto?.randomBytes;
   if (typeof rb === "function") {
     try {
       const v = rb.call(host.crypto, 32);
       const bytes = v && typeof v.then === "function" ? await v : v;
-      if (Array.isArray(bytes) || bytes instanceof Uint8Array) {
-        return [...bytes].map((b) => Number(b).toString(16).padStart(2, "0")).join("");
-      }
-      if (typeof bytes === "string" && bytes) return bytes.replace(/[^0-9a-fA-F]/g, "").toLowerCase();
+      let hex = "";
+      if (Array.isArray(bytes) || bytes instanceof Uint8Array) hex = bytesToHex([...bytes]);
+      else if (typeof bytes === "string") hex = hex64Of(bytes);
+      if (/^[0-9a-f]{64}$/.test(hex)) return hex;
     } catch {}
   }
   const u1 = uuidOf(host).replace(/-/g, "");
@@ -292,28 +320,9 @@ async function sha256HexOf(host, text) {
   if (typeof fn !== "function") return null;
   const v = fn.call(host.crypto, text);
   const digest = v && typeof v.then === "function" ? await v : v;
-  if (typeof digest === "string") {
-    if (/^[0-9a-fA-F]{64}$/.test(digest)) return digest.toLowerCase();
-    // base64url / base64 digest：解码成字节再转 hex（纯 JS 解码，只为这一口）。
-    const cleaned = digest.replace(/-/g, "+").replace(/_/g, "/");
-    const bytes = [];
-    let acc = 0, bits = 0;
-    const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (const ch of cleaned) {
-      if (ch === "=") break;
-      const idx = B64.indexOf(ch);
-      if (idx < 0) continue;
-      acc = (acc << 6) | idx;
-      bits += 6;
-      if (bits >= 8) {
-        bits -= 8;
-        bytes.push((acc >> bits) & 0xff);
-      }
-    }
-    return bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
-  }
+  if (typeof digest === "string") return hex64Of(digest) || null;
   if (Array.isArray(digest) || digest instanceof Uint8Array) {
-    return [...digest].map((b) => Number(b).toString(16).padStart(2, "0")).join("");
+    return bytesToHex([...digest]);
   }
   return null;
 }
@@ -409,19 +418,18 @@ const reloginHintText = () => "ZCode 的登录过期了（它的令牌没有刷�
 function loginHintText(accountId) {
   return `还没有登录。用面板的浏览器登录给这个账号登录一次（${sessionKey(accountId)}）。凭据之后靠重新登录续上（JWT 没有刷新通道）。`;
 }
-// 设备 id 派生门（偏离条3）：host.crypto.hmacSha256(key, text) 缺时回 ""。
+// 设备 id 派生门（偏离条3）：host.crypto.hmacSha256(key, text) 缺时回 ""；
+// 返回值按宿主契约是 base64url，解码成 64 位 hex 后交给 deviceIdOf。
 async function hmacHexOf(host, key, text) {
   const fn = host?.crypto?.hmacSha256;
   if (typeof fn !== "function") return "";
   try {
     const v = fn.call(host.crypto, key, text);
     const digest = v && typeof v.then === "function" ? await v : v;
-    if (typeof digest === "string") {
-      if (/^[0-9a-fA-F]{64}$/.test(digest)) return digest.toLowerCase();
-      return digest;
-    }
+    if (typeof digest === "string") return hex64Of(digest);
     if (Array.isArray(digest) || digest instanceof Uint8Array) {
-      return [...digest].map((b) => Number(b).toString(16).padStart(2, "0")).join("");
+      const hex = bytesToHex([...digest]);
+      return /^[0-9a-f]{64}$/.test(hex) ? hex : "";
     }
   } catch {}
   return "";
@@ -1757,7 +1765,7 @@ export async function quotaProbe(accountRef) {
   if (!host) return makeProbe("unknown", "宿主未绑定 host，无法查询 ZCode 额度");
   try {
     const quota = await quotaOnce(host, accountId);
-    if (quota.state === "missing") return makeProbe("missing", "还没有登录 ZCode，无法查询额度");
+    if (quota.state === "missing") return makeProbe("missing", "");
     if (quota.state === "unauthorized") return makeProbe("unauthorized", quota.message);
     if (quota.state === "failed") return makeProbe("unknown", `未能查询 ZCode 额度：${quota.message}`);
     const value = quota.value;
@@ -1791,7 +1799,7 @@ export async function quotaProbe(accountRef) {
       expiring: lots.filter((l) => l.expiresAt > 0).reduce((sum, l) => sum + l.remaining, 0),
       note: "Start Plan 的额度桶",
     };
-    return makeProbe("ok", "ZCode 额度已取到", { views: [{ balance }] });
+    return makeProbe("ok", "", { views: [{ balance }] });
   } catch (e) {
     try {
       host.log?.warn?.(`[zcode] quotaProbe ${accountId}: ${e instanceof Error ? e.message : String(e)}`);
@@ -2388,44 +2396,30 @@ export async function claimManual(accountRef, input) {
   return answer;
 }
 
-// OAuth init/poll 也要带完整客户端指纹头：服务端只缺指纹时会直接回
-// 400 {"code":3004,"msg":"invalid_flow"}（init 阶段就被判 flow 无效）。
-async function oauthHeaders(host, token, accountId) {
-  const base = await baseOf(host);
+// OAuth 登录头与参考 auth.ts 逐字段一致：init 四头、poll 三头。
+// 模型/平台归因头（X-Device-Mid、ai-sdk UA 等）不属于 OAuth 端点契约。
+async function oauthInitHeaders(host, token) {
   const version = await versionOf(host);
-  const language = await languageOf(host);
-  const deviceId = await deviceIdOf(host, accountId);
+  return {
+    "content-type": "application/json",
+    accept: "application/json",
+    authorization: `Bearer ${token}`,
+    "user-agent": `ZCode/${version}`,
+  };
+}
+async function oauthPollHeaders(host, token) {
+  const version = await versionOf(host);
   return {
     accept: "application/json",
-    "accept-language": language,
-    "content-type": "application/json",
-    "http-referer": base,
-    "sec-fetch-mode": "cors",
-    "anthropic-version": "2023-06-01",
     authorization: `Bearer ${token}`,
-    "user-agent": `ZCode/${version} ai-sdk/provider-utils/4.0.27 runtime/node.js/24`,
-    "x-device-mid": deviceId,
-    "x-client-language": language,
-    "x-client-timezone": TIMEZONE,
-    "x-os-category": CLIENT_OS_CATEGORY,
-    "x-os-version": CLIENT_OS_VERSION,
-    "x-platform": CLIENT_PLATFORM,
-    "x-release-channel": "production",
-    "x-title": CLIENT_TITLE,
-    "x-zcode-agent": "glm",
-    "x-zcode-app-version": version,
-    "x-zcode-session-type": "main",
-    "x-query-id": uuidOf(host),
-    "x-request-id": uuidOf(host),
-    "x-zcode-trace-id": uuidOf(host),
-    "x-session-id": uuidOf(host),
+    "user-agent": `ZCode/${version}`,
   };
 }
 
 // ---------------------------------------------------------------------------
 // 浏览器登录（auth.ts 平移）：init + poll。JWT 没有刷新通道，过期只能重登。
 // ---------------------------------------------------------------------------
-async function beginLogin(host, platform, accountId) {
+async function beginLogin(host, platform) {
   const pollToken = await randomHex64(host);
   if (!pollToken) {
     throw new ZcodeError("宿主未提供随机源（host.crypto.randomBytes / host.uuid），无法生成 poll token", "config", 500);
@@ -2433,7 +2427,7 @@ async function beginLogin(host, platform, accountId) {
   const base = await baseOf(host);
   const r = await host.http.fetch(`${base}${OAUTH_INIT_PATH}`, {
     method: "POST",
-    headers: await oauthHeaders(host, pollToken, accountId),
+    headers: await oauthInitHeaders(host, pollToken),
     body: JSON.stringify({ provider: platform }),
   });
   const text = respText(r);
@@ -2462,7 +2456,7 @@ function expiresAtMsOf(raw, host) {
 async function pollLoginOnce(host, login, accountId) {
   const base = await baseOf(host);
   const r = await host.http.fetch(`${base}${OAUTH_POLL_PATH}/${encodeURIComponent(login.flowId)}`, {
-    headers: await oauthHeaders(host, login.pollToken, accountId),
+    headers: await oauthPollHeaders(host, login.pollToken),
   });
   const body = parseJson(respText(r)) ?? {};
   const data = body?.data ?? {};
@@ -2502,7 +2496,7 @@ export const loginFlow = {
     if (!host?.http?.fetch) throw new ZcodeError("宿主未提供 host.http.fetch，无法发起浏览器登录", "config", 500);
     const platform = await cfgString(host, "ZCODE_PROVIDER", DEFAULT_PROVIDER);
     const accountId = String(ctx?.accountId ?? ctx?.id ?? "zcode");
-    const login = await beginLogin(host, platform, accountId);
+    const login = await beginLogin(host, platform);
     return {
       method: "browser",
       authorizationUrl: login.authorizeUrl,

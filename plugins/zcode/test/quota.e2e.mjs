@@ -54,7 +54,7 @@ test("quotaProbe：额度桶视图、出站头、5 分钟缓存", async () => {
           { accountId: ACCOUNT },
         );
         assert.equal(probe.state, "ok");
-        assert.equal(probe.message, "ZCode 额度已取到");
+        assert.equal(probe.message, "");
         assert.equal(probe.views.length, 1);
         const expiry = Date.parse("2027-01-01T00:00:00.000Z");
         assert.deepEqual(probe.views[0].balance, {
@@ -152,7 +152,7 @@ test("quotaProbe：无会话 missing 且不发请求", async () => {
           { accountId: ACCOUNT },
         );
         assert.equal(probe.state, "missing");
-        assert.equal(probe.message, "还没有登录 ZCode，无法查询额度");
+        assert.equal(probe.message, "");
         assert.deepEqual(probe.views, []);
         assert.equal(upstream.requests.length, 0);
       },
