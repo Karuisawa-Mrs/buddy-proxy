@@ -476,8 +476,10 @@ async function readCredits(host, session) {
 // 里 wallet 与 credits 顺序await，第一个抛错就不再往下）。
 async function readAccountWallet(host, accountId) {
   const stored = await credentialOf(host, accountId);
-  if (!stored) {
-    // 没填凭据：不是平台拒了，是用户还没填 → missing（TS wallet.ts accountStatuses）。
+  const saved = await loadSession(host, accountId);
+  if (!saved && !(stored?.account && stored?.password)) {
+    // 没填账号密码也没有可用的登录会话：不是平台拒了，是用户还没填 → missing。
+    // 通过 Cookie 登录（importToken）时只有 session 行，没有账号密码，照样能查钱包。
     return { accountId, wallet: null, credits: null, error: "这个账号还没有账号密码", errorKind: "missing", errorRetryAfterMs: null };
   }
   try {

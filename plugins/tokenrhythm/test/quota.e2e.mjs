@@ -182,6 +182,46 @@ test("quotaProbe missing: no stored credential answers missing without upstream 
   }
 });
 
+test("quotaProbe cookie-only: imported cookie session without account credential reads wallet", async () => {
+  const state = { walletCalls: 0, loginCalls: 0 };
+  const upstream = await quotaUpstream(state);
+  try {
+    await withPlugin(
+      {
+        config: { TOKENRHYTHM_API_BASE: upstream.url },
+        nowMs: NOW,
+      },
+      async (session) => {
+        const token = "Cookie: tr_session=tr-cookie-only-session; tr_csrf=csrf-only";
+        const imported = await session.callMulti(
+          "loginFlow.importToken",
+          [null, { accountId: ACCOUNT, id: ACCOUNT, platform: "tokenrhythm", kind: "openai" }, token],
+          { accountId: ACCOUNT },
+        );
+        assert.equal(imported.ok, true);
+
+        const probe = await session.call(
+          "quotaProbe",
+          { accountId: ACCOUNT, platform: "tokenrhythm" },
+          { accountId: ACCOUNT },
+        );
+        assert.equal(probe.state, "ok");
+        assert.equal(probe.message, "钱包剩余 123.45 CNY");
+        assert.equal(probe.views.length, 1);
+        assert.equal(probe.views[0].balance.available, 123.45);
+        assert.equal(state.walletCalls, 1);
+        assert.equal(state.loginCalls, 0, "a stored cookie session needs no password login");
+        for (const req of upstream.requests) {
+          assert.equal(req.headers.cookie, "tr_session=tr-cookie-only-session; tr_csrf=csrf-only");
+        }
+        await assertLogsClean(session, ["tr-cookie-only-session", "csrf-only"]);
+      },
+    );
+  } finally {
+    await upstream.close();
+  }
+});
+
 test("quotaProbe: expired session auto-logs in with stored credentials and saves the new session", async () => {
   const state = { walletCalls: 0, loginCalls: 0 };
   const upstream = await quotaUpstream(state);
