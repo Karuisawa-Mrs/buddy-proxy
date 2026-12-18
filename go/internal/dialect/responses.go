@@ -618,15 +618,13 @@ func (c responsesCodec) EncodeRequest(req *ir.Request) ([]byte, []ir.ConversionD
 	if req.Effort != "" {
 		if req.Effort == "none" {
 			out["reasoning"] = map[string]any{"effort": "none"}
-			out["thinking"] = map[string]any{"type": "disabled"}
 		} else {
 			out["reasoning"] = map[string]any{"effort": req.Effort}
 		}
 	} else if req.ThinkOff {
 		out["reasoning"] = map[string]any{"effort": "none"}
-		out["thinking"] = map[string]any{"type": "disabled"}
 	} else if req.Thinking {
-		out["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budgetFromEffort("")}
+		out["reasoning"] = map[string]any{"effort": "medium"}
 	}
 	if len(req.Include) > 0 {
 		out["include"] = req.Include

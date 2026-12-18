@@ -374,12 +374,12 @@ func (c chatCodec) EncodeRequest(req *ir.Request) ([]byte, []ir.ConversionDiagno
 	}
 	if req.Effort != "" {
 		if req.Effort == "none" || req.ThinkOff {
-			out["thinking"] = map[string]any{"type": "disabled"}
+			out["reasoning_effort"] = "none"
 		} else {
 			out["reasoning_effort"] = req.Effort
 		}
 	} else if req.ThinkOff {
-		out["thinking"] = map[string]any{"type": "disabled"}
+		out["reasoning_effort"] = "none"
 	} else if req.Thinking {
 		out["reasoning_effort"] = "medium"
 	}
