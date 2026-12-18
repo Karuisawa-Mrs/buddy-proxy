@@ -255,3 +255,100 @@ func TestCommonTraitsLookupMatchesTS(t *testing.T) {
 		t.Fatalf("approximation xopdeepseekv4flash0731 = %+v (ok=%v), want %+v", approx, ok, ref)
 	}
 }
+
+// TestCommonTraitsLookupRecognizesDatedModelID pins the TS date/version-tail
+// normalization: deepseek-v4.1-flash-1214 normalizes to deepseek-v4.1-flash's
+// table key and resolves to the same traits, while v4 and v4.1 stay distinct.
+func TestCommonTraitsLookupRecognizesDatedModelID(t *testing.T) {
+	if got := normalizeCommonModelID("deepseek-v4.1-flash-1214"); got != "deepseek-v4-1-flash" {
+		t.Fatalf("normalize(deepseek-v4.1-flash-1214) = %q, want deepseek-v4-1-flash", got)
+	}
+	base, ok := commonTraitsOf("deepseek-v4.1-flash")
+	if !ok || !base.hasContextWindow || base.contextWindow != 1000000 || base.maxOutputTokens != 384000 {
+		t.Fatalf("base deepseek-v4.1-flash = %+v ok=%v, want 1000000/384000", base, ok)
+	}
+	for _, id := range []string{
+		"deepseek-v4.1-flash-1214",
+		"nvidia/deepseek-v4.1-flash-1017",
+		"DeepSeek-V4.1-Flash-1214",
+	} {
+		got, ok := commonTraitsOf(id)
+		if !ok || got.contextWindow != base.contextWindow || got.maxOutputTokens != base.maxOutputTokens ||
+			got.reasoning != base.reasoning || got.toolCall != base.toolCall || len(got.efforts) != len(base.efforts) {
+			t.Fatalf("%s = %+v ok=%v, want same traits as base %+v", id, got, ok, base)
+		}
+	}
+	v4, ok := commonTraitsOf("deepseek-v4-flash")
+	if !ok || v4.contextWindow != 1048576 {
+		t.Fatalf("deepseek-v4-flash = %+v ok=%v, want its own 1048576 window", v4, ok)
+	}
+	if _, ok := commonTraitsOf("deepseek-v4"); ok {
+		t.Fatal("a shorter prefix of a real key must not match")
+	}
+}
+
+// TestListUpstreamsAndListModelsFillCommonTraitsForDatedModel walks the real
+// computed-catalog chain: a platform row listing deepseek-v4.1-flash-1214 with
+// traitsFromCommon on must publish the common table's capabilities (layer 4),
+// and the model id itself stays as the row spells it.
+func TestListUpstreamsAndListModelsFillCommonTraitsForDatedModel(t *testing.T) {
+	st, ctx := openOrderTestStore(t)
+	seedOrderPlatform(t, st, ctx, "dated-common", `{"items":["deepseek-v4.1-flash-1214"]}`, true)
+	svc := NewService(Server{Token: "test", Providers: st})
+
+	resp, err := svc.ListUpstreams(ctx, connect.NewRequest(&adminv1.ListUpstreamsRequest{}))
+	if err != nil {
+		t.Fatalf("ListUpstreams: %v", err)
+	}
+	var up *adminv1.Upstream
+	for _, u := range resp.Msg.GetUpstreams() {
+		if u.GetId() == "dated-common" {
+			up = u
+		}
+	}
+	if up == nil {
+		t.Fatal("ListUpstreams missing dated-common")
+	}
+	if got := up.GetModels(); len(got) != 1 || got[0] != "deepseek-v4.1-flash-1214" {
+		t.Fatalf("ListUpstreams.models = %v, want the row's model id", got)
+	}
+
+	modelsResp, err := svc.ListModels(ctx, connect.NewRequest(&adminv1.ListModelsRequest{UpstreamId: "dated-common"}))
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if len(modelsResp.Msg.GetModels()) != 1 {
+		t.Fatalf("ListModels = %+v, want 1 model", modelsResp.Msg.GetModels())
+	}
+	m := modelsResp.Msg.GetModels()[0]
+	if m.GetId() != "deepseek-v4.1-flash-1214" {
+		t.Fatalf("model id = %q, want row id", m.GetId())
+	}
+	if m.GetContextWindow() != 1000000 || m.GetMaxOutputTokens() != 384000 || !m.GetReasoning() || !m.GetToolCall() {
+		t.Fatalf("model traits = %+v, want common table values (1000000/384000/true/true)", m)
+	}
+	if efforts := m.GetEffortOptions(); len(efforts) != 3 || efforts[0] != "low" || efforts[2] != "max" {
+		t.Fatalf("effortOptions = %v, want [low high max]", efforts)
+	}
+
+	// The seeded directory (catalog refresh face) reads the same computed
+	// catalog, so it reports the common traits too.
+	seeded := svc.ListSeededModels(ctx)
+	var found bool
+	for _, info := range seeded {
+		if info.ID != "deepseek-v4.1-flash-1214" {
+			continue
+		}
+		found = true
+		if !info.HasTraits {
+			t.Fatalf("seeded %s has no traits", info.ID)
+		}
+		if got, _ := info.Traits["contextWindow"].(float64); got != 1000000 {
+			t.Fatalf("seeded contextWindow = %v, want 1000000", info.Traits["contextWindow"])
+		}
+		return
+	}
+	if !found {
+		t.Fatalf("ListSeededModels missing deepseek-v4.1-flash-1214: %+v", seeded)
+	}
+}

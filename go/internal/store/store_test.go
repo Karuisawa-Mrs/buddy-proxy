@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -329,6 +330,51 @@ func TestOpenReopenPersists(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != "keep" {
 		t.Fatalf("after reopen got %+v, want single provider keep", got)
+	}
+}
+
+// TestNormalizeUpstreamErrorMessageReplacesVolatileIDs pins the generic
+// volatile-id normalization: ids embedded in free text (JSON message fields
+// or plain bodies), UUIDs and long mixed alphanumeric runs are replaced with
+// a placeholder, while hyphenated model names stay readable and distinct
+// error details keep separate groups.
+func TestNormalizeUpstreamErrorMessageReplacesVolatileIDs(t *testing.T) {
+	const (
+		msgA = `{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: 202612171428145818397018268d9d62j7R3oKx)","type":"new_api_error"}}`
+		msgB = `{"error":{"type":"new_api_error","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: 202612180930001234567890abcdef0123456789xyz)","code":"model_not_found"}}`
+		msgC = `{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: 0f8fad5b-d9cb-469f-a165-70867728950e)","type":"new_api_error"}}`
+		want = `{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: <id>)","type":"new_api_error"}}`
+	)
+	for _, msg := range []string{msgA, msgB, msgC} {
+		if got := NormalizeUpstreamErrorMessage(msg); got != want {
+			t.Fatalf("normalized = %s, want %s", got, want)
+		}
+	}
+
+	// A different error detail stays separate even with the same request id shape.
+	other := `{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-paid under group default (distributor) (request id: 202612171428145818397018268d9d62j7R3oKx)","type":"new_api_error"}}`
+	if NormalizeUpstreamErrorMessage(other) == want {
+		t.Fatal("different model name must not collapse into the same group")
+	}
+	if !strings.Contains(NormalizeUpstreamErrorMessage(other), "iceman-contributor-paid") {
+		t.Fatalf("hyphenated model name was rewritten: %s", NormalizeUpstreamErrorMessage(other))
+	}
+
+	// UUID and long hash tokens in plain text are replaced too; short labels are
+	// normalized by label so request ids of any length do not split a group.
+	uuidA := NormalizeUpstreamErrorMessage("  upstream failed: 0F8FAD5B-D9CB-469F-A165-70867728950E  ")
+	uuidB := NormalizeUpstreamErrorMessage("upstream failed: 6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+	if uuidA != uuidB || uuidA != "upstream failed: <id>" {
+		t.Fatalf("uuid normalization = %q / %q, want %q", uuidA, uuidB, "upstream failed: <id>")
+	}
+	if got := NormalizeUpstreamErrorMessage("request id: r1 failed"); got != "request id: <id> failed" {
+		t.Fatalf("short labelled id = %q, want request id: <id> failed", got)
+	}
+	if got := NormalizeUpstreamErrorMessage("hash 0123456789abcdef0123456789abcdef rejected"); got != "hash <id> rejected" {
+		t.Fatalf("long hash = %q, want hash <id> rejected", got)
+	}
+	if got := NormalizeUpstreamErrorMessage("model deepseek-v4.1-flash-1214 unavailable"); got != "model deepseek-v4.1-flash-1214 unavailable" {
+		t.Fatalf("hyphenated dated model name was rewritten: %q", got)
 	}
 }
 

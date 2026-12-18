@@ -6,6 +6,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	_ "embed"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1754,7 +1756,104 @@ func isVolatileUpstreamErrorKey(key string) bool {
 	return ok
 }
 
-func stripVolatileErrorFields(value any) any {
+// Volatile-id normalization is deliberately platform-agnostic: upstreams wrap
+// per-request ids into free text (the new-api refusal is a JSON body whose
+// message reads "... (distributor) (request id: 20261217142814...)"), so
+// reading only known JSON id fields cannot merge those bodies. Every string in
+// the body instead has id-shaped tokens replaced with volatileIDPlaceholder:
+//
+//   - a UUID anywhere in the text (hyphenated form);
+//   - a maximal ASCII alphanumeric run of at least volatileIDMinRun bytes that
+//     carries both letters and digits (long hashes / mixed request ids). The
+//     scan breaks at hyphens, dots and other punctuation, so hyphenated model
+//     names such as "iceman-contributor-free" or
+//     "deepseek-v4.1-flash-1214" stay visible;
+//   - the value following an id-ish label ("request id: r1", "trace_id=ab12")
+//     even when it is too short to look like a hash, because a labelled id is
+//     per-request by definition.
+//
+// The explicit JSON key list below stays as a complement for short ids that a
+// keyed body spells out (request_id: "r1"); the generic token replacement is
+// what catches ids nested in message text and unknown field names.
+const (
+	volatileIDPlaceholder = "<id>"
+	volatileIDMinRun      = 16
+)
+
+var (
+	volatileUUIDRe = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	// Label + separator + value: "request id: abc", "trace_id=abc",
+	// "x-request-id: \"abc\"". Only the value is replaced.
+	volatileIDLabelRe = regexp.MustCompile(`(?i)\b((?:request|req|trace|traced|span|log|correlation)[ _-]?id)(\s*[:=]\s*["']?)([A-Za-z0-9][A-Za-z0-9._:+-]*)`)
+)
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// longVolatileIDRun reports whether a maximal alphanumeric run is a hash-like
+// per-request id: long enough and mixing letters with digits. Hyphenated model
+// names never form such a run (the hyphen splits the scan).
+func longVolatileIDRun(run string) bool {
+	if len(run) < volatileIDMinRun {
+		return false
+	}
+	letter, digit := false, false
+	for i := 0; i < len(run); i++ {
+		switch c := run[i]; {
+		case c >= '0' && c <= '9':
+			digit = true
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
+			letter = true
+		}
+	}
+	return letter && digit
+}
+
+// replaceVolatileIDRuns replaces every long mixed alphanumeric run.
+func replaceVolatileIDRuns(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	start := -1
+	flush := func(end int) {
+		if start < 0 {
+			return
+		}
+		if longVolatileIDRun(s[start:end]) {
+			b.WriteString(volatileIDPlaceholder)
+		} else {
+			b.WriteString(s[start:end])
+		}
+		start = -1
+	}
+	for i := 0; i < len(s); i++ {
+		if isASCIIAlnum(s[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		flush(i)
+		b.WriteByte(s[i])
+	}
+	flush(len(s))
+	return b.String()
+}
+
+// replaceVolatileIDText is the string-level half of the normalization.
+func replaceVolatileIDText(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = volatileIDLabelRe.ReplaceAllString(s, "$1$2"+volatileIDPlaceholder)
+	s = volatileUUIDRe.ReplaceAllString(s, volatileIDPlaceholder)
+	return replaceVolatileIDRuns(s)
+}
+
+func normalizeVolatileErrorFields(value any) any {
 	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
@@ -1762,43 +1861,49 @@ func stripVolatileErrorFields(value any) any {
 			if isVolatileUpstreamErrorKey(key) {
 				continue
 			}
-			out[key] = stripVolatileErrorFields(child)
+			out[key] = normalizeVolatileErrorFields(child)
 		}
 		return out
 	case []any:
 		out := make([]any, len(v))
 		for i, child := range v {
-			out[i] = stripVolatileErrorFields(child)
+			out[i] = normalizeVolatileErrorFields(child)
 		}
 		return out
+	case string:
+		return replaceVolatileIDText(v)
 	default:
 		return value
 	}
 }
 
-// NormalizeUpstreamErrorMessage turns a JSON body into a stable grouping key:
-// volatile per-request ids are removed recursively and object keys are
+// NormalizeUpstreamErrorMessage turns an upstream error body into a stable
+// grouping key: id-shaped tokens are replaced with a placeholder (see above),
+// known per-request JSON fields are removed recursively, and object keys are
 // re-serialized in sorted order (encoding/json sorts map keys). Non-JSON
-// bodies are trimmed only, so callers still see the upstream's own words.
+// bodies get the same token replacement after trimming, so genuinely different
+// errors stay apart while request ids do not split a group.
 func NormalizeUpstreamErrorMessage(message string) string {
 	trimmed := strings.TrimSpace(message)
 	if trimmed == "" {
 		return ""
 	}
 	if !json.Valid([]byte(trimmed)) {
-		return trimmed
+		return replaceVolatileIDText(trimmed)
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
-		return trimmed
+		return replaceVolatileIDText(trimmed)
 	}
-	encoded, err := json.Marshal(stripVolatileErrorFields(value))
-	if err != nil {
-		return trimmed
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(normalizeVolatileErrorFields(value)); err != nil {
+		return replaceVolatileIDText(trimmed)
 	}
-	return string(encoded)
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 type upstreamErrorGroupKey struct {

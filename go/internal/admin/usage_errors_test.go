@@ -236,3 +236,54 @@ func TestGetUsageSummaryByModelUsesProviderPrefix(t *testing.T) {
 		t.Fatalf("empty upstream id fallback = %q, want model itself in provider slot", got)
 	}
 }
+
+// TestListUpstreamErrorsNormalizesIDsEmbeddedInFreeText: the reported new-api
+// refusal embeds its request id inside the JSON message text, so messages that
+// differ only by that id (or by a UUID) must aggregate into one group while
+// the hyphenated model name stays intact. This goes through the store -> admin
+// merge path end to end.
+func TestListUpstreamErrorsNormalizesIDsEmbeddedInFreeText(t *testing.T) {
+	st := newUsageTestStore(t)
+	base := time.Date(2026, 12, 18, 14, 0, 0, 0, time.UTC)
+	messages := []string{
+		`{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: 202612171428145818397018268d9d62j7R3oKx)","type":"new_api_error"}}`,
+		`{"error":{"type":"new_api_error","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: 202612180930001234567890abcdef0123456789xyz)","code":"model_not_found"}}`,
+		`{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: 0f8fad5b-d9cb-469f-a165-70867728950e)","type":"new_api_error"}}`,
+	}
+	for i, msg := range messages {
+		seedUpstreamFailure(t, st, base.Add(time.Duration(i)*time.Second), "up1", "iceman-contributor-free", 503, msg)
+	}
+	// Different model name in the message stays a distinct group.
+	seedUpstreamFailure(t, st, base.Add(3*time.Second), "up1", "iceman-contributor-free", 503,
+		`{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-paid under group default (distributor) (request id: 202612171428145818397018268d9d62j7R3oKx)","type":"new_api_error"}}`)
+
+	svc := NewService(Server{Providers: st})
+	resp, err := svc.ListUpstreamErrors(context.Background(), connect.NewRequest(&adminv1.ListUpstreamErrorsRequest{}))
+	if err != nil {
+		t.Fatalf("ListUpstreamErrors: %v", err)
+	}
+	groups := resp.Msg.GetGroups()
+	if resp.Msg.GetTotal() != 2 || len(groups) != 2 {
+		t.Fatalf("total=%d groups=%d, want 2 groups (3 normalized + 1 distinct)", resp.Msg.GetTotal(), len(groups))
+	}
+	var merged *adminv1.UpstreamErrorGroup
+	for _, g := range groups {
+		if g.GetCount() == 3 {
+			merged = g
+		}
+	}
+	if merged == nil {
+		t.Fatalf("normalized group count 3 missing: %+v", groups)
+	}
+	wantMessage := `{"error":{"code":"model_not_found","message":"No available channel for model iceman-contributor-free under group default (distributor) (request id: <id>)","type":"new_api_error"}}`
+	if merged.GetMessage() != wantMessage {
+		t.Fatalf("merged message = %q, want %q", merged.GetMessage(), wantMessage)
+	}
+	if merged.GetFirstTs() != base.UnixMilli() || merged.GetLastTs() != base.Add(2*time.Second).UnixMilli() {
+		t.Fatalf("merged window = [%d,%d], want [%d,%d]",
+			merged.GetFirstTs(), merged.GetLastTs(), base.UnixMilli(), base.Add(2*time.Second).UnixMilli())
+	}
+	if len(resp.Msg.GetByStatus()) != 1 || resp.Msg.GetByStatus()[0].GetCount() != 4 {
+		t.Fatalf("by_status = %+v, want single 503 row with 4 failures", resp.Msg.GetByStatus())
+	}
+}
