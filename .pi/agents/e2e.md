@@ -16,6 +16,8 @@ extend:
     write:
       - test/e2e/**
       - tests/**
+      - ts-server/tests/**
+      - ts-server/.e2e
       - .e2e
       - web/.gen
       - web/.tanstack
