@@ -868,9 +868,10 @@ func (s *service) pluginProviderKinds() []providerKindMeta {
 	return out
 }
 
-// ListPlatformKinds answers the create-platform choices (TS
-// platformKindChoices): the three dialect kinds first, then the
-// visible plugin-registered platform presets. Order is part of the contract.
+// ListPlatformKinds answers the create-platform choices: the three
+// dialect kinds only. This is backend static configuration: the platform
+// types a panel may create come from the dialect list the backend ships,
+// never from the loaded plugin manifests. Order is part of the contract.
 func (s *service) ListPlatformKinds(
 	ctx context.Context,
 	req *connect.Request[adminv1.ListPlatformKindsRequest],
@@ -880,19 +881,6 @@ func (s *service) ListPlatformKinds(
 	for _, k := range creatableKinds {
 		out.Kinds = append(out.Kinds, &adminv1.PlatformKind{
 			Kind: k, Label: labels[k], Category: "dialect",
-		})
-	}
-	for _, m := range s.pluginManifests() {
-		if strings.TrimSpace(m.Kind) == "" {
-			continue
-		}
-		region := ""
-		if len(m.Regions) > 0 {
-			region = strings.TrimSpace(m.Regions[0])
-		}
-		out.Kinds = append(out.Kinds, &adminv1.PlatformKind{
-			Kind: m.Kind, Label: m.Label, Category: "plugin",
-			PresetId: m.ID, Region: region,
 		})
 	}
 	return connect.NewResponse(out), nil

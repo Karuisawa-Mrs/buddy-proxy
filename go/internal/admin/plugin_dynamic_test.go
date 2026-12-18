@@ -102,20 +102,25 @@ func TestManifestDrivenSeedPlatformAndResolve(t *testing.T) {
 		t.Fatalf("pluginOwnsPlatformID must follow manifests only")
 	}
 
-	// Create-platform choices and provider kinds are built from the same
-	// manifest; no static preset table names gitkind or git-demo.
+	// Create-platform choices are backend static configuration: only the
+	// dialect kinds the backend ships, never plugin-registered presets.
+	// Provider kinds still follow the manifest.
 	pk, err := svc.ListPlatformKinds(ctx, connect.NewRequest(&adminv1.ListPlatformKindsRequest{}))
 	if err != nil {
 		t.Fatalf("ListPlatformKinds: %v", err)
 	}
-	var gotKind *adminv1.PlatformKind
-	for _, k := range pk.Msg.GetKinds() {
-		if k.GetKind() == "gitkind" {
-			gotKind = k
-		}
+	wantDialects := []string{"openai", "anthropic", "responses"}
+	if got := len(pk.Msg.GetKinds()); got != len(wantDialects) {
+		t.Fatalf("ListPlatformKinds returned %d kinds (%v), want only the %d dialect kinds",
+			got, pk.Msg.GetKinds(), len(wantDialects))
 	}
-	if gotKind == nil || gotKind.GetPresetId() != "git-demo" || gotKind.GetRegion() != "eu" {
-		t.Fatalf("ListPlatformKinds gitkind = %v", gotKind)
+	for i, k := range pk.Msg.GetKinds() {
+		if k.GetKind() != wantDialects[i] || k.GetCategory() != "dialect" || k.GetPresetId() != "" {
+			t.Fatalf("ListPlatformKinds[%d] = %v, want dialect %s without preset", i, k, wantDialects[i])
+		}
+		if k.GetKind() == "gitkind" {
+			t.Fatalf("ListPlatformKinds must not expose plugin presets, got %v", k)
+		}
 	}
 
 	qk, err := svc.ListProviderKinds(ctx, connect.NewRequest(&adminv1.ListProviderKindsRequest{}))

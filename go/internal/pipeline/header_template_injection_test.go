@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -31,7 +32,7 @@ func TestClientForwardHeadersStripsAgentFacadeInternalHeaders(t *testing.T) {
 
 	got := clientForwardHeaders(headers)
 	for _, name := range internal {
-		if v, ok := got[lowerASCII(name)]; ok {
+		if v, ok := got[strings.ToLower(name)]; ok {
 			t.Errorf("internal header %q forwarded upstream as %q; want it stripped", name, v)
 		}
 	}
@@ -43,38 +44,39 @@ func TestClientForwardHeadersStripsAgentFacadeInternalHeaders(t *testing.T) {
 	}
 }
 
-// TestApplyForwardedHeadersDropsAgentFacadeHyphenHeader exercises the same
-// rule through the merge path Forward actually uses (passthrough → templates
-// → attribution), without any platform template.
-func TestApplyForwardedHeadersDropsAgentFacadeHyphenHeader(t *testing.T) {
-	hdr := http.Header{}
-	up := Upstream{Forwarded: map[string][]string{
+// TestApplyForwardedHeadersDropsAgentFacadeInternalHeaders exercises the same
+// rule through the wiring production uses: httpapi binds the client's raw
+// header bag with WithClientHeaders and applyForwardedHeaders reads it via
+// clientHeadersFromContext (passthrough → templates → attribution). Upstream
+// carries no Forwarded of its own here, and no platform template is set.
+func TestApplyForwardedHeadersDropsAgentFacadeInternalHeaders(t *testing.T) {
+	headers := map[string][]string{
 		"agentfacade-session-name": {"internal-session"},
 		"agentfacade-session-id":   {"internal-id"},
+		"agentfacade_whatever":     {"internal-underscore"},
+		"AgentFacade-Mixed-Case":   {"internal-mixed"},
 		"x-agent-name":             {"visible-agent"},
-	}}
-	if err := applyForwardedHeaders(context.Background(), hdr, up, nil); err != nil {
+		"x-client-custom":          {"keep-me"},
+	}
+	ctx := WithClientHeaders(context.Background(), headers)
+	hdr := http.Header{}
+	if err := applyForwardedHeaders(ctx, hdr, Upstream{}, nil); err != nil {
 		t.Fatalf("applyForwardedHeaders: %v", err)
 	}
-	if v := hdr.Get("agentfacade-session-name"); v != "" {
-		t.Errorf("upstream header agentfacade-session-name = %q, want it stripped", v)
-	}
-	if v := hdr.Get("agentfacade-session-id"); v != "" {
-		t.Errorf("upstream header agentfacade-session-id = %q, want it stripped", v)
+	for _, name := range []string{
+		"agentfacade-session-name",
+		"agentfacade-session-id",
+		"agentfacade_whatever",
+		"agentfacade-mixed-case",
+	} {
+		if v := hdr.Get(name); v != "" {
+			t.Errorf("upstream header %q = %q, want it stripped", name, v)
+		}
 	}
 	if v := hdr.Get("x-agent-name"); v != "visible-agent" {
 		t.Errorf("upstream header x-agent-name = %q, want the ordinary header forwarded", v)
 	}
-}
-
-// lowerASCII lower-cases the ASCII names used in these cases (the real
-// passthrough uses strings.ToLower; this keeps the assertion table readable).
-func lowerASCII(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
-		}
+	if v := hdr.Get("x-client-custom"); v != "keep-me" {
+		t.Errorf("upstream header x-client-custom = %q, want it forwarded verbatim", v)
 	}
-	return string(b)
 }
