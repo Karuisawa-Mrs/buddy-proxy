@@ -29,8 +29,7 @@ export default defineConfig(({ mode }) => {
     ],
     resolve: {
       alias: {
-        // 契约的生成物。构建前从 lib/gen/ 搬进 .gen/（见 scripts/copy-gen.mjs），
-        // 前后端共用一份来源，不要在 web/ 里维护第二份。
+        // 契约的生成物：proto 生成到 web/.gen/ 并进版本库。
         '@/gen': fileURLToPath(new URL('./.gen', import.meta.url)),
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },

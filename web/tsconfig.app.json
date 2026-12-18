@@ -18,7 +18,7 @@
     /* Alias */
     "paths": {
       "@/*": ["./src/*"],
-      /* 契约的生成物。构建前从 lib/gen/ 搬进 .gen/（见 scripts/copy-gen.mjs）。 */
+      /* 契约的生成物：proto 生成到 web/.gen/ 并进版本库。 */
       "@/gen/*": ["./.gen/*"]
     },
 

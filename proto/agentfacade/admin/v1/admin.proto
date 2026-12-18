@@ -760,6 +760,8 @@ message UpdatePlatformRequest {
   reserved 5, 6;
   reserved "models_auto", "models";
   string id = 1;
+  // 新的平台 id。没给或空串 = 不改。插件注册的平台 id 固定，不给改。
+  optional string new_id = 10;
   string label = 2;
   // 没给 = 别动这一格；给了空串 = 清空（空串会被地址校验拦下：平台得有地址）。
   optional string base_url = 3;

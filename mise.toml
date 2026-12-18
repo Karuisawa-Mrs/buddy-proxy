@@ -858,7 +858,6 @@ run = "node --experimental-strip-types ts-server/test/minimax/checkin.ts"
 description = "Regenerate the TypeScript client from the contract (router and panel)"
 run = """
 buf generate --template buf.gen.ts.yaml
-cd web && pnpm run gen:sync
 """
 
 [tasks."proto:lint"]

@@ -4696,7 +4696,9 @@ func (x *AddPlatformResponse) GetPlatform() *OpenPlatform {
 type UpdatePlatformRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Label string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	// 新的平台 id。没给或空串 = 不改。插件注册的平台 id 固定，不给改。
+	NewId *string `protobuf:"bytes,10,opt,name=new_id,json=newId,proto3,oneof" json:"new_id,omitempty"`
+	Label string  `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
 	// 没给 = 别动这一格；给了空串 = 清空（空串会被地址校验拦下：平台得有地址）。
 	BaseUrl *string `protobuf:"bytes,3,opt,name=base_url,json=baseUrl,proto3,oneof" json:"base_url,omitempty"`
 	// 平台自己给的信息不足时，从共性表（模型 id → 能力参数）里补。
@@ -4746,6 +4748,13 @@ func (*UpdatePlatformRequest) Descriptor() ([]byte, []int) {
 func (x *UpdatePlatformRequest) GetId() string {
 	if x != nil {
 		return x.Id
+	}
+	return ""
+}
+
+func (x *UpdatePlatformRequest) GetNewId() string {
+	if x != nil && x.NewId != nil {
+		return *x.NewId
 	}
 	return ""
 }
@@ -10074,15 +10083,18 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"models_url\x18\a \x01(\tR\tmodelsUrlJ\x04\b\x05\x10\x06R\fquota_plugin\"n\n" +
 	"\x13AddPlatformResponse\x12>\n" +
-	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"\xe0\x02\n" +
+	"\bplatform\x18\x03 \x01(\v2\".agentfacade.admin.v1.OpenPlatformR\bplatformJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x02okR\amessage\"\x87\x03\n" +
 	"\x15UpdatePlatformRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
+	"\x06new_id\x18\n" +
+	" \x01(\tH\x00R\x05newId\x88\x01\x01\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x1e\n" +
-	"\bbase_url\x18\x03 \x01(\tH\x00R\abaseUrl\x88\x01\x01\x121\n" +
-	"\x12traits_from_common\x18\a \x01(\bH\x01R\x10traitsFromCommon\x88\x01\x01\x12\"\n" +
+	"\bbase_url\x18\x03 \x01(\tH\x01R\abaseUrl\x88\x01\x01\x121\n" +
+	"\x12traits_from_common\x18\a \x01(\bH\x02R\x10traitsFromCommon\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"models_url\x18\t \x01(\tH\x02R\tmodelsUrl\x88\x01\x01\x12B\n" +
-	"\aheaders\x18\b \x01(\v2(.agentfacade.admin.v1.HeaderTemplateListR\aheadersB\v\n" +
+	"models_url\x18\t \x01(\tH\x03R\tmodelsUrl\x88\x01\x01\x12B\n" +
+	"\aheaders\x18\b \x01(\v2(.agentfacade.admin.v1.HeaderTemplateListR\aheadersB\t\n" +
+	"\a_new_idB\v\n" +
 	"\t_base_urlB\x15\n" +
 	"\x13_traits_from_commonB\r\n" +
 	"\v_models_urlJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\x04\x10\x05R\vmodels_autoR\x06modelsR\fquota_plugin\"q\n" +
