@@ -30,6 +30,7 @@ extend:
     bash:
       allow:
         - ls
+        - pwd
         - cat
         - rg
         - git status
