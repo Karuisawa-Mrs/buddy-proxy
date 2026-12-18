@@ -146,7 +146,7 @@ func usageMetaOf(r *http.Request, requestedModel string) usageMeta {
 	}
 	parent := first("x-parent-session-id", "x-opencode-parent-session-id", "parent_session_id", "agentfacade_parent_session_id")
 	agentName := first("x-agent-name")
-	sessionName := first("session_name", "agentfacade_session_name")
+	sessionName := first("session_name", "agentfacade-session-name")
 	return usageMeta{
 		Agent:           detectAgentName(h),
 		SessionID:       clipRunes(first(pipeline.SessionHeaders...), 128),

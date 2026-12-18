@@ -705,13 +705,11 @@ func (s *service) fillAccountCredentialFacts(acc *adminv1.Account, creds []crede
 }
 
 // accountDetail is TS accountDetail (views.ts:57-84) reduced to the slots
-// this face reads: usable inference first, then a named unusable
-// inference row, then the cookie-only and session-kind fallbacks.
+// this face reads: a usable inference credential is silent (whatever its
+// kind), then a named unusable inference row, then the cookie-only and
+// session-kind fallbacks.
 func (s *service) accountDetail(acc *adminv1.Account, creds, inference []credentialView, usable *credentialView) string {
 	if usable != nil {
-		if usable.Kind == "session" {
-			return "会话 " + usable.Status
-		}
 		return ""
 	}
 	if len(inference) > 0 {
