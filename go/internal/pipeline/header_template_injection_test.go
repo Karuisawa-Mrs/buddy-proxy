@@ -16,18 +16,20 @@ func TestClientForwardHeadersStripsAgentFacadeInternalHeaders(t *testing.T) {
 	internal := []string{
 		"agentfacade-session-name",
 		"agentfacade-session-id",
+		"agentfacade-parent-session-id",
 		"agentfacade-platform",
 		"agentfacade_whatever",
 		"AgentFacade-Mixed-Case",
 	}
 	headers := map[string][]string{
-		"agentfacade-session-name": {"internal-session"},
-		"agentfacade-session-id":   {"internal-id"},
-		"agentfacade-platform":     {"opencode-go"},
-		"agentfacade_whatever":     {"internal-underscore"},
-		"AgentFacade-Mixed-Case":   {"internal-mixed"},
-		"x-agent-name":             {"visible-agent"},
-		"x-client-custom":          {"keep-me"},
+		"agentfacade-session-name":      {"internal-session"},
+		"agentfacade-session-id":        {"internal-id"},
+		"agentfacade-parent-session-id": {"internal-parent"},
+		"agentfacade-platform":          {"opencode-go"},
+		"agentfacade_whatever":          {"internal-underscore"},
+		"AgentFacade-Mixed-Case":        {"internal-mixed"},
+		"x-agent-name":                  {"visible-agent"},
+		"x-client-custom":               {"keep-me"},
 	}
 
 	got := clientForwardHeaders(headers)
@@ -51,12 +53,13 @@ func TestClientForwardHeadersStripsAgentFacadeInternalHeaders(t *testing.T) {
 // carries no Forwarded of its own here, and no platform template is set.
 func TestApplyForwardedHeadersDropsAgentFacadeInternalHeaders(t *testing.T) {
 	headers := map[string][]string{
-		"agentfacade-session-name": {"internal-session"},
-		"agentfacade-session-id":   {"internal-id"},
-		"agentfacade_whatever":     {"internal-underscore"},
-		"AgentFacade-Mixed-Case":   {"internal-mixed"},
-		"x-agent-name":             {"visible-agent"},
-		"x-client-custom":          {"keep-me"},
+		"agentfacade-session-name":      {"internal-session"},
+		"agentfacade-session-id":        {"internal-id"},
+		"agentfacade-parent-session-id": {"internal-parent"},
+		"agentfacade_whatever":          {"internal-underscore"},
+		"AgentFacade-Mixed-Case":        {"internal-mixed"},
+		"x-agent-name":                  {"visible-agent"},
+		"x-client-custom":               {"keep-me"},
 	}
 	ctx := WithClientHeaders(context.Background(), headers)
 	hdr := http.Header{}
@@ -66,6 +69,7 @@ func TestApplyForwardedHeadersDropsAgentFacadeInternalHeaders(t *testing.T) {
 	for _, name := range []string{
 		"agentfacade-session-name",
 		"agentfacade-session-id",
+		"agentfacade-parent-session-id",
 		"agentfacade_whatever",
 		"agentfacade-mixed-case",
 	} {

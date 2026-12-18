@@ -38,12 +38,25 @@ import (
 )
 
 // SessionHeaders is the built-in session-header chain, most specific
-// first; the gateway's own prefix header is last, a fallback only. Order
-// is routing-affinity semantics (TS session-id.ts: "the one list") —
-// do not reorder. x-pi-session-id must stay before x-session-affinity
-// (pi-subagents rewrites affinity to the PARENT session), and
-// x-session-id before the bare session-id/session_id spellings.
+// first. Order is routing-affinity semantics (TS session-id.ts: "the one
+// list") — do not reorder casually.
+//
+// agentfacade-session-id leads the chain: the gateway's own extension sends
+// it on our own platform line and it always carries the session the request
+// really belongs to. It has to beat the generic client headers because
+// pi-subagents rewrites x-session-id and x-session-affinity to the PARENT
+// session id (so the child keeps hitting the parent's prompt cache) — a
+// chain that reads them first files the subagent's usage under the parent.
+// (Deliberate deviation from TS, which kept agentfacade_session_id last as a
+// fallback only; the hyphenated header is written by our extension and is
+// strictly more accurate than the rewritten generic ones.)
+//
+// x-pi-session-id stays before x-session-affinity for the same
+// parent-rewrite reason, and x-session-id before the bare
+// session-id/session_id spellings. The underscore agentfacade_session_id
+// stays last, a legacy fallback only.
 var SessionHeaders = []string{
+	"agentfacade-session-id",
 	"x-claude-code-session-id",
 	"x-opencode-session-id",
 	"x-opencode-session",

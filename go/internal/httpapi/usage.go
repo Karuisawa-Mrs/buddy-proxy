@@ -134,6 +134,11 @@ func tokensOfEventsFor(events []ir.Event, anthropic bool) tokenTotals {
 // usageMetaOf snapshots who sent this request and which model they asked
 // for (TS detectAgent/detectSession from request headers, body.model as
 // agent_model).
+//
+// Header names are the ones the agentfacade extension really sends — all
+// hyphenated (agentfacade-session-id / -parent-session-id / -session-name;
+// see the extension's core/session-headers.ts). SessionID reuses the shared
+// pipeline chain so attribution and routing cannot pick different sessions.
 func usageMetaOf(r *http.Request, requestedModel string) usageMeta {
 	h := r.Header
 	first := func(names ...string) string {
@@ -144,8 +149,11 @@ func usageMetaOf(r *http.Request, requestedModel string) usageMeta {
 		}
 		return ""
 	}
-	parent := first("x-parent-session-id", "x-opencode-parent-session-id", "parent_session_id", "agentfacade_parent_session_id")
-	agentName := first("x-agent-name")
+	parent := first("agentfacade-parent-session-id", "x-parent-session-id", "x-opencode-parent-session-id", "parent_session_id", "agentfacade_parent_session_id")
+	// x-agent-name is the neutral spelling both hosts write; the extension's
+	// agentfacade-session-name carries the same value (a harness/agent name,
+	// not a human session title) and is the fallback.
+	agentName := first("x-agent-name", "agentfacade-session-name")
 	sessionName := first("session_name", "agentfacade-session-name")
 	return usageMeta{
 		Agent:           detectAgentName(h),

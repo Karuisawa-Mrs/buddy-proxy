@@ -70,3 +70,88 @@ func TestUsageSessionNameHeaderChain(t *testing.T) {
 		})
 	}
 }
+
+// TestUsageExtensionSessionIdentity drives a real request through the gateway
+// with the headers the agentfacade extension actually sends — all hyphenated:
+// agentfacade-session-id / agentfacade-parent-session-id /
+// agentfacade-session-name — and pins the usage row attribution for them.
+//
+// Why it matters: on a pi subagent the harness rewrites x-session-id and
+// x-session-affinity to the PARENT session id (so the request keeps hitting
+// the parent's prompt cache). The child's real session id only travels in
+// agentfacade-session-id; the harness/agent name only in
+// agentfacade-session-name. Reading the generic headers first — or only the
+// underscore agentfacade_session_id spelling — files the subagent's usage
+// under the parent and leaves the 用量页「Harness 名」/「按子代理统计」 empty.
+func TestUsageExtensionSessionIdentity(t *testing.T) {
+	up := aggChatFake(t, "ok")
+	st := openAggStore(t)
+	seedAggPlatform(t, st, "plat-a", up.URL(), 10)
+	saveAggModel(t, st, store.AggregateModelRow{
+		ID: "alias", DisplayName: "Alias One", Enabled: true, Strategy: "single",
+		Targets: []store.AggregateTargetRow{
+			{Group: "plat-a", UpstreamModel: "upstream-model-a", Weight: 10, Enabled: true},
+		},
+	})
+	type want struct{ session, parent, agentName, sessionName string }
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		want    want
+	}{
+		{
+			name: "pi subagent: extension child id beats parent-rewritten generic headers",
+			headers: map[string]string{
+				// Mixed case on purpose: header lookup must stay case-insensitive.
+				"Agentfacade-Session-Id":        "child-session",
+				"agentfacade-parent-session-id": "parent-session",
+				"agentfacade-session-name":      "coder-main",
+				// pi-subagents rewrites these to the parent session id.
+				"x-session-id":       "parent-session",
+				"x-session-affinity": "parent-session",
+			},
+			want: want{session: "child-session", parent: "parent-session", agentName: "coder-main", sessionName: "coder-main"},
+		},
+		{
+			name:    "x-agent-name wins over the extension name for AgentName",
+			headers: map[string]string{"agentfacade-session-id": "s-1", "agentfacade-session-name": "coder-main", "x-agent-name": "be-match"},
+			want:    want{session: "s-1", agentName: "be-match", sessionName: "coder-main"},
+		},
+		{
+			name:    "opencode parent header still read as the parent session",
+			headers: map[string]string{"agentfacade-session-id": "s-2", "x-opencode-parent-session-id": "oc-parent"},
+			want:    want{session: "s-2", parent: "oc-parent"},
+		},
+		{
+			name:    "underscore prefix id remains the last-resort fallback",
+			headers: map[string]string{"agentfacade_session_id": "underscore-id"},
+			want:    want{session: "underscore-id"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := &captureUsage{}
+			gw := usageGatewayWithCapture(t, st, up.URL(), usage)
+			status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/chat/completions",
+				`{"model":"alias","messages":[{"role":"user","content":"hi"}]}`, tc.headers)
+			if status != http.StatusOK {
+				t.Fatalf("POST = %d (%s), want 200", status, body)
+			}
+			if len(usage.rows) != 1 {
+				t.Fatalf("usage rows = %d, want 1", len(usage.rows))
+			}
+			row := usage.rows[0]
+			if row.SessionID != tc.want.session {
+				t.Errorf("SessionID = %q, want %q", row.SessionID, tc.want.session)
+			}
+			if row.ParentSessionID != tc.want.parent {
+				t.Errorf("ParentSessionID = %q, want %q", row.ParentSessionID, tc.want.parent)
+			}
+			if row.AgentName != tc.want.agentName {
+				t.Errorf("AgentName = %q, want %q", row.AgentName, tc.want.agentName)
+			}
+			if row.SessionName != tc.want.sessionName {
+				t.Errorf("SessionName = %q, want %q", row.SessionName, tc.want.sessionName)
+			}
+		})
+	}
+}
