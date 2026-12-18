@@ -33,12 +33,12 @@ export default defineConfig(({ mode }) => {
         '@/gen': fileURLToPath(new URL('./.gen', import.meta.url)),
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
-      // lib/gen/ 在 web/ 外面，依赖要从 web/node_modules 里取。
+      // 生成物与面板共用 web/node_modules 里的 protobuf 运行时。
       dedupe: ['@bufbuild/protobuf', '@connectrpc/connect'],
     },
     server: {
       port: 5173,
-      // lib/gen/ 在 web/ 外面，开发服务器要允许读它。
+      // 开发服务器允许读取仓库父目录（本地调试用）。
       fs: { allow: ['..'] },
       proxy: {
         // Connect 的标准路径。代理过去浏览器就不用管 CORS 了。

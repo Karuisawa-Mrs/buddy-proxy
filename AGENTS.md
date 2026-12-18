@@ -36,7 +36,7 @@ provider 表的每一行是**一个账号**，不是一个平台。平台是代�
 
 ## 生成物与检查
 
-- 碰了 `proto/**` 的人自己跑 `mise run proto`（生成两份：`lib/gen` 与面板的 `web/.gen`），跑不通不许交付。
+- 碰了 `proto/**` 的人自己跑 `mise run proto`（块级生成物只进面板 `web/.gen`；`ts-server/lib/gen` 是冻结的旧快照），跑不通不许交付。
 - 开发中只跑覆盖本次改动的那一组，分组与命令见 `CONVENTIONS.md` 的表格。
 - **提交前先 `mise run privacy`（0 命中），再跑全量 `mise run check`**：隐私扫描先过，因为它便宜，而且撞上就说明有真东西进来了，没必要为一个要重写的改动等六分钟门禁。不要手敲单条测试命令。
 

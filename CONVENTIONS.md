@@ -34,7 +34,7 @@
 | `mise run check:go` | Go 网关与宿主机插件运行时契约（`go vet ./...`、`go test ./...`，只跑合成插件） |
 | `mise run check:plugins` | 每个插件自己的真实运行时 e2e（`test:plugins`）、测试 SDK 冒烟、插件仓库边界检查（`plugins/**`） |
 
-改动 `proto/**` 时自己跑 `mise run proto`，两份生成物（`lib/gen` 与 `web/.gen`）都就位才算做完。
+改动 `proto/**` 时自己跑 `mise run proto`；TS 生成物直接输出到面板 `web/.gen/`（`ts-server/lib/gen` 是冻结的旧快照，不再更新）。
 改动了 `web/**` 里的用户可见文案或渲染条件时，`check:web` 不够：它只跑单测。文案在 e2e 里也有断言，跑一次 `mise run check:panel`（真浏览器，约三分钟），否则单测全绿、面板 e2e 红，主代理要重来一轮。
 
 你不提交，但也不要留下真实身份、凭据或内网地址 —— 主代理提交前会跑 `mise run privacy` 扫这些。
