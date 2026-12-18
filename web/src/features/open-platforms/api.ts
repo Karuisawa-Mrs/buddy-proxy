@@ -12,6 +12,7 @@ import {
   ListModelOverridesRequestSchema,
   ListPlatformKindsRequestSchema,
   ListPluginsRequestSchema,
+  SetPluginCheckinEnabledRequestSchema,
   SetPluginStateRequestSchema,
   ModelOverrideSchema,
   RefreshPlatformModelsRequestSchema,
@@ -73,6 +74,39 @@ export function useSetPluginState() {
   })
 }
 type PluginStateValue = (typeof PluginState)[keyof typeof PluginState]
+
+/**
+ * 开/关一个插件的签到。
+ *
+ * 只有带 BENEFITS 能力的插件才有这一格；关掉之后定时轮与「立即签到」都不再跑
+ * 这个插件的签到。服务端回 ok=false 时把那句原话当失败说给用户。
+ */
+export function useSetPluginCheckinEnabled() {
+  const client = useAdminClient()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: { pluginId: string; enabled: boolean }) => {
+      const result = await client.setPluginCheckinEnabled(
+        create(SetPluginCheckinEnabledRequestSchema, {
+          pluginId: input.pluginId,
+          enabled: input.enabled,
+        })
+      )
+      assertOk(result, i18n.t('quotaPlugins.checkinSetFailed'))
+      return result
+    },
+    onError: (error) => {
+      toast.error(describeErrorText(error, i18n.t))
+    },
+    onSuccess: (result) => {
+      toast.success(result.message || i18n.t('quotaPlugins.checkinSaved'))
+    },
+    onSettled: () => {
+      // 开关在插件那一行上（Plugin.checkinEnabled）：插件页那份要重取。
+      invalidateServerData(queryClient, 'plugins')
+    },
+  })
+}
 /** 平台类型的查询键。键本身在 `lib/query-keys.ts` 里。 */
 export const platformKindKeys = queryKeys.platformKinds
 

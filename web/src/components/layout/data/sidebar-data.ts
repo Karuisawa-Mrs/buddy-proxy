@@ -1,6 +1,5 @@
 import {
   Boxes,
-  CalendarCheck,
   CircleDollarSign,
   LayoutDashboard,
   Layers,
@@ -40,11 +39,6 @@ export const sidebarData: SidebarData = {
           title: 'shell.navQuotas',
           url: '/balance',
           icon: Wallet,
-        },
-        {
-          title: 'shell.navCheckin',
-          url: '/checkin',
-          icon: CalendarCheck,
         },
         {
           title: 'shell.navUsage',

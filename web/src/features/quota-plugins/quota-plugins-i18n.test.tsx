@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
+  ConfigItemSchema,
   ListConfigResponseSchema,
   ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
+  PluginCapability,
   PluginSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { QuotaPluginsPage } from '@/features/quota-plugins/index'
@@ -19,11 +21,14 @@ describe('插件列表（英文）', () => {
     localStorage.removeItem('agentfacade.lang')
   })
 
-  function client(plugins: ReturnType<typeof createPlugin>[]) {
+  function client(
+    plugins: ReturnType<typeof createPlugin>[],
+    items: ReturnType<typeof createItem>[] = []
+  ) {
     return mockAdminClient({
       ListPlugins: () => create(ListPluginsResponseSchema, { plugins }),
       ListUpstreams: () => create(ListUpstreamsResponseSchema, {}),
-      ListConfig: () => create(ListConfigResponseSchema, { items: [] }),
+      ListConfig: () => create(ListConfigResponseSchema, { items }),
     })
   }
 
@@ -33,6 +38,19 @@ describe('插件列表（英文）', () => {
       label: 'Demo Plugin',
       platforms: [],
       fields: [],
+      capabilities: [PluginCapability.BENEFITS],
+    })
+  }
+
+  function createItem() {
+    return create(ConfigItemSchema, {
+      key: 'DEMO_INTERVAL_MS',
+      label: 'Refresh interval',
+      value: '30000',
+      source: 'default',
+      description: '',
+      hasValue: true,
+      pluginId: 'demo',
     })
   }
 
@@ -49,11 +67,11 @@ describe('插件列表（英文）', () => {
     expect(screen.queryByText('插件列表')).not.toBeInTheDocument()
   })
 
-  it('插件来自服务端，展开动作与设置空状态是英文', async () => {
+  it('展开动作、设置齿轮与签到开关是英文', async () => {
     await setLang('en')
     const user = userEvent.setup({ delay: null })
     renderWithClient({
-      client: client([createPlugin()]),
+      client: client([createPlugin()], [createItem()]),
       children: <QuotaPluginsPage />,
     })
 
@@ -62,13 +80,25 @@ describe('插件列表（英文）', () => {
       name: 'Plugin Demo Plugin',
     })
     expect(within(item).getByText('Demo Plugin')).toBeInTheDocument()
+
+    const expand = within(item).getByRole('button', {
+      name: 'Expand Demo Plugin check-in',
+    })
+    expect(expand).toBeInTheDocument()
+
     await user.click(
       within(item).getByRole('button', {
-        name: 'Expand settings for Demo Plugin',
+        name: 'Demo Plugin plugin settings',
       })
     )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Demo Plugin plugin settings',
+    })
+    expect(within(dialog).getByText('Refresh interval')).toBeInTheDocument()
     expect(
-      within(item).getByText('This plugin has no settings')
+      within(dialog).getByRole('switch', {
+        name: 'Demo Plugin check-in switch',
+      })
     ).toBeInTheDocument()
   })
 })

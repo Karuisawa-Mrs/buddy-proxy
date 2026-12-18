@@ -7,7 +7,6 @@ type NavTitleKey =
   | 'shell.navPlatforms'
   | 'shell.navPlugins'
   | 'shell.navQuotas'
-  | 'shell.navCheckin'
   | 'shell.navUsage'
   | 'shell.navErrors'
   | 'shell.navModels'

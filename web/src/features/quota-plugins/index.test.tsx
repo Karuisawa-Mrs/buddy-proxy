@@ -4,7 +4,10 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
+  BenefitStatusSchema,
+  CheckinState,
   ConfigItemSchema,
+  GetBenefitStatusResponseSchema,
   ListConfigResponseSchema,
   ListPluginsResponseSchema,
   ListUpstreamsResponseSchema,
@@ -12,7 +15,9 @@ import {
   PluginPlatformSchema,
   PluginSchema,
   PluginState,
+  RunBenefitNowResponseSchema,
   SetConfigResponseSchema,
+  SetPluginCheckinEnabledResponseSchema,
   SetPluginStateResponseSchema,
   UpstreamSchema,
   UpstreamState,
@@ -41,6 +46,7 @@ function plugin(options: {
   state?: PluginState
   platformId?: string
   capabilities?: PluginCapability[]
+  checkinEnabled?: boolean
 }): Plugin {
   return create(PluginSchema, {
     id: options.id,
@@ -57,6 +63,7 @@ function plugin(options: {
         ]
       : [],
     fields: [],
+    checkinEnabled: options.checkinEnabled ?? false,
   })
 }
 
@@ -102,24 +109,89 @@ function configItem(
   })
 }
 
-function clientOf(options: {
+type Options = {
   plugins: Plugin[]
   upstreams?: Upstream[]
   items?: ConfigItem[]
+  pendingRestart?: boolean
+  benefits?: ReturnType<typeof benefit>[]
   onSetConfig?: (input: { key?: string; value?: string }) => void
-}) {
-  return mockAdminClient({
-    ListPlugins: () => create(ListPluginsResponseSchema, { plugins: options.plugins }),
+  onSetPluginState?: (input: { pluginId?: string; state?: PluginState }) => void
+  onSetCheckin?: (input: { pluginId?: string; enabled?: boolean }) => void
+  beforeSetCheckin?: (input: { pluginId?: string; enabled?: boolean }) => void
+}
+
+function benefit(
+  overrides: Partial<{
+    upstreamId: string
+    accountId: string
+    summary: string
+    checkinState: CheckinState
+  }> = {}
+) {
+  return create(BenefitStatusSchema, {
+    upstreamId: 'checkin-platform',
+    accountId: 'checkin-platform-acc-1',
+    summary: '今日已签到',
+    checkinState: CheckinState.SIGNED,
+    ...overrides,
+  })
+}
+
+function clientOf(options: Options) {
+  let pluginListCalls = 0
+  let checkinValue = false
+  const client = mockAdminClient({
+    ListPlugins: () => {
+      pluginListCalls += 1
+      return create(ListPluginsResponseSchema, {
+        plugins: options.plugins.map((entry) =>
+          entry.capabilities.includes(PluginCapability.BENEFITS)
+            ? create(PluginSchema, {
+                ...entry,
+                checkinEnabled:
+                  checkinValue || entry.checkinEnabled,
+              })
+            : entry
+        ),
+      })
+    },
     ListUpstreams: () =>
       create(ListUpstreamsResponseSchema, { upstreams: options.upstreams ?? [] }),
     ListConfig: () =>
-      create(ListConfigResponseSchema, { items: options.items ?? [] }),
+      create(ListConfigResponseSchema, {
+        items: options.items ?? [],
+        pendingRestart: options.pendingRestart ?? false,
+      }),
     SetConfig: (input) => {
       options.onSetConfig?.(input)
       return create(SetConfigResponseSchema, { ok: true, message: '已保存' })
     },
-    SetPluginState: () => create(SetPluginStateResponseSchema, { ok: true }),
+    SetPluginState: (input) => {
+      options.onSetPluginState?.(input)
+      return create(SetPluginStateResponseSchema, { ok: true })
+    },
+    GetBenefitStatus: () =>
+      create(GetBenefitStatusResponseSchema, {
+        benefits: options.benefits ?? [],
+      }),
+    RunBenefitNow: () =>
+      create(RunBenefitNowResponseSchema, { ok: true, lines: ['签到完成'] }),
+    SetPluginCheckinEnabled: (input) => {
+      options.onSetCheckin?.(input)
+      options.beforeSetCheckin?.(input)
+      checkinValue = Boolean(input.enabled)
+      return create(SetPluginCheckinEnabledResponseSchema, {
+        ok: true,
+        message: '已保存',
+        plugin: create(PluginSchema, {
+          id: input.pluginId,
+          checkinEnabled: checkinValue,
+        }),
+      })
+    },
   })
+  return { client, pluginListCalls: () => pluginListCalls }
 }
 
 describe('插件列表页', () => {
@@ -129,8 +201,8 @@ describe('插件列表页', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('一行一个插件：名字摆出来，每行一个开关', async () => {
-    const client = clientOf({
+  it('一行一个插件：名字摆出来，每行一个开关，没有签到页的入口', async () => {
+    const { client } = clientOf({
       plugins: [
         plugin({ id: 'qiniu', label: '七牛云资源包' }),
         plugin({ id: 'wallet', label: 'TokenRhythm 钱包', state: PluginState.OFF }),
@@ -150,10 +222,11 @@ describe('插件列表页', () => {
     expect(
       within(list).getByRole('switch', { name: 'TokenRhythm 钱包 的开关' })
     ).not.toBeChecked()
+    expect(screen.queryByText('签到')).toBeNull()
   })
 
   it('启用的插件匹配到有账号的平台时名字右边标「已生效」', async () => {
-    const client = clientOf({
+    const { client } = clientOf({
       plugins: [
         plugin({ id: 'qiniu', label: '七牛云资源包', platformId: 'my-qiniu' }),
         plugin({ id: 'lonely', label: '没账号的插件', platformId: 'no-account' }),
@@ -186,35 +259,66 @@ describe('插件列表页', () => {
     ).toBeNull()
   })
 
-  it('展开插件显示它的设置项，固定设置项不混进来，并且可以编辑保存', async () => {
+  it('插件开关仍然直接改 state', async () => {
+    const user = userEvent.setup({ delay: null })
+    const sent: { pluginId?: string; state?: PluginState }[] = []
+    const { client } = clientOf({
+      plugins: [plugin({ id: 'qiniu', label: '七牛云资源包' })],
+      onSetPluginState: (input) => sent.push(input),
+    })
+
+    renderWithClient({ client, children: <QuotaPluginsPage /> })
+
+    const toggle = await screen.findByRole('switch', {
+      name: '七牛云资源包 的开关',
+    })
+    await user.click(toggle)
+
+    await waitFor(() => {
+      expect(sent).toEqual([
+        expect.objectContaining({
+          pluginId: 'qiniu',
+          state: PluginState.OFF,
+        }),
+      ])
+    })
+  })
+
+  it('齿轮点开弹框：显示这个插件的设置项，固定设置项不混进来，保存走 SetConfig', async () => {
     const user = userEvent.setup({ delay: null })
     const sent: { key?: string; value?: string }[] = []
-    const client = clientOf({
+    const { client } = clientOf({
       plugins: [plugin({ id: 'qiniu', label: '七牛云资源包' })],
       items: [
         configItem('QINIU_INTERVAL_MS', '刷新间隔', 'qiniu', { value: '30000' }),
         configItem('REQUIRE_API_KEY', '是否开启 API KEY 验证', ''),
       ],
+      pendingRestart: true,
       onSetConfig: (input) => sent.push({ key: input.key, value: input.value }),
     })
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
-    const toggle = await screen.findByRole('button', {
-      name: '展开 七牛云资源包 的设置',
+    const row = await screen.findByRole('listitem', { name: '插件 七牛云资源包' })
+    // 设置不再摆在行里，行里也没有展开触发器。
+    expect(within(row).queryByText('刷新间隔')).toBeNull()
+    expect(
+      within(row).queryByRole('button', { name: '展开 七牛云资源包 的签到' })
+    ).toBeNull()
+
+    await user.click(
+      within(row).getByRole('button', { name: '七牛云资源包 的插件设置' })
+    )
+
+    const dialog = await screen.findByRole('dialog', {
+      name: '七牛云资源包 的插件设置',
     })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(toggle).toHaveAttribute('aria-controls', 'plugin-settings-qiniu')
-    expect(screen.queryByRole('region', { name: '插件 七牛云资源包' })).toBeNull()
-    await user.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    const region = screen.getByRole('region', { name: '插件 七牛云资源包' })
-    expect(region).toHaveAttribute('id', 'plugin-settings-qiniu')
+    expect(within(dialog).getByText('刷新间隔')).toBeInTheDocument()
+    expect(within(dialog).queryByText('是否开启 API KEY 验证')).toBeNull()
 
-    expect(await screen.findByText('刷新间隔')).toBeInTheDocument()
-    expect(screen.queryByText('是否开启 API KEY 验证')).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: '改' }))
+    await user.click(within(dialog).getByRole('button', { name: '改' }))
+    // 待重启提示照服务端那份 pendingRestart 说。
+    expect(screen.getByText('写入数据库后，重启才生效。')).toBeInTheDocument()
     const input = screen.getByLabelText('新值')
     await user.clear(input)
     await user.type(input, '60000')
@@ -225,48 +329,138 @@ describe('插件列表页', () => {
     })
   })
 
-  it('没有设置项的插件展开后写「插件无设置项」', async () => {
-    const user = userEvent.setup({ delay: null })
-    const client = clientOf({
+  it('没有设置项的非 benefits 插件不摆齿轮', async () => {
+    const { client } = clientOf({
       plugins: [plugin({ id: 'qiniu', label: '七牛云资源包' })],
       items: [configItem('REQUIRE_API_KEY', '是否开启 API KEY 验证', '')],
     })
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
-    await user.click(
-      await screen.findByRole('button', { name: '展开 七牛云资源包 的设置' })
-    )
-    expect(await screen.findByText('插件无设置项')).toBeInTheDocument()
+    const row = await screen.findByRole('listitem', { name: '插件 七牛云资源包' })
+    expect(
+      within(row).queryByRole('button', { name: '七牛云资源包 的插件设置' })
+    ).toBeNull()
   })
 
-  it('单开：展开另一个插件时前一个收起', async () => {
+  it('benefits 插件即使没有配置项也有齿轮：弹框里是签到开关', async () => {
     const user = userEvent.setup({ delay: null })
-    const client = clientOf({
+    const sent: { pluginId?: string; enabled?: boolean }[] = []
+    const { client, pluginListCalls } = clientOf({
       plugins: [
-        plugin({ id: 'qiniu', label: '七牛云资源包' }),
-        plugin({ id: 'wallet', label: 'TokenRhythm 钱包' }),
+        plugin({
+          id: 'checkin',
+          label: '签到插件',
+          capabilities: [PluginCapability.BENEFITS],
+          platformId: 'checkin-platform',
+          checkinEnabled: false,
+        }),
+      ],
+      upstreams: [platform('checkin-platform', 1, 'checkin')],
+      benefits: [benefit()],
+      onSetCheckin: (input) => sent.push(input),
+    })
+
+    renderWithClient({ client, children: <QuotaPluginsPage /> })
+
+    const row = await screen.findByRole('listitem', { name: '插件 签到插件' })
+    const gear = within(row).getByRole('button', { name: '签到插件 的插件设置' })
+    await user.click(gear)
+
+    const dialog = await screen.findByRole('dialog', {
+      name: '签到插件 的插件设置',
+    })
+    const checkinSwitch = within(dialog).getByRole('switch', {
+      name: '签到插件 的签到开关',
+    })
+    expect(checkinSwitch).not.toBeChecked()
+
+    await user.click(checkinSwitch)
+
+    await waitFor(() => {
+      expect(sent).toEqual([expect.objectContaining({ pluginId: 'checkin', enabled: true })])
+    })
+    // 改完插件那一行要重取（checkinEnabled 变了）。
+    await waitFor(() => {
+      expect(pluginListCalls()).toBeGreaterThan(1)
+    })
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole('switch', { name: '签到插件 的签到开关' })
+      ).toBeChecked()
+    })
+  })
+
+  it('benefits 插件展开显示这个插件名下平台的签到详情，别的平台不出现', async () => {
+    const user = userEvent.setup({ delay: null })
+    const { client } = clientOf({
+      plugins: [
+        plugin({
+          id: 'checkin',
+          label: '签到插件',
+          capabilities: [PluginCapability.BENEFITS],
+          platformId: 'checkin-platform',
+        }),
+      ],
+      upstreams: [
+        platform('checkin-platform', 1, 'checkin'),
+        platform('other-platform', 1, 'other'),
+      ],
+      benefits: [
+        benefit(),
+        benefit({
+          upstreamId: 'other-platform',
+          accountId: 'other-platform-acc-1',
+          summary: '别的平台也签了',
+        }),
       ],
     })
 
     renderWithClient({ client, children: <QuotaPluginsPage /> })
 
-    const first = await screen.findByRole('button', {
-      name: '展开 七牛云资源包 的设置',
+    const row = await screen.findByRole('listitem', { name: '插件 签到插件' })
+    const expand = within(row).getByRole('button', {
+      name: '展开 签到插件 的签到',
     })
-    const second = screen.getByRole('button', {
-      name: '展开 TokenRhythm 钱包 的设置',
-    })
-    await user.click(first)
-    expect(
-      screen.getByRole('region', { name: '插件 七牛云资源包' })
-    ).toBeInTheDocument()
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
 
-    await user.click(second)
-    expect(first).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('region', { name: '插件 七牛云资源包' })).toBeNull()
+    await user.click(expand)
+
+    const region = screen.getByRole('region', { name: '插件 签到插件' })
+    // 本插件的平台行在：状态、账号名与「立即签到」路径都在这一块里。
     expect(
-      screen.getByRole('region', { name: '插件 TokenRhythm 钱包' })
+      await within(region).findByRole('listitem', {
+        name: 'checkin-platform 签到行',
+      })
     ).toBeInTheDocument()
+    expect(within(region).getByText('今日已签到')).toBeInTheDocument()
+    expect(
+      within(region).getByRole('button', { name: '立即签到' })
+    ).toBeInTheDocument()
+    // 不归这个插件的平台不出现。
+    expect(
+      within(region).queryByRole('listitem', { name: 'other-platform 签到行' })
+    ).toBeNull()
+
+    await user.click(
+      within(region).getByRole('button', { name: 'checkin-platform 签到' })
+    )
+    expect(
+      within(region).getByText('checkin-platform-acc-1')
+    ).toBeInTheDocument()
+  })
+
+  it('非 benefits 插件没有展开触发器', async () => {
+    const { client } = clientOf({
+      plugins: [plugin({ id: 'qiniu', label: '七牛云资源包' })],
+    })
+
+    renderWithClient({ client, children: <QuotaPluginsPage /> })
+
+    const row = await screen.findByRole('listitem', { name: '插件 七牛云资源包' })
+    expect(
+      within(row).queryByRole('button', { name: /的签到$/ })
+    ).toBeNull()
+    expect(within(row).queryByRole('region')).toBeNull()
   })
 })
