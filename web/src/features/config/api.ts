@@ -2,8 +2,11 @@ import { create } from '@bufbuild/protobuf'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
+  GenerateGatewayAPIKeyRequestSchema,
+  GetGatewayAPIKeyRequestSchema,
   ListConfigRequestSchema,
   SetConfigRequestSchema,
+  SetGatewayAPIKeyRequestSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { useAdminClient } from '@/features/auth/client-provider'
 import { assertOk, describeErrorText } from '@/lib/errors'
@@ -52,6 +55,53 @@ export function useSetConfig() {
     onSettled: () => {
       // 配置项那一页，和总览里那几个跟配置有关的数。
       invalidateServerData(queryClient, 'config')
+    },
+  })
+}
+
+/** 网关前门的 API KEY。enabled 为假时（表格里没有 REQUIRE_API_KEY）不去请求。 */
+export function useGatewayApiKey(enabled = true) {
+  const client = useAdminClient()
+  return useQuery({
+    queryKey: queryKeys.config.gatewayApiKey,
+    enabled,
+    queryFn: () =>
+      client.getGatewayAPIKey(create(GetGatewayAPIKeyRequestSchema)),
+  })
+}
+
+/** 把 API KEY 写进网关。成功后失效配置那一摊（连同 API KEY 这一份）。 */
+export function useSetGatewayApiKey() {
+  const client = useAdminClient()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: { apiKey: string }) => {
+      const result = await client.setGatewayAPIKey(
+        create(SetGatewayAPIKeyRequestSchema, { apiKey: input.apiKey })
+      )
+      assertOk(result, i18n.t('configPage.apiKeySaveFailed'))
+      return result
+    },
+    onError: (error) => {
+      toast.error(describeErrorText(error, i18n.t))
+    },
+    onSuccess: () => {
+      toast.success(i18n.t('configPage.apiKeySaved'))
+    },
+    onSettled: () => {
+      invalidateServerData(queryClient, 'config')
+    },
+  })
+}
+
+/** 生成一个候选 API KEY；只回给弹框，不落库。 */
+export function useGenerateGatewayApiKey() {
+  const client = useAdminClient()
+  return useMutation({
+    mutationFn: () =>
+      client.generateGatewayAPIKey(create(GenerateGatewayAPIKeyRequestSchema)),
+    onError: (error) => {
+      toast.error(describeErrorText(error, i18n.t))
     },
   })
 }

@@ -31,7 +31,7 @@ describe('配置页的敏感项', () => {
         create(ListConfigResponseSchema, {
           items: [
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_SECRET_KEY',
               label: '是否开启 API KEY 验证',
               value: '***',
               source: 'database',
@@ -82,7 +82,7 @@ describe('配置页的敏感项', () => {
         create(ListConfigResponseSchema, {
           items: [
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_SECRET_KEY',
               label: '是否开启 API KEY 验证',
               value: '***',
               source: 'database',
@@ -124,7 +124,7 @@ describe('配置页的敏感项', () => {
         create(ListConfigResponseSchema, {
           items: [
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_SECRET_KEY',
               label: '是否开启 API KEY 验证',
               value: '',
               source: 'environment',
@@ -137,7 +137,7 @@ describe('配置页的敏感项', () => {
       SetConfig: () =>
         create(SetConfigResponseSchema, {
           ok: false,
-          message: '不认识的配置项：REQUIRE_API_KEY',
+          message: '不认识的配置项：OTHER_SECRET_KEY',
         }),
     })
 

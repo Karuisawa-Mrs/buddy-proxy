@@ -23,7 +23,7 @@ describe('配置页：被环境变量挡着的设置', () => {
           pendingRestart: true,
           items: [
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_ENV_FLAG',
               label: '是否开启 API KEY 验证',
               value: 'true',
               source: 'environment',
@@ -55,7 +55,7 @@ describe('配置页：被环境变量挡着的设置', () => {
           pendingRestart: false,
           items: [
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_ENV_FLAG',
               label: '是否开启 API KEY 验证',
               value: 'false',
               source: 'database',

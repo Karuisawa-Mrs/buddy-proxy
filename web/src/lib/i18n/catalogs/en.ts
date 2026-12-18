@@ -906,6 +906,25 @@ export const en: Record<keyof typeof zh, string> = {
   'configPage.group.general': 'General',
   'configPage.group.gateway': 'Gateway',
 
+  'configPage.apiKey': 'API KEY',
+  'configPage.apiKeyDescription':
+    'Callers send it in the Authorization: Bearer or x-api-key request header; with no key configured, turning on verification rejects every call',
+  'configPage.apiKeyConfigured': 'Configured',
+  'configPage.apiKeyFill': 'Set',
+  'configPage.apiKeyEdit': 'Change',
+  'configPage.apiKeyCopy': 'Copy API KEY',
+  'configPage.apiKeyCopied': 'API KEY copied',
+  'configPage.apiKeyCopyFailed': 'Copy failed',
+  'configPage.apiKeyWarning': 'No API KEY is configured; every call will be rejected',
+  'configPage.apiKeyDialogDescription':
+    'Callers put the key in a request header: Authorization: Bearer <API KEY> or x-api-key: <API KEY>',
+  'configPage.apiKeyGenerateHint':
+    'Generate only fills in a random value; the key is written to the gateway and takes effect only after you save',
+  'configPage.apiKeyGenerate': 'Generate',
+  'configPage.apiKeyEmpty': 'API KEY cannot be empty',
+  'configPage.apiKeySaved': 'API KEY saved',
+  'configPage.apiKeySaveFailed': 'Could not save API KEY',
+
   'quotaPlugins.title': 'Plugins',
   'quotaPlugins.description':
     'All plugins registered by the gateway. A plugin switched off is not called, and its platform rows are hidden on the platforms page.',

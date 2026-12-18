@@ -891,6 +891,24 @@ export const zh = {
   'configPage.group.general': '常规',
   'configPage.group.gateway': '网关',
 
+  'configPage.apiKey': 'API KEY',
+  'configPage.apiKeyDescription':
+    '调用方放在 Authorization: Bearer 或 x-api-key 请求头里；未配置时开启验证会挡住所有调用',
+  'configPage.apiKeyConfigured': '已配置',
+  'configPage.apiKeyFill': '填写',
+  'configPage.apiKeyEdit': '修改',
+  'configPage.apiKeyCopy': '复制 API KEY',
+  'configPage.apiKeyCopied': '已复制 API KEY',
+  'configPage.apiKeyCopyFailed': '复制失败',
+  'configPage.apiKeyWarning': '尚未配置 API KEY，所有调用都会被拒绝',
+  'configPage.apiKeyDialogDescription':
+    '调用方把 KEY 放进请求头：Authorization: Bearer <API KEY> 或 x-api-key: <API KEY>',
+  'configPage.apiKeyGenerateHint': '点击生成只填入随机值，点保存后才写入网关并生效',
+  'configPage.apiKeyGenerate': '生成',
+  'configPage.apiKeyEmpty': 'API KEY 不能为空',
+  'configPage.apiKeySaved': 'API KEY 已保存',
+  'configPage.apiKeySaveFailed': 'API KEY 保存失败',
+
   'quotaPlugins.title': '插件列表',
   'quotaPlugins.description':
     '服务端登记的全部插件：开关关掉的插件不被调用，它名下的平台行在平台页隐藏。',

@@ -3,12 +3,14 @@
 // 设置页的固定组与插件页的插件设置面板共用这一份，避免两处渲染与
 // 编辑纪律分叉（布尔词、毫秒换算、敏感项只写不读都只在这里）。
 
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { KeyRound, RotateCcw, Save } from 'lucide-react'
+import { Copy, KeyRound, RotateCcw, Save } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import {
   Dialog,
   DialogContent,
@@ -25,7 +27,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useSetConfig } from '@/features/config/api'
+import {
+  useGenerateGatewayApiKey,
+  useGatewayApiKey,
+  useSetConfig,
+  useSetGatewayApiKey,
+} from '@/features/config/api'
 import {
   ConfigValueField,
   validateDraft,
@@ -76,6 +83,13 @@ function hasValue(item: ConfigItem): boolean {
     return true
   }
   return Boolean(item.value) && item.value !== SECRET_MASK
+}
+
+/** 界面上只露前 4 后 4：完整 KEY 只在复制和写库时用。 */
+export function maskGatewayApiKey(key: string): string {
+  if (!key) return ''
+  if (key.length <= 8) return '•'.repeat(key.length)
+  return `${key.slice(0, 4)}${'•'.repeat(12)}${key.slice(-4)}`
 }
 
 /**
@@ -154,6 +168,19 @@ export function ConfigItemsTable({
   const { t, i18n } = useTranslation()
   const language = durationLanguage(i18n.language)
   const setConfig = useSetConfig()
+  const hasRequireApiKey = items.some(
+    (item) => item.key === 'REQUIRE_API_KEY'
+  )
+  const gatewayKey = useGatewayApiKey(hasRequireApiKey)
+  const setGatewayKey = useSetGatewayApiKey()
+  const generateGatewayKey = useGenerateGatewayApiKey()
+  const apiKey = gatewayKey.data?.apiKey?.trim() ?? ''
+  const apiKeyConfigured = apiKey !== ''
+  const [apiDialogOpen, setApiDialogOpen] = useState(false)
+  const [apiDraft, setApiDraft] = useState('')
+  const [apiProblem, setApiProblem] = useState<string | null>(null)
+  const [apiBusy, setApiBusy] = useState(false)
+  const [enableAfterApiKey, setEnableAfterApiKey] = useState(false)
   const [editing, setEditing] = useState<EditingItem | null>(null)
   const [draft, setDraft] = useState('')
   const [problem, setProblem] = useState<ValueProblem | null>(null)
@@ -177,8 +204,159 @@ export function ConfigItemsTable({
     }
   }
 
+  const closeApiDialog = () => {
+    setApiDialogOpen(false)
+    setApiProblem(null)
+    setEnableAfterApiKey(false)
+  }
+
+  const openApiDialog = (enableAfterSave: boolean) => {
+    setApiDraft('')
+    setApiProblem(null)
+    setEnableAfterApiKey(enableAfterSave)
+    setApiDialogOpen(true)
+  }
+
+  const saveApiKey = async () => {
+    const value = apiDraft.trim()
+    if (!value) {
+      setApiProblem(t('configPage.apiKeyEmpty'))
+      return
+    }
+    setApiProblem(null)
+    setApiBusy(true)
+    try {
+      await setGatewayKey.mutateAsync({ apiKey: value })
+      const enable = enableAfterApiKey
+      setApiDialogOpen(false)
+      setApiProblem(null)
+      setEnableAfterApiKey(false)
+      if (enable) {
+        await setConfig.mutateAsync({
+          key: 'REQUIRE_API_KEY',
+          value: 'true',
+          clear: false,
+        })
+      }
+    } catch {
+      // 错误 toast 已在 api 层报过；弹框留着，用户改完还能再存。
+    } finally {
+      setApiBusy(false)
+    }
+  }
+
+  const generateApiKey = async () => {
+    try {
+      const result = await generateGatewayKey.mutateAsync()
+      setApiDraft(result.apiKey)
+      setApiProblem(null)
+    } catch {
+      // api 层已报错。
+    }
+  }
+
+  const copyApiKey = async () => {
+    if (!apiKey) return
+    try {
+      await navigator.clipboard.writeText(apiKey)
+      toast.success(t('configPage.apiKeyCopied'))
+    } catch {
+      toast.error(t('configPage.apiKeyCopyFailed'))
+    }
+  }
+
+  const onRequireApiKeyChange = (next: boolean) => {
+    if (!next) {
+      void setConfig
+        .mutateAsync({ key: 'REQUIRE_API_KEY', value: 'false', clear: false })
+        .catch(() => {})
+      return
+    }
+    if (apiKeyConfigured) {
+      void setConfig
+        .mutateAsync({ key: 'REQUIRE_API_KEY', value: 'true', clear: false })
+        .catch(() => {})
+      return
+    }
+    openApiDialog(true)
+  }
+
+  const renderApiKeyRow = (requireItem: ConfigItem) => {
+    const warn = requireItem.value === 'true' && !apiKeyConfigured
+    return (
+      <TableRow key={`${requireItem.key}:api-key`}>
+        <TableCell>
+          <div className='grid gap-0.5'>
+            <span className='font-medium'>{t('configPage.apiKey')}</span>
+            <span className='text-xs text-muted-foreground'>
+              {t('configPage.apiKeyDescription')}
+            </span>
+            {gatewayKey.isSuccess && warn ? (
+              <span className='text-xs text-amber-600 dark:text-amber-400'>
+                {t('configPage.apiKeyWarning')}
+              </span>
+            ) : null}
+          </div>
+        </TableCell>
+        <TableCell>
+          {gatewayKey.isSuccess ? (
+            apiKeyConfigured ? (
+              <div className='flex items-center gap-2'>
+                <span className='font-mono text-xs'>
+                  {maskGatewayApiKey(apiKey)}
+                </span>
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  aria-label={t('configPage.apiKeyCopy')}
+                  title={t('configPage.apiKeyCopy')}
+                  onClick={() => void copyApiKey()}
+                >
+                  <Copy />
+                </Button>
+              </div>
+            ) : (
+              <span className='text-xs'>{t('configPage.notSet')}</span>
+            )
+          ) : gatewayKey.isPending ? (
+            <span className='text-xs'>…</span>
+          ) : (
+            <span className='text-xs'>—</span>
+          )}
+        </TableCell>
+        <TableCell>
+          {gatewayKey.isSuccess ? (
+            <Badge variant='outline'>
+              {t(
+                apiKeyConfigured
+                  ? 'configPage.apiKeyConfigured'
+                  : 'configPage.notSet'
+              )}
+            </Badge>
+          ) : (
+            <Badge variant='outline'>{t('configPage.unknown')}</Badge>
+          )}
+        </TableCell>
+        <TableCell className='text-right'>
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => openApiDialog(false)}
+          >
+            {t(
+              apiKeyConfigured
+                ? 'configPage.apiKeyEdit'
+                : 'configPage.apiKeyFill'
+            )}
+          </Button>
+        </TableCell>
+      </TableRow>
+    )
+  }
+
   const renderItemRow = (item: ConfigItem) => (
-    <TableRow key={item.key}>
+    <Fragment key={item.key}>
+      <TableRow key={item.key}>
       <TableCell>
         <div className='grid gap-0.5'>
           <span className='font-medium' title={item.key}>
@@ -239,45 +417,56 @@ export function ConfigItemsTable({
         </Badge>
       </TableCell>
       <TableCell className='text-right'>
-        <div className='flex justify-end gap-2'>
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={() => {
-              setEditing({
-                key: item.key,
-                title: itemTitle(item) || t('configPage.unknown'),
-                description: item.description,
-                secret: item.secret,
-                kind: item.kind,
-                unit: item.unit,
-                hasMin: item.hasMin,
-                minValue: item.minValue,
-                hasMax: item.hasMax,
-                maxValue: item.maxValue,
-              })
-              setDraft(initialDraft(item))
-              setProblem(null)
-            }}
-          >
-            <Save />
-            {t('configPage.edit')}
-          </Button>
-          {item.source === 'database' ||
-          (item.overrideValue && item.overrideValue !== '') ? (
+        {item.key === 'REQUIRE_API_KEY' ? (
+          <Switch
+            checked={item.value === 'true'}
+            disabled={setConfig.isPending}
+            aria-label={itemTitle(item) || item.key}
+            onCheckedChange={onRequireApiKeyChange}
+          />
+        ) : (
+          <div className='flex justify-end gap-2'>
             <Button
-              variant='ghost'
+              variant='outline'
               size='sm'
-              disabled={busy}
-              onClick={() => void save(item.key, '', true)}
+              onClick={() => {
+                setEditing({
+                  key: item.key,
+                  title: itemTitle(item) || t('configPage.unknown'),
+                  description: item.description,
+                  secret: item.secret,
+                  kind: item.kind,
+                  unit: item.unit,
+                  hasMin: item.hasMin,
+                  minValue: item.minValue,
+                  hasMax: item.hasMax,
+                  maxValue: item.maxValue,
+                })
+                setDraft(initialDraft(item))
+                setProblem(null)
+              }}
             >
-              <RotateCcw />
-              {t('configPage.reset')}
+              <Save />
+              {t('configPage.edit')}
             </Button>
-          ) : null}
-        </div>
+            {item.source === 'database' ||
+            (item.overrideValue && item.overrideValue !== '') ? (
+              <Button
+                variant='ghost'
+                size='sm'
+                disabled={busy}
+                onClick={() => void save(item.key, '', true)}
+              >
+                <RotateCcw />
+                {t('configPage.reset')}
+              </Button>
+            ) : null}
+          </div>
+        )}
       </TableCell>
-    </TableRow>
+      </TableRow>
+      {item.key === 'REQUIRE_API_KEY' ? renderApiKeyRow(item) : null}
+    </Fragment>
   )
 
   return (
@@ -356,6 +545,63 @@ export function ConfigItemsTable({
                 void save(editing.key, toWireValue(editing, draft), false)
               }}
             >
+              {t('configPage.save')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={apiDialogOpen}
+        onOpenChange={(open) => {
+          if (!open) closeApiDialog()
+          else setApiDialogOpen(true)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('configPage.apiKey')}</DialogTitle>
+            <DialogDescription>
+              {t('configPage.apiKeyDialogDescription')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className='grid gap-2'>
+            <div className='flex gap-2'>
+              <Input
+                aria-label={t('configPage.apiKey')}
+                aria-invalid={apiProblem ? 'true' : undefined}
+                className='font-mono text-sm'
+                value={apiDraft}
+                onChange={(event) => {
+                  setApiDraft(event.target.value)
+                  setApiProblem(null)
+                }}
+              />
+              <Button
+                type='button'
+                variant='outline'
+                disabled={generateGatewayKey.isPending || apiBusy}
+                onClick={() => void generateApiKey()}
+              >
+                {t('configPage.apiKeyGenerate')}
+              </Button>
+            </div>
+            {apiProblem ? (
+              <p className='text-sm text-destructive'>{apiProblem}</p>
+            ) : null}
+            <p className='text-xs text-muted-foreground'>
+              {t('configPage.apiKeyGenerateHint')}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button
+              variant='outline'
+              disabled={apiBusy}
+              onClick={closeApiDialog}
+            >
+              {t('configPage.cancel')}
+            </Button>
+            <Button disabled={apiBusy} onClick={() => void saveApiKey()}>
               {t('configPage.save')}
             </Button>
           </DialogFooter>

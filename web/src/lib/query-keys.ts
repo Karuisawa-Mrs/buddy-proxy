@@ -76,6 +76,8 @@ export const queryKeys = {
   /** 配置项。 */
   config: {
     all: ['config'] as const,
+    /** 网关前门的 API KEY：与配置项分开一份，但归在配置这摊前缀下一起失效。 */
+    gatewayApiKey: ['config', 'gateway-api-key'] as const,
   },
   /** 上游拒绝的统计：按时间窗一份（分组表与按归类的合计在同一份答复里）。 */
   upstreamErrors: {

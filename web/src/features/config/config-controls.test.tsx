@@ -126,7 +126,7 @@ describe('配置页按契约渲染控件', () => {
         create(ListConfigResponseSchema, {
           items: [
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_BOOLEAN_FLAG',
               label: '是否开启 API KEY 验证',
               value: 'true',
               fallback: 'false',
@@ -182,7 +182,7 @@ describe('配置页按契约渲染控件', () => {
               kind: ConfigKind.BOOLEAN,
             }),
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_BOOLEAN_FLAG',
               label: '是否开启 API KEY 验证',
               value: 'false',
               fallback: 'false',
@@ -296,7 +296,7 @@ describe('配置页按契约渲染控件', () => {
         create(ListConfigResponseSchema, {
           items: [
             create(ConfigItemSchema, {
-              key: 'REQUIRE_API_KEY',
+              key: 'OTHER_BOOLEAN_FLAG',
               label: '是否开启 API KEY 验证',
               value: 'yes',
               fallback: 'false',
