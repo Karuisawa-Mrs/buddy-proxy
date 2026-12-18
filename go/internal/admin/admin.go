@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -299,10 +300,17 @@ func (s *service) ListUpstreams(
 	// 额度面不看推理方言（kind）：kind=responses / anthropic 的行只要地址
 	// 命中插件声明照样填额度结论；插件注册的平台行跳过——它们没有额度接口，
 	// 额度面留零。
+	nowMs := time.Now().UnixMilli()
 	cooldowns := map[string]store.CooldownRow{}
 	if bst != nil {
 		if rows, err := bst.Cooldowns(ctx); err == nil {
-			cooldowns = rows
+			for id, cd := range rows {
+				// Cooldown expiry is lazy (TS coolingAccounts): a row past
+				// untilMs is no longer a cooldown nor a recovery candidate.
+				if cd.UntilMs > nowMs {
+					cooldowns[id] = cd
+				}
+			}
 		}
 	}
 	for _, up := range out.Upstreams {
@@ -330,6 +338,14 @@ func (s *service) ListUpstreams(
 			}
 		}
 		up.State = upstreamStateOfAccounts(ctx, bst, accountsByPlatform[up.Id], credsByID, cooldowns)
+		cooling := platformCoolingOf(ctx, bst, accountsByPlatform[up.Id], cooldowns, nowMs)
+		up.CooldownUntilMs = cooling.CooldownUntilMs
+		up.CooldownReason = cooling.CooldownReason
+		up.RecoversAtMs = cooling.RecoversAtMs
+		up.EnabledAccounts = cooling.EnabledAccounts
+		up.CoolingAccounts = cooling.CoolingAccounts
+		up.ExhaustedAccounts = cooling.ExhaustedAccounts
+		up.CreditsRecoverAtMs = cooling.CreditsRecoverAtMs
 	}
 	return connect.NewResponse(out), nil
 }
@@ -407,4 +423,106 @@ func upstreamStateOfAccounts(
 		return adminv1.UpstreamState_UPSTREAM_STATE_COOLING
 	}
 	return adminv1.UpstreamState_UPSTREAM_STATE_READY
+}
+
+// platformCoolingSummary carries the platform-level recovery facts the panel
+// reads (TS platformCooling in lib/admin/upstream-state.ts).
+type platformCoolingSummary struct {
+	CooldownUntilMs    int64
+	CooldownReason     string
+	RecoversAtMs       int64
+	EnabledAccounts    int32
+	CoolingAccounts    int32
+	ExhaustedAccounts  int32
+	CreditsRecoverAtMs int64
+}
+
+// platformCoolingOf derives the platform-level cooling/recovery facts from the
+// same account rows, quota probes and active cooldowns the state judgement
+// uses. It mirrors TS platformCooling:
+//
+//   - cooldownUntilMs is the earliest active cooldown across all accounts
+//     (enabled or not), with its reason; 0 when none is active;
+//   - counts cover enabled accounts only;
+//   - an exhausted account's credit recovery is the plugin's recoverAt first,
+//     else the latest spent tokenPlan window resetsAt (both > now), never the
+//     cooldown table; creditsRecoverAtMs is the earliest such moment, 0 unknown;
+//   - recoversAtMs is the earliest recovery candidate across enabled unusable
+//     accounts (cooldown end / credit recovery), and 0 when any enabled
+//     account can serve now or no candidate exists.
+func platformCoolingOf(
+	ctx context.Context,
+	bst benefitsStore,
+	rows []store.ProviderRow,
+	cooldowns map[string]store.CooldownRow,
+	nowMs int64,
+) platformCoolingSummary {
+	var out platformCoolingSummary
+	for _, row := range rows {
+		cd, ok := cooldowns[row.ID]
+		if !ok || cd.UntilMs <= nowMs {
+			continue
+		}
+		if out.CooldownUntilMs == 0 || cd.UntilMs < out.CooldownUntilMs {
+			out.CooldownUntilMs = cd.UntilMs
+			out.CooldownReason = cd.Reason
+		}
+	}
+
+	canServeNow := false
+	foundRecovery := false
+	for _, row := range rows {
+		if !row.Enabled {
+			continue
+		}
+		out.EnabledAccounts++
+		var probe *quotaProbeRow
+		if bst != nil {
+			probe = quotaProbeOf(ctx, bst, row.ID)
+		}
+		exhausted := quotaExhausted(probe)
+		cd, cooling := cooldowns[row.ID]
+		cooling = cooling && cd.UntilMs > nowMs
+		if cooling {
+			out.CoolingAccounts++
+		}
+
+		var creditEndsAt int64
+		if exhausted {
+			// Plugin moment first, then latest spent tokenPlan window; the
+			// cooldown table is deliberately not a credit-recovery candidate.
+			creditEndsAt = accountRecoveryAtMs(row.ID, probe, nil, nowMs)
+			out.ExhaustedAccounts++
+			if creditEndsAt > 0 && (out.CreditsRecoverAtMs == 0 || creditEndsAt < out.CreditsRecoverAtMs) {
+				out.CreditsRecoverAtMs = creditEndsAt
+			}
+		}
+
+		var candidates []int64
+		if cooling {
+			candidates = append(candidates, cd.UntilMs)
+		}
+		if creditEndsAt > 0 {
+			candidates = append(candidates, creditEndsAt)
+		}
+		if len(candidates) == 0 {
+			if exhausted {
+				// Exhausted with no known recovery: unusable, but not a
+				// recoverable candidate and certainly not usable now.
+				continue
+			}
+			canServeNow = true
+			continue
+		}
+		for _, at := range candidates {
+			if !foundRecovery || at < out.RecoversAtMs {
+				out.RecoversAtMs = at
+				foundRecovery = true
+			}
+		}
+	}
+	if canServeNow {
+		out.RecoversAtMs = 0
+	}
+	return out
 }
