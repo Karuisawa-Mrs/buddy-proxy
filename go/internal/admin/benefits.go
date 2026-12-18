@@ -261,7 +261,9 @@ func (s *service) runOneBenefit(ctx context.Context, row store.ProviderRow) bene
 // and the periodic benefits step (TS runOnce): every enabled
 // benefits-bearing account through its plugin benefits hook, outcomes
 // recorded into lastRun. BENEFITS_DISABLED (env > DB > fallback via
-// resolveSetting) short-circuits to an empty round. Returns an error
+// resolveSetting) short-circuits to an empty round; a plugin switched off
+// through PLUGIN_CHECKIN:<id> contributes no accounts while other benefits
+// plugins keep running. Returns an error
 // only when the provider list cannot be read — per-account failures
 // ride the outcomes (TS runBenefits per-account catch).
 func (s *service) runBenefitsRound(ctx context.Context) error {
@@ -282,6 +284,12 @@ func (s *service) runBenefitsRound(ctx context.Context) error {
 	outcomes := []benefitOutcome{}
 	for _, row := range rows {
 		if !row.Enabled || !s.platformHasBenefits(row) {
+			continue
+		}
+		// 每个插件自己的签到开关（PLUGIN_CHECKIN:<id>，缺省 true）：关闭
+		// 的插件名下账号不跑 benefits 钩子，别的 benefits 插件照跑。
+		if pluginID := resolvePluginID(s.deps.Plugins, row, s.kindWordOfRow(row)); pluginID != "" &&
+			!pluginCheckinEnabledOf(ctx, st, pluginID) {
 			continue
 		}
 		outcomes = append(outcomes, s.runOneBenefit(ctx, row))

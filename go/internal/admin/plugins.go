@@ -35,6 +35,9 @@ type pluginStore interface {
 	ClaimPlatformPlugin(ctx context.Context, platformID, pluginID string) error
 	SetPlatformPluginIDs(ctx context.Context, platformID string, pluginIDs []string) error
 	DeletePluginRow(ctx context.Context, id string) error
+	// 签到开关的持久面：PLUGIN_CHECKIN:<pluginID> 一行 "true"/"false"。
+	GetConfigValue(ctx context.Context, key string) (string, bool, error)
+	SetConfigValue(ctx context.Context, key, value string) error
 }
 
 func (s *service) pluginStoreOf() pluginStore {
@@ -43,6 +46,39 @@ func (s *service) pluginStoreOf() pluginStore {
 		return nil
 	}
 	return st
+}
+
+// pluginCheckinConfigKeyPrefix namespaces the per-plugin check-in switch in
+// the config table: PLUGIN_CHECKIN:<pluginID> holds "true" or "false".
+const pluginCheckinConfigKeyPrefix = "PLUGIN_CHECKIN:"
+
+func pluginCheckinConfigKey(pluginID string) string {
+	return pluginCheckinConfigKeyPrefix + pluginID
+}
+
+// configValueReader is the config-table read face the switch needs;
+// *store.Store satisfies it. Kept narrow so the benefits round can use it
+// without widening its own store interface.
+type configValueReader interface {
+	GetConfigValue(ctx context.Context, key string) (string, bool, error)
+}
+
+// pluginCheckinEnabledOf reads one plugin's persisted switch. Missing row,
+// unreadable store, or an unparseable value all mean enabled: check-in is on
+// by default and only an explicit "false" turns it off.
+func pluginCheckinEnabledOf(ctx context.Context, st any, pluginID string) bool {
+	r, ok := st.(configValueReader)
+	if !ok || pluginID == "" {
+		return true
+	}
+	raw, found, err := r.GetConfigValue(ctx, pluginCheckinConfigKey(pluginID))
+	if err != nil || !found {
+		return true
+	}
+	if b, ok := parseBoolValue(raw); ok {
+		return b
+	}
+	return true
 }
 
 // capabilityToProto maps one normalized pluginrt capability onto the
@@ -86,10 +122,12 @@ func pluginStateToProto(w string) adminv1.PluginState {
 // pluginToProto assembles one Plugin message: the table row is the
 // state truth; label/capabilities/fields come from the Host's compiled
 // manifest face; platforms are computed live from platform.plugin_ids.
-func (s *service) pluginToProto(row store.PluginRow, platforms []store.PlatformRow) *adminv1.Plugin {
+func (s *service) pluginToProto(ctx context.Context, row store.PluginRow, platforms []store.PlatformRow) *adminv1.Plugin {
 	p := &adminv1.Plugin{
 		Id:    row.ID,
 		State: pluginStateToProto(row.State),
+		// 签到开关按 config 表的持久值现算（缺省 true，重启仍生效）。
+		CheckinEnabled: pluginCheckinEnabledOf(ctx, s.deps.Providers, row.ID),
 	}
 	label := row.ID
 	if s.deps.Plugins != nil {
@@ -170,7 +208,7 @@ func (s *service) ListPlugins(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	for _, row := range rows {
-		out.Plugins = append(out.Plugins, s.pluginToProto(row, platforms))
+		out.Plugins = append(out.Plugins, s.pluginToProto(ctx, row, platforms))
 	}
 	return connect.NewResponse(out), nil
 }
@@ -280,7 +318,7 @@ func (s *service) SetPluginState(
 				return connect.NewResponse(&adminv1.SetPluginStateResponse{
 					Ok:      false,
 					Message: err.Error(),
-					Plugin:  s.pluginToProto(row, nil),
+					Plugin:  s.pluginToProto(ctx, row, nil),
 				}), nil
 			}
 		}
@@ -289,7 +327,7 @@ func (s *service) SetPluginState(
 				return connect.NewResponse(&adminv1.SetPluginStateResponse{
 					Ok:      false,
 					Message: err.Error(),
-					Plugin:  s.pluginToProto(row, nil),
+					Plugin:  s.pluginToProto(ctx, row, nil),
 				}), nil
 			}
 		}
@@ -304,7 +342,7 @@ func (s *service) SetPluginState(
 			return connect.NewResponse(&adminv1.SetPluginStateResponse{
 				Ok:      false,
 				Message: err.Error(),
-				Plugin:  s.pluginToProto(row, nil),
+				Plugin:  s.pluginToProto(ctx, row, nil),
 			}), nil
 		}
 	case adminv1.PluginState_PLUGIN_STATE_OFF:
@@ -321,12 +359,89 @@ func (s *service) SetPluginState(
 		return connect.NewResponse(&adminv1.SetPluginStateResponse{
 			Ok:      false,
 			Message: fmt.Sprintf("state %v is not a switch target (only ACTIVE/OFF)", target),
-			Plugin:  s.pluginToProto(row, nil),
+			Plugin:  s.pluginToProto(ctx, row, nil),
 		}), nil
 	}
 	platforms, _ := st.ListPlatforms(ctx)
 	return connect.NewResponse(&adminv1.SetPluginStateResponse{
 		Ok:     true,
-		Plugin: s.pluginToProto(row, platforms),
+		Plugin: s.pluginToProto(ctx, row, platforms),
+	}), nil
+}
+
+// pluginHasBenefitsCapability reports whether the loaded plugin exports the
+// benefits hook, and whether the host could answer at all. unknown=false means
+// the host is not wired or has no compile result for the id (the caller cannot
+// gate on it), true means the capability set was readable.
+func (s *service) pluginHasBenefitsCapability(id string) (has, known bool) {
+	if s.deps.Plugins == nil || id == "" {
+		return false, false
+	}
+	caps := s.deps.Plugins.CapabilitiesOf(id)
+	if len(caps) == 0 {
+		return false, false
+	}
+	for _, c := range caps {
+		if c == pluginrt.CapBenefits {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// SetPluginCheckinEnabled is the per-plugin check-in switch (problem.md:
+// 签到移到插件页、有签到功能的插件要有是否开启签到的选项). The switch is
+// persisted per plugin in the config table (PLUGIN_CHECKIN:<pluginID>) so a
+// restart keeps it; the periodic round and RunBenefitNow both read it before
+// dispatching an account's benefits hook.
+//
+// Only a registered plugin that really exports the benefits hook is accepted:
+// toggling a forward/quota-only plugin would be a switch that does nothing.
+// When the host cannot report capabilities (not wired, or no compile result
+// for the id), the row's existence is the only check — never a fabricated
+// rejection.
+func (s *service) SetPluginCheckinEnabled(
+	ctx context.Context,
+	req *connect.Request[adminv1.SetPluginCheckinEnabledRequest],
+) (*connect.Response[adminv1.SetPluginCheckinEnabledResponse], error) {
+	st := s.pluginStoreOf()
+	if st == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: plugin write face not wired"))
+	}
+	id := strings.TrimSpace(req.Msg.GetPluginId())
+	if id == "" {
+		return connect.NewResponse(&adminv1.SetPluginCheckinEnabledResponse{
+			Ok:      false,
+			Message: "plugin id is empty",
+		}), nil
+	}
+	row, found, err := st.GetPluginRow(ctx, id)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if !found {
+		return connect.NewResponse(&adminv1.SetPluginCheckinEnabledResponse{
+			Ok:      false,
+			Message: fmt.Sprintf("plugin %s is not registered", id),
+		}), nil
+	}
+	if has, known := s.pluginHasBenefitsCapability(id); known && !has {
+		return connect.NewResponse(&adminv1.SetPluginCheckinEnabledResponse{
+			Ok:      false,
+			Message: fmt.Sprintf("plugin %s has no BENEFITS capability; the check-in switch does not apply", id),
+			Plugin:  s.pluginToProto(ctx, row, nil),
+		}), nil
+	}
+	value := "true"
+	if !req.Msg.GetEnabled() {
+		value = "false"
+	}
+	if err := st.SetConfigValue(ctx, pluginCheckinConfigKey(id), value); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	platforms, _ := st.ListPlatforms(ctx)
+	return connect.NewResponse(&adminv1.SetPluginCheckinEnabledResponse{
+		Ok:     true,
+		Plugin: s.pluginToProto(ctx, row, platforms),
 	}), nil
 }

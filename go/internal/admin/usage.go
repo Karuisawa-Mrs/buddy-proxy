@@ -506,6 +506,11 @@ func (s *service) ListUpstreamErrors(
 	if limit > upstreamErrorLimitMax {
 		limit = upstreamErrorLimitMax
 	}
+	statusFilter := int64(req.Msg.GetUpstreamStatus())
+	if statusFilter < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			errors.New("upstream_status must be >= 0"))
+	}
 	since := windowSinceMs(req.Msg.GetWindow())
 	// 0 = all groups: total/by_status cover the whole window, pagination is
 	// applied only after aggregation.
@@ -514,7 +519,6 @@ func (s *service) ListUpstreamErrors(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	all := mergeUpstreamErrorRows(rows)
-	total := int64(len(all))
 
 	statusCounts := map[int64]int64{}
 	for _, r := range all {
@@ -533,16 +537,29 @@ func (s *service) ListUpstreamErrors(
 		return byStatus[i].UpstreamStatus < byStatus[j].UpstreamStatus
 	})
 
+	// total 与分页都作用在筛选后的列表上；上面的 by_status 仍统计整个
+	// 时间窗的全部错误（不因筛选或分页变化）。
+	paged := all
+	if statusFilter != 0 {
+		paged = make([]store.UpstreamErrorGroupRow, 0, len(all))
+		for _, r := range all {
+			if r.UpstreamStatus == statusFilter {
+				paged = append(paged, r)
+			}
+		}
+	}
+	total := int64(len(paged))
+
 	start := int(offset)
-	if start > len(all) {
-		start = len(all)
+	if start > len(paged) {
+		start = len(paged)
 	}
 	end := start + int(limit)
-	if end > len(all) {
-		end = len(all)
+	if end > len(paged) {
+		end = len(paged)
 	}
 	groups := []*adminv1.UpstreamErrorGroup{}
-	for _, r := range all[start:end] {
+	for _, r := range paged[start:end] {
 		groups = append(groups, &adminv1.UpstreamErrorGroup{
 			UpstreamId: r.UpstreamID, Model: r.Model,
 			UpstreamStatus: int32(r.UpstreamStatus), Message: r.Message,

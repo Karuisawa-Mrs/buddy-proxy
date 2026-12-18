@@ -110,6 +110,9 @@ const (
 	// AdminServiceSetPluginStateProcedure is the fully-qualified name of the AdminService's
 	// SetPluginState RPC.
 	AdminServiceSetPluginStateProcedure = "/agentfacade.admin.v1.AdminService/SetPluginState"
+	// AdminServiceSetPluginCheckinEnabledProcedure is the fully-qualified name of the AdminService's
+	// SetPluginCheckinEnabled RPC.
+	AdminServiceSetPluginCheckinEnabledProcedure = "/agentfacade.admin.v1.AdminService/SetPluginCheckinEnabled"
 	// AdminServiceListPlatformKindsProcedure is the fully-qualified name of the AdminService's
 	// ListPlatformKinds RPC.
 	AdminServiceListPlatformKindsProcedure = "/agentfacade.admin.v1.AdminService/ListPlatformKinds"
@@ -208,6 +211,8 @@ type AdminServiceClient interface {
 	RefreshPlatformModels(context.Context, *connect.Request[v1.RefreshPlatformModelsRequest]) (*connect.Response[v1.RefreshPlatformModelsResponse], error)
 	ListPlugins(context.Context, *connect.Request[v1.ListPluginsRequest]) (*connect.Response[v1.ListPluginsResponse], error)
 	SetPluginState(context.Context, *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error)
+	// 每个插件自己的签到开关（PLUGIN_CHECKIN:<pluginID> 配置行）。
+	SetPluginCheckinEnabled(context.Context, *connect.Request[v1.SetPluginCheckinEnabledRequest]) (*connect.Response[v1.SetPluginCheckinEnabledResponse], error)
 	// 建平台时的「用哪一类适配器」下拉。
 	ListPlatformKinds(context.Context, *connect.Request[v1.ListPlatformKindsRequest]) (*connect.Response[v1.ListPlatformKindsResponse], error)
 	// 人给模型写的元数据。平台一级一份，模板平台与开放平台共用。
@@ -393,6 +398,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("SetPluginState")),
 			connect.WithClientOptions(opts...),
 		),
+		setPluginCheckinEnabled: connect.NewClient[v1.SetPluginCheckinEnabledRequest, v1.SetPluginCheckinEnabledResponse](
+			httpClient,
+			baseURL+AdminServiceSetPluginCheckinEnabledProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetPluginCheckinEnabled")),
+			connect.WithClientOptions(opts...),
+		),
 		listPlatformKinds: connect.NewClient[v1.ListPlatformKindsRequest, v1.ListPlatformKindsResponse](
 			httpClient,
 			baseURL+AdminServiceListPlatformKindsProcedure,
@@ -536,53 +547,54 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 
 // adminServiceClient implements AdminServiceClient.
 type adminServiceClient struct {
-	getSystemStatus       *connect.Client[v1.GetSystemStatusRequest, v1.GetSystemStatusResponse]
-	restartSystem         *connect.Client[v1.RestartSystemRequest, v1.RestartSystemResponse]
-	listUpstreams         *connect.Client[v1.ListUpstreamsRequest, v1.ListUpstreamsResponse]
-	setAccountEnabled     *connect.Client[v1.SetAccountEnabledRequest, v1.SetAccountEnabledResponse]
-	listConfig            *connect.Client[v1.ListConfigRequest, v1.ListConfigResponse]
-	setConfig             *connect.Client[v1.SetConfigRequest, v1.SetConfigResponse]
-	listAccounts          *connect.Client[v1.ListAccountsRequest, v1.ListAccountsResponse]
-	listCredentials       *connect.Client[v1.ListCredentialsRequest, v1.ListCredentialsResponse]
-	testCredential        *connect.Client[v1.TestCredentialRequest, v1.TestCredentialResponse]
-	testAccountInference  *connect.Client[v1.TestAccountInferenceRequest, v1.TestAccountInferenceResponse]
-	logoutAccount         *connect.Client[v1.LogoutAccountRequest, v1.LogoutAccountResponse]
-	refreshCredential     *connect.Client[v1.RefreshCredentialRequest, v1.RefreshCredentialResponse]
-	setProviderKeys       *connect.Client[v1.SetProviderKeysRequest, v1.SetProviderKeysResponse]
-	addAccount            *connect.Client[v1.AddAccountRequest, v1.AddAccountResponse]
-	updateProvider        *connect.Client[v1.UpdateProviderRequest, v1.UpdateProviderResponse]
-	setPlatformPolicy     *connect.Client[v1.SetPlatformPolicyRequest, v1.SetPlatformPolicyResponse]
-	deleteAccount         *connect.Client[v1.DeleteAccountRequest, v1.DeleteAccountResponse]
-	listProviderKinds     *connect.Client[v1.ListProviderKindsRequest, v1.ListProviderKindsResponse]
-	addPlatform           *connect.Client[v1.AddPlatformRequest, v1.AddPlatformResponse]
-	updatePlatform        *connect.Client[v1.UpdatePlatformRequest, v1.UpdatePlatformResponse]
-	deletePlatform        *connect.Client[v1.DeletePlatformRequest, v1.DeletePlatformResponse]
-	refreshPlatformModels *connect.Client[v1.RefreshPlatformModelsRequest, v1.RefreshPlatformModelsResponse]
-	listPlugins           *connect.Client[v1.ListPluginsRequest, v1.ListPluginsResponse]
-	setPluginState        *connect.Client[v1.SetPluginStateRequest, v1.SetPluginStateResponse]
-	listPlatformKinds     *connect.Client[v1.ListPlatformKindsRequest, v1.ListPlatformKindsResponse]
-	listModelOverrides    *connect.Client[v1.ListModelOverridesRequest, v1.ListModelOverridesResponse]
-	setModelOverrides     *connect.Client[v1.SetModelOverridesRequest, v1.SetModelOverridesResponse]
-	deleteModelOverride   *connect.Client[v1.DeleteModelOverrideRequest, v1.DeleteModelOverrideResponse]
-	getBalance            *connect.Client[v1.GetBalanceRequest, v1.GetBalanceResponse]
-	getUsageSummary       *connect.Client[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse]
-	listUsageEvents       *connect.Client[v1.ListUsageEventsRequest, v1.ListUsageEventsResponse]
-	listUpstreamErrors    *connect.Client[v1.ListUpstreamErrorsRequest, v1.ListUpstreamErrorsResponse]
-	listPublishedModels   *connect.Client[v1.ListPublishedModelsRequest, v1.ListPublishedModelsResponse]
-	savePublishedModel    *connect.Client[v1.SavePublishedModelRequest, v1.SavePublishedModelResponse]
-	deletePublishedModel  *connect.Client[v1.DeletePublishedModelRequest, v1.DeletePublishedModelResponse]
-	getBenefitStatus      *connect.Client[v1.GetBenefitStatusRequest, v1.GetBenefitStatusResponse]
-	runBenefitNow         *connect.Client[v1.RunBenefitNowRequest, v1.RunBenefitNowResponse]
-	listModels            *connect.Client[v1.ListModelsRequest, v1.ListModelsResponse]
-	tailLog               *connect.Client[v1.TailLogRequest, v1.TailLogResponse]
-	beginLogin            *connect.Client[v1.BeginLoginRequest, v1.BeginLoginResponse]
-	getLoginStatus        *connect.Client[v1.GetLoginStatusRequest, v1.GetLoginStatusResponse]
-	cancelLogin           *connect.Client[v1.CancelLoginRequest, v1.CancelLoginResponse]
-	loginWithPassword     *connect.Client[v1.LoginWithPasswordRequest, v1.LoginWithPasswordResponse]
-	exchangeLoginCode     *connect.Client[v1.ExchangeLoginCodeRequest, v1.ExchangeLoginCodeResponse]
-	importLoginToken      *connect.Client[v1.ImportLoginTokenRequest, v1.ImportLoginTokenResponse]
-	getZcodeClaimStatus   *connect.Client[v1.GetZcodeClaimStatusRequest, v1.GetZcodeClaimStatusResponse]
-	claimZcodePlan        *connect.Client[v1.ClaimZcodePlanRequest, v1.ClaimZcodePlanResponse]
+	getSystemStatus         *connect.Client[v1.GetSystemStatusRequest, v1.GetSystemStatusResponse]
+	restartSystem           *connect.Client[v1.RestartSystemRequest, v1.RestartSystemResponse]
+	listUpstreams           *connect.Client[v1.ListUpstreamsRequest, v1.ListUpstreamsResponse]
+	setAccountEnabled       *connect.Client[v1.SetAccountEnabledRequest, v1.SetAccountEnabledResponse]
+	listConfig              *connect.Client[v1.ListConfigRequest, v1.ListConfigResponse]
+	setConfig               *connect.Client[v1.SetConfigRequest, v1.SetConfigResponse]
+	listAccounts            *connect.Client[v1.ListAccountsRequest, v1.ListAccountsResponse]
+	listCredentials         *connect.Client[v1.ListCredentialsRequest, v1.ListCredentialsResponse]
+	testCredential          *connect.Client[v1.TestCredentialRequest, v1.TestCredentialResponse]
+	testAccountInference    *connect.Client[v1.TestAccountInferenceRequest, v1.TestAccountInferenceResponse]
+	logoutAccount           *connect.Client[v1.LogoutAccountRequest, v1.LogoutAccountResponse]
+	refreshCredential       *connect.Client[v1.RefreshCredentialRequest, v1.RefreshCredentialResponse]
+	setProviderKeys         *connect.Client[v1.SetProviderKeysRequest, v1.SetProviderKeysResponse]
+	addAccount              *connect.Client[v1.AddAccountRequest, v1.AddAccountResponse]
+	updateProvider          *connect.Client[v1.UpdateProviderRequest, v1.UpdateProviderResponse]
+	setPlatformPolicy       *connect.Client[v1.SetPlatformPolicyRequest, v1.SetPlatformPolicyResponse]
+	deleteAccount           *connect.Client[v1.DeleteAccountRequest, v1.DeleteAccountResponse]
+	listProviderKinds       *connect.Client[v1.ListProviderKindsRequest, v1.ListProviderKindsResponse]
+	addPlatform             *connect.Client[v1.AddPlatformRequest, v1.AddPlatformResponse]
+	updatePlatform          *connect.Client[v1.UpdatePlatformRequest, v1.UpdatePlatformResponse]
+	deletePlatform          *connect.Client[v1.DeletePlatformRequest, v1.DeletePlatformResponse]
+	refreshPlatformModels   *connect.Client[v1.RefreshPlatformModelsRequest, v1.RefreshPlatformModelsResponse]
+	listPlugins             *connect.Client[v1.ListPluginsRequest, v1.ListPluginsResponse]
+	setPluginState          *connect.Client[v1.SetPluginStateRequest, v1.SetPluginStateResponse]
+	setPluginCheckinEnabled *connect.Client[v1.SetPluginCheckinEnabledRequest, v1.SetPluginCheckinEnabledResponse]
+	listPlatformKinds       *connect.Client[v1.ListPlatformKindsRequest, v1.ListPlatformKindsResponse]
+	listModelOverrides      *connect.Client[v1.ListModelOverridesRequest, v1.ListModelOverridesResponse]
+	setModelOverrides       *connect.Client[v1.SetModelOverridesRequest, v1.SetModelOverridesResponse]
+	deleteModelOverride     *connect.Client[v1.DeleteModelOverrideRequest, v1.DeleteModelOverrideResponse]
+	getBalance              *connect.Client[v1.GetBalanceRequest, v1.GetBalanceResponse]
+	getUsageSummary         *connect.Client[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse]
+	listUsageEvents         *connect.Client[v1.ListUsageEventsRequest, v1.ListUsageEventsResponse]
+	listUpstreamErrors      *connect.Client[v1.ListUpstreamErrorsRequest, v1.ListUpstreamErrorsResponse]
+	listPublishedModels     *connect.Client[v1.ListPublishedModelsRequest, v1.ListPublishedModelsResponse]
+	savePublishedModel      *connect.Client[v1.SavePublishedModelRequest, v1.SavePublishedModelResponse]
+	deletePublishedModel    *connect.Client[v1.DeletePublishedModelRequest, v1.DeletePublishedModelResponse]
+	getBenefitStatus        *connect.Client[v1.GetBenefitStatusRequest, v1.GetBenefitStatusResponse]
+	runBenefitNow           *connect.Client[v1.RunBenefitNowRequest, v1.RunBenefitNowResponse]
+	listModels              *connect.Client[v1.ListModelsRequest, v1.ListModelsResponse]
+	tailLog                 *connect.Client[v1.TailLogRequest, v1.TailLogResponse]
+	beginLogin              *connect.Client[v1.BeginLoginRequest, v1.BeginLoginResponse]
+	getLoginStatus          *connect.Client[v1.GetLoginStatusRequest, v1.GetLoginStatusResponse]
+	cancelLogin             *connect.Client[v1.CancelLoginRequest, v1.CancelLoginResponse]
+	loginWithPassword       *connect.Client[v1.LoginWithPasswordRequest, v1.LoginWithPasswordResponse]
+	exchangeLoginCode       *connect.Client[v1.ExchangeLoginCodeRequest, v1.ExchangeLoginCodeResponse]
+	importLoginToken        *connect.Client[v1.ImportLoginTokenRequest, v1.ImportLoginTokenResponse]
+	getZcodeClaimStatus     *connect.Client[v1.GetZcodeClaimStatusRequest, v1.GetZcodeClaimStatusResponse]
+	claimZcodePlan          *connect.Client[v1.ClaimZcodePlanRequest, v1.ClaimZcodePlanResponse]
 }
 
 // GetSystemStatus calls agentfacade.admin.v1.AdminService.GetSystemStatus.
@@ -703,6 +715,11 @@ func (c *adminServiceClient) ListPlugins(ctx context.Context, req *connect.Reque
 // SetPluginState calls agentfacade.admin.v1.AdminService.SetPluginState.
 func (c *adminServiceClient) SetPluginState(ctx context.Context, req *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error) {
 	return c.setPluginState.CallUnary(ctx, req)
+}
+
+// SetPluginCheckinEnabled calls agentfacade.admin.v1.AdminService.SetPluginCheckinEnabled.
+func (c *adminServiceClient) SetPluginCheckinEnabled(ctx context.Context, req *connect.Request[v1.SetPluginCheckinEnabledRequest]) (*connect.Response[v1.SetPluginCheckinEnabledResponse], error) {
+	return c.setPluginCheckinEnabled.CallUnary(ctx, req)
 }
 
 // ListPlatformKinds calls agentfacade.admin.v1.AdminService.ListPlatformKinds.
@@ -851,6 +868,8 @@ type AdminServiceHandler interface {
 	RefreshPlatformModels(context.Context, *connect.Request[v1.RefreshPlatformModelsRequest]) (*connect.Response[v1.RefreshPlatformModelsResponse], error)
 	ListPlugins(context.Context, *connect.Request[v1.ListPluginsRequest]) (*connect.Response[v1.ListPluginsResponse], error)
 	SetPluginState(context.Context, *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error)
+	// 每个插件自己的签到开关（PLUGIN_CHECKIN:<pluginID> 配置行）。
+	SetPluginCheckinEnabled(context.Context, *connect.Request[v1.SetPluginCheckinEnabledRequest]) (*connect.Response[v1.SetPluginCheckinEnabledResponse], error)
 	// 建平台时的「用哪一类适配器」下拉。
 	ListPlatformKinds(context.Context, *connect.Request[v1.ListPlatformKindsRequest]) (*connect.Response[v1.ListPlatformKindsResponse], error)
 	// 人给模型写的元数据。平台一级一份，模板平台与开放平台共用。
@@ -1030,6 +1049,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceSetPluginStateProcedure,
 		svc.SetPluginState,
 		connect.WithSchema(adminServiceMethods.ByName("SetPluginState")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSetPluginCheckinEnabledHandler := connect.NewUnaryHandler(
+		AdminServiceSetPluginCheckinEnabledProcedure,
+		svc.SetPluginCheckinEnabled,
+		connect.WithSchema(adminServiceMethods.ByName("SetPluginCheckinEnabled")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceListPlatformKindsHandler := connect.NewUnaryHandler(
@@ -1220,6 +1245,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListPluginsHandler.ServeHTTP(w, r)
 		case AdminServiceSetPluginStateProcedure:
 			adminServiceSetPluginStateHandler.ServeHTTP(w, r)
+		case AdminServiceSetPluginCheckinEnabledProcedure:
+			adminServiceSetPluginCheckinEnabledHandler.ServeHTTP(w, r)
 		case AdminServiceListPlatformKindsProcedure:
 			adminServiceListPlatformKindsHandler.ServeHTTP(w, r)
 		case AdminServiceListModelOverridesProcedure:
@@ -1369,6 +1396,10 @@ func (UnimplementedAdminServiceHandler) ListPlugins(context.Context, *connect.Re
 
 func (UnimplementedAdminServiceHandler) SetPluginState(context.Context, *connect.Request[v1.SetPluginStateRequest]) (*connect.Response[v1.SetPluginStateResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.SetPluginState is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetPluginCheckinEnabled(context.Context, *connect.Request[v1.SetPluginCheckinEnabledRequest]) (*connect.Response[v1.SetPluginCheckinEnabledResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.SetPluginCheckinEnabled is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListPlatformKinds(context.Context, *connect.Request[v1.ListPlatformKindsRequest]) (*connect.Response[v1.ListPlatformKindsResponse], error) {

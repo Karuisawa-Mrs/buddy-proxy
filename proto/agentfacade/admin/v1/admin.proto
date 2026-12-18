@@ -864,6 +864,9 @@ message Plugin {
   repeated PluginPlatform platforms = 5;
   // 额度探测面的凭据格子：有 QUOTA 能力的插件才非空。
   repeated QuotaPluginField fields = 6;
+  // 这个插件的签到开关（只在带 BENEFITS 能力的插件上有意义）。
+  // 服务端按 PLUGIN_CHECKIN:<pluginID> 配置行现算，缺省为 true。
+  bool checkin_enabled = 7;
 }
 
 // 一个用到某个插件的平台行。
@@ -885,6 +888,20 @@ message SetPluginStateRequest {
 message SetPluginStateResponse {
   bool ok = 1;
   string message = 2;
+  Plugin plugin = 3;
+}
+
+message SetPluginCheckinEnabledRequest {
+  // 插件 id（manifest.id）。必须已登记且带 BENEFITS 能力。
+  string plugin_id = 1;
+  // 是否开启这个插件的签到（定时轮与「立即签到」共用同一开关）。
+  bool enabled = 2;
+}
+
+message SetPluginCheckinEnabledResponse {
+  bool ok = 1;
+  string message = 2;
+  // 写库后的插件视图（checkin_enabled 已是新值）。
   Plugin plugin = 3;
 }
 // 建平台时能选的一类适配器。
@@ -1056,6 +1073,8 @@ message ListUpstreamErrorsRequest {
   int32 limit = 2;
   // 跳过前几组（分页），必须 >= 0。
   int32 offset = 3;
+  // 按 HTTP 状态码筛选：0 = 不筛选；非 0 时 groups 只保留该状态码的组。
+  int32 upstream_status = 4;
 }
 
 message ListUpstreamErrorsResponse {
@@ -1063,7 +1082,7 @@ message ListUpstreamErrorsResponse {
   repeated UpstreamErrorGroup groups = 1;
   reserved 2;
   reserved "by_kind";
-  // 分页前的分组总数。
+  // 筛选后的分组总数（upstream_status 非 0 时只算该状态码的组），用于分页。
   int64 total = 3;
   // 按 HTTP 状态码合计（覆盖整个时间窗，不受 offset/limit 影响），从多到少。
   repeated UpstreamErrorStatusTotal by_status = 4;
@@ -1654,6 +1673,8 @@ service AdminService {
   rpc RefreshPlatformModels(RefreshPlatformModelsRequest) returns (RefreshPlatformModelsResponse);
   rpc ListPlugins(ListPluginsRequest) returns (ListPluginsResponse);
   rpc SetPluginState(SetPluginStateRequest) returns (SetPluginStateResponse);
+  // 每个插件自己的签到开关（PLUGIN_CHECKIN:<pluginID> 配置行）。
+  rpc SetPluginCheckinEnabled(SetPluginCheckinEnabledRequest) returns (SetPluginCheckinEnabledResponse);
   // 建平台时的「用哪一类适配器」下拉。
   rpc ListPlatformKinds(ListPlatformKindsRequest) returns (ListPlatformKindsResponse);
   // 人给模型写的元数据。平台一级一份，模板平台与开放平台共用。
