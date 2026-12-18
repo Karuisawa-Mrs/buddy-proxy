@@ -177,6 +177,7 @@ export const zh = {
   'upstreams.headerState': '状态',
   'upstreams.headerPolicy': '生效策略',
   'upstreams.headerActions': '操作',
+  'upstreams.creditsRecoverAt': '恢复时间：{{time}}',
   'upstreams.expandAccounts': '展开 {{id}} 的账号与凭据',
   'upstreams.collapseAccounts': '收起 {{id}} 的账号与凭据',
   'upstreams.collapse': '收起',

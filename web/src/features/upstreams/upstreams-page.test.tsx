@@ -357,6 +357,46 @@ describe('上游页的平台列表', () => {
     }
   })
 
+  it('操作列复用表格共享表面：sticky 表头与单元格继承行底色，展开选中后仍一致且按钮有 hover 对比', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith([platform()])
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await screen.findByText('MiniMax Code')
+    const actionHead = screen.getByRole('columnheader', { name: '操作' })
+    expect(actionHead.className).toContain('sticky')
+    expect(actionHead.className).toContain('right-0')
+    expect(actionHead.className).toContain('bg-inherit')
+    expect(actionHead.className).not.toContain('bg-background')
+
+    const row = rowOf('MiniMax Code')
+    expect(row.className).toContain('bg-card')
+    expect(row.className).toContain('data-[state=selected]:bg-muted')
+    const actionCell = within(row).getAllByRole('cell').slice(-1)[0]
+    expect(actionCell.className).toContain('sticky')
+    expect(actionCell.className).toContain('right-0')
+    expect(actionCell.className).toContain('bg-inherit')
+    expect(actionCell.className).toContain('[&_button:hover]:bg-foreground/10')
+    expect(actionCell.className).not.toContain('bg-background')
+    expect(actionCell.className).not.toContain('group-hover')
+
+    await user.click(
+      screen.getByRole('button', { name: '展开 minimax 的账号与凭据' })
+    )
+    const expandedRow = screen.getByText('MiniMax Code').closest('tr') as HTMLElement
+    expect(expandedRow).toHaveAttribute('data-state', 'selected')
+    const selectedActionCell = within(expandedRow).getAllByRole('cell').slice(-1)[0]
+    expect(selectedActionCell.className).toContain('bg-inherit')
+    const detailRow = screen
+      .getByText(/每日签到/)
+      .closest('tr') as HTMLElement
+    expect(detailRow.className).toContain(
+      'bg-[color-mix(in_oklab,var(--muted)_30%,var(--card))]'
+    )
+    expect(detailRow.className).not.toContain('bg-muted/30')
+  })
+
   it('新增账号按钮只留图标，保留 aria-label 与 title', async () => {
     const client = clientWith([platform()])
 

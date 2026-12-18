@@ -183,6 +183,7 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.headerState': 'Status',
   'upstreams.headerPolicy': 'Effective policy',
   'upstreams.headerActions': 'Actions',
+  'upstreams.creditsRecoverAt': 'Recovers at {{time}}',
   'upstreams.expandAccounts': 'Expand accounts and credentials for {{id}}',
   'upstreams.collapseAccounts': 'Collapse accounts and credentials for {{id}}',
   'upstreams.collapse': 'Collapse',

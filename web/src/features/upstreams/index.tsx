@@ -20,9 +20,12 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableExpandedRow,
   TableHead,
   TableHeader,
   TableRow,
+  TableStickyCell,
+  TableStickyHead,
 } from '@/components/ui/table'
 import {
   AlertDialog,
@@ -93,11 +96,12 @@ import {
 import { useAccountLogin } from '@/features/login/use-account-login'
 import { LoginDialog } from '@/features/login/login-dialog'
 import {
+  UpstreamState,
   type Account,
   type RunBenefitNowResponse,
   type Upstream,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
-
+import { formatLocalMoment } from '@/lib/format'
 
 
 /**
@@ -354,9 +358,9 @@ export function UpstreamsPage() {
                   <TableHead>{t('upstreams.headerPolicy')}</TableHead>
                   {/* 操作列：列宽就是几个按钮的宽（w-max），窄屏时（xl 以下）
                       收窄一点让按钮换行摆，不把它们推出可视区。 */}
-                  <TableHead className='sticky right-0 z-20 w-max max-xl:w-40 xl:min-w-max bg-background text-right whitespace-nowrap'>
+                  <TableStickyHead className='w-max max-xl:w-40 xl:min-w-max'>
                     {t('upstreams.headerActions')}
-                  </TableHead>
+                  </TableStickyHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -478,6 +482,14 @@ export function UpstreamsPage() {
                           {/* 能不能接由后端说：有开着的账号就是开着的。 */}
                           <div className='grid min-w-24 max-lg:min-w-20 gap-0.5'>
                             <UpstreamStateBadge state={upstream.state} />
+                            {upstream.state === UpstreamState.OUT_OF_CREDITS &&
+                            upstream.creditsRecoverAtMs > 0n ? (
+                              <span className='text-xs text-muted-foreground'>
+                                {t('upstreams.creditsRecoverAt', {
+                                  time: formatLocalMoment(upstream.creditsRecoverAtMs),
+                                })}
+                              </span>
+                            ) : null}
                             {/* 插件状态是另一个独立结论（配置层齐不齐），不并入 state 徽章。 */}
                             {upstream.plugin ? <PluginStatusBadge plugin={upstream.plugin} /> : null}
                             {/* 名下有没有账号可领由服务端数好；活动名是上游原话，原样显示。 */}
@@ -509,7 +521,7 @@ export function UpstreamsPage() {
                             收窄一点让按钮换行摆 —— 按钮不压缩，也不被推出
                             可视区。底色不透明：横向滚动时，从它背后过去的
                             列不会透出来。 */}
-                        <TableCell className='sticky right-0 z-10 w-max max-xl:w-40 xl:min-w-max bg-background text-right whitespace-nowrap group-hover:bg-muted/50 group-data-[state=selected]:bg-muted'>
+                        <TableStickyCell className='w-max max-xl:w-40 xl:min-w-max'>
                           <div
                             className='flex min-w-max max-xl:min-w-0 flex-wrap items-center justify-end gap-2'
                             onClick={(event) => event.stopPropagation()}
@@ -539,12 +551,12 @@ export function UpstreamsPage() {
                                 模型会跟着一起删，这事得在弹框里说清楚。 */}
                             <DeletePlatformButton platform={upstream} />
                           </div>
-                        </TableCell>
+                        </TableStickyCell>
                       </TableRow>
                       )}
                       content={({ contentProps }) => (
-                        <TableRow>
-                          <TableCell colSpan={5} className='bg-muted/30 p-0'>
+                        <TableExpandedRow>
+                          <TableCell colSpan={5} className='p-0'>
                             <div {...contentProps} className='grid gap-4 p-4'>
                               {/* 签到是账号的事，但跟账号表不是一回事：
                                   单独一块，不占账号表的一列。 */}
@@ -623,7 +635,7 @@ export function UpstreamsPage() {
                               />
                             </div>
                           </TableCell>
-                        </TableRow>
+                        </TableExpandedRow>
                       )}
                     />
                   )

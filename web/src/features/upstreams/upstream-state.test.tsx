@@ -10,6 +10,7 @@ import {
 import { UpstreamsPage } from '@/features/upstreams/index'
 import { mockAdminClient } from '@/test/mock-transport'
 import { renderWithClient } from '@/test/render'
+import { formatLocalMoment } from '@/lib/format'
 
 /**
  * 平台的状态徽章按 state 显示。
@@ -169,14 +170,40 @@ describe('上游页的状态徽章', () => {
     expect(badge?.className).not.toContain('bg-destructive')
   })
 
-  it('额度用尽：状态列只留徽章，不写窗口结束时刻', async () => {
+  it('额度用尽：有恢复时间时在徽章下面显示恢复时间', async () => {
+    const recoverAt = 1793160000000n
     const client = mockAdminClient({
       ListUpstreams: () =>
         create(ListUpstreamsResponseSchema, {
           upstreams: [
             row('no-money', '没额度的', {
               state: UpstreamState.OUT_OF_CREDITS,
-              creditsRecoverAtMs: 1793160000000n,
+              creditsRecoverAtMs: recoverAt,
+            }),
+          ],
+        }),
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    const label = await screen.findByText('没额度的')
+    const tableRow = label.closest('tr') as HTMLElement
+    expect(
+      within(tableRow).getByText(
+        `恢复时间：${formatLocalMoment(recoverAt)}`
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/窗口 .+ 结束/)).not.toBeInTheDocument()
+  })
+
+  it('额度用尽：恢复时间为 0 时不显示恢复时间', async () => {
+    const client = mockAdminClient({
+      ListUpstreams: () =>
+        create(ListUpstreamsResponseSchema, {
+          upstreams: [
+            row('no-money', '没额度的', {
+              state: UpstreamState.OUT_OF_CREDITS,
+              creditsRecoverAtMs: 0n,
             }),
           ],
         }),
@@ -185,9 +212,8 @@ describe('上游页的状态徽章', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     expect(await screen.findByText('额度用尽')).toBeInTheDocument()
-    expect(screen.queryByText(/窗口 .+ 结束/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/恢复时间/)).not.toBeInTheDocument()
   })
-
   it('平台能接，但名下账号有冷却与用尽：两种计数一起说', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>

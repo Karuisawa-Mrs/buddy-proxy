@@ -51,12 +51,36 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
   )
 }
 
+/**
+ * 表格行的表面状态只在这里定义一次：普通、悬浮、展开选中。
+ * sticky 列用 bg-inherit 继承行的计算后底色，因此横向滚动时既不透明地遮住
+ * 下层列，又在三种状态下与整行同色（浅色与深色都由同一组 token 派生）。
+ * 悬浮色用 color-mix 混成不透明的一档，半透明会在滚动时透出背后的列。
+ */
+const TABLE_ROW_SURFACE =
+  "bg-card hover:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))] data-[state=selected]:bg-muted"
+
+/** 展开明细行：与选中行同一族表面，浅一档，同样不透明。 */
+const TABLE_EXPANDED_ROW_SURFACE =
+  "bg-[color-mix(in_oklab,var(--muted)_30%,var(--card))]"
+
 function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   return (
     <tr
       data-slot="table-row"
+      className={cn("border-b transition-colors", TABLE_ROW_SURFACE, className)}
+      {...props}
+    />
+  )
+}
+
+function TableExpandedRow({ className, ...props }: React.ComponentProps<"tr">) {
+  return (
+    <tr
+      data-slot="table-expanded-row"
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
+        "border-b transition-colors",
+        TABLE_EXPANDED_ROW_SURFACE,
         className
       )}
       {...props}
@@ -89,6 +113,34 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     />
   )
 }
+/**
+ * sticky 列的表头与单元格：位置、层级、底色都在这里统一。
+ * 底色继承所在行的表面，所以表头、行悬浮与展开选中自动跟随 TableRow 的同一份规则；
+ * 操作列按钮在选中/悬浮的 muted 底色上也能看见 hover（用前景色叠一层对比）。
+ */
+function TableStickyHead({ className, ...props }: React.ComponentProps<"th">) {
+  return (
+    <TableHead
+      className={cn(
+        "sticky right-0 z-20 bg-inherit text-right whitespace-nowrap",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function TableStickyCell({ className, ...props }: React.ComponentProps<"td">) {
+  return (
+    <TableCell
+      className={cn(
+        "sticky right-0 z-10 bg-inherit text-right whitespace-nowrap [&_button:hover]:bg-foreground/10",
+        className
+      )}
+      {...props}
+    />
+  )
+}
 
 function TableCaption({
   className,
@@ -110,6 +162,9 @@ export {
   TableFooter,
   TableHead,
   TableRow,
+  TableExpandedRow,
+  TableStickyHead,
+  TableStickyCell,
   TableCell,
   TableCaption,
 }
