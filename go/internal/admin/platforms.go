@@ -1322,6 +1322,9 @@ func traitsFromUpstreamEntry(entry any) modelTraits {
 	if v, ok := firstUpstreamTraitString(entry, upstreamTraitPaths["defaultEffort"]); ok {
 		t["defaultEffort"] = v
 	}
+	if b := readUpstreamBilling(entry); b.Mode != "none" {
+		t["billing"] = billingTraitMap(b)
+	}
 	return t
 }
 

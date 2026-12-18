@@ -51,9 +51,9 @@ func TestTraitsFromUpstreamEntryMatchesTSPaths(t *testing.T) {
 			want: modelTraits{"reasoning": true, "toolCall": true, "maxOutputTokens": float64(8192)},
 		},
 		{
-			name: "prices are not guessed",
+			name: "explicit credits is multiplier billing; unrecognized price string is not guessed",
 			raw:  `{"pricing":"8.00000000","multiplier":2,"credits":100}`,
-			want: modelTraits{},
+			want: modelTraits{"billing": map[string]any{"mode": "multiplier", "credits": float64(100)}},
 		},
 		{
 			name: "explicit zero false and empty effort are kept",

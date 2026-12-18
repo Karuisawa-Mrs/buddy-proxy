@@ -111,6 +111,7 @@ type catalogModel struct {
 // optional prices. Multipliers stay raw factors.
 type billingShape struct {
 	Mode                     string
+	Unit                     string
 	Currency                 string
 	InputPerMillion          *float64
 	OutputPerMillion         *float64
@@ -385,6 +386,9 @@ func billingFromTraits(t modelTraits) *billingShape {
 	b := &billingShape{}
 	if s, ok := raw["mode"].(string); ok {
 		b.Mode = s
+	}
+	if s, ok := raw["unit"].(string); ok {
+		b.Unit = s
 	}
 	if s, ok := raw["currency"].(string); ok {
 		b.Currency = s
