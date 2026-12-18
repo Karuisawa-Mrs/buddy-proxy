@@ -323,8 +323,10 @@ func (s *service) ListUpstreams(
 			if !ok {
 				plat = store.PlatformRow{ID: up.Id, Kind: up.Kind, Models: emptyModelsJSON()}
 			}
-			if n, err := s.catalogModelCountForPlatform(ctx, ms, plat, accountsByPlatform[up.Id]); err == nil {
-				up.ModelCount = int32(n)
+			models, err := s.effectivePlatformCatalog(ctx, ms, plat, accountsByPlatform[up.Id])
+			if err == nil {
+				up.Models = catalogModelIDs(models)
+				up.ModelCount = int32(len(models))
 			}
 		}
 		up.State = upstreamStateOfAccounts(ctx, bst, accountsByPlatform[up.Id], credsByID, cooldowns)

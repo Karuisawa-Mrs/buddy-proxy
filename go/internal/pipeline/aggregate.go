@@ -287,26 +287,59 @@ func kindRegistered(kind string) bool {
 	return kinds.IsKnown(kind)
 }
 
+// OverrideLister is the platform_model_override read face used by routing:
+// user overrides extend the platform catalog (override-only models included).
+type OverrideLister interface {
+	ListOverrides(ctx context.Context, platformID string) ([]store.OverrideRow, error)
+}
+
+// platformCatalogIDs is the computed platform catalog id list used for
+// availability: raw platform row models + override-only/user models +
+// aggregate-target declared models. Empty means truly no catalog (503).
+func platformCatalogIDs(plat store.PlatformRow, overrides []store.OverrideRow, declared []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	raw := strings.TrimSpace(plat.Models)
+	if raw != "" {
+		var obj struct {
+			Items []string `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(raw), &obj); err == nil {
+			for _, id := range obj.Items {
+				add(id)
+			}
+		} else {
+			var arr []string
+			if err := json.Unmarshal([]byte(raw), &arr); err == nil {
+				for _, id := range arr {
+					add(id)
+				}
+			}
+		}
+	}
+	for _, o := range overrides {
+		add(o.ModelID)
+	}
+	for _, id := range declared {
+		add(id)
+	}
+	return out
+}
+
 // catalogIsEmpty reports whether the platform row has no usable model
 // catalogue: an unset Models column (catalogue not fetched yet) and an
 // explicit empty list are both "not ready" (TS !info.ids.size →
 // catalogueNotReady 503); only a loaded non-empty list is serviceable.
 func catalogIsEmpty(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return true
-	}
-	var obj struct {
-		Items []string `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(s), &obj); err == nil {
-		return len(obj.Items) == 0
-	}
-	var arr []string
-	if err := json.Unmarshal([]byte(s), &arr); err == nil {
-		return len(arr) == 0
-	}
-	return false
+	return len(platformCatalogIDs(store.PlatformRow{Models: raw}, nil, nil)) == 0
 }
 
 type unreachablePlatform struct {

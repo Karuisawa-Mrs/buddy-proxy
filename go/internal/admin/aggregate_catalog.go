@@ -288,6 +288,11 @@ func aggregateEntryOf(m store.AggregateModelRow, serving map[string]bool, platBy
 		} else {
 			traits = modelTraits{}
 		}
+		if plat.TraitsFromCommon {
+			// 第 4 层共性表：只补前几层（行 traits/代码表）都没说的字段，
+			// 随后第 1 层人工 override 仍在下面最后覆盖。
+			applyCommonTraitsToTraits(traits, t.UpstreamModel)
+		}
 		var ov overrideFields
 		if om := overridesByPlat[t.Group]; om != nil {
 			ov = om[strings.ToLower(strings.TrimSpace(t.UpstreamModel))]

@@ -364,25 +364,9 @@ func (s *service) HealthPlatformModels(ctx context.Context, platforms []store.Pl
 		if len(accounts) == 0 {
 			continue // TS platformCatalog: no accounts → empty catalog
 		}
-		kind := strings.ToLower(strings.TrimSpace(plat.Kind))
-		if kind == "" {
-			kind = s.credentialKindOf(accounts[0])
-		}
-		if kind == "" {
-			continue
-		}
-		var models []catalogModel
-		if s.isPluginKind(kind) {
-			models = s.pluginCatalogModels(ctx, kind, accounts[0])
-		} else {
-			models = dialectCatalogModels(parsePlatformModels(plat.Models))
-		}
-		if st != nil {
-			overrides, err := s.readOverrides(ctx, st, plat.ID)
-			if err != nil {
-				return nil, err
-			}
-			models = applyCatalogOverrides(models, overrides)
+		models, err := s.effectivePlatformCatalog(ctx, st, plat, accounts)
+		if err != nil {
+			return nil, err
 		}
 		seen := map[string]bool{}
 		for _, m := range models {

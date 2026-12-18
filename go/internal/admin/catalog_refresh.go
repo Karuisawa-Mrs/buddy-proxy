@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -199,19 +200,51 @@ type CatalogSeeder interface {
 	SetSeededPublished(m map[string][]pipeline.Target)
 }
 
-// SeedPublishedCatalog builds the seeded Published map from the
-// platform rows: each platform id and each full model name on the row
-// maps to that platform's enabled accounts' targets (TS 聚合目录：
-// 发布名 = 模型名、target = 平台行）。A model name shared by two
-// platforms accumulates both platforms' targets.
+// declaredModelsByPlatform mirrors TS declaredModels: upstream model names
+// explicitly declared by enabled aggregate targets per platform.
+func (s *service) declaredModelsByPlatform(ctx context.Context, st modelsStore) (map[string][]string, error) {
+	out := map[string][]string{}
+	if st == nil {
+		return out, nil
+	}
+	rows, err := st.ListAggregateModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range rows {
+		for _, t := range m.Targets {
+			if !t.Enabled {
+				continue
+			}
+			out[t.Group] = appendUniqueModel(out[t.Group], t.UpstreamModel)
+		}
+	}
+	return out, nil
+}
+
+// SeedPublishedCatalog keeps the historical signature for callers that only
+// have row JSON; production reseed uses SeedPublishedCatalogWithIDs with the
+// computed catalog (overrides + declared models included).
 func SeedPublishedCatalog(ctx context.Context, rows []store.PlatformRow, providers []store.ProviderRow, seeder CatalogSeeder) map[string][]pipeline.Target {
+	idsByPlatform := map[string][]string{}
+	for _, row := range rows {
+		idsByPlatform[row.ID] = parsePlatformModels(row.Models).Items
+	}
+	return SeedPublishedCatalogWithIDs(ctx, rows, providers, idsByPlatform, seeder)
+}
+
+// SeedPublishedCatalogWithIDs builds the seeded Published map from the
+// computed per-platform model ids: each platform id and each full model name
+// maps to that platform's enabled accounts' targets. A model name shared by
+// two platforms accumulates both platforms' targets.
+func SeedPublishedCatalogWithIDs(ctx context.Context, rows []store.PlatformRow, providers []store.ProviderRow, idsByPlatform map[string][]string, seeder CatalogSeeder) map[string][]pipeline.Target {
 	byPlatform := map[string][]store.ProviderRow{}
 	for _, p := range providers {
 		byPlatform[p.Platform] = append(byPlatform[p.Platform], p)
 	}
 	out := map[string][]pipeline.Target{}
 	for _, row := range rows {
-		ids := parsePlatformModels(row.Models).Items
+		ids := idsByPlatform[row.ID]
 		if len(ids) == 0 {
 			continue
 		}
@@ -221,6 +254,9 @@ func SeedPublishedCatalog(ctx context.Context, rows []store.PlatformRow, provide
 		}
 		out[row.ID] = append(out[row.ID], targets...)
 		for _, id := range ids {
+			if strings.TrimSpace(id) == "" {
+				continue
+			}
 			out[id] = append(out[id], targets...)
 		}
 	}
@@ -243,7 +279,35 @@ func (s *service) reseedCatalog(ctx context.Context, st platformStore) {
 		slog.Warn("[OPEN-PLATFORM] 目录播种：账号行读不到", "error", err.Error())
 		return
 	}
-	s.deps.Catalog.SetSeededPublished(SeedPublishedCatalog(ctx, plats, providers, s.deps.Catalog))
+	byPlatform := map[string][]store.ProviderRow{}
+	for _, p := range providers {
+		byPlatform[p.Platform] = append(byPlatform[p.Platform], p)
+	}
+	ms := s.modelsStoreOf()
+	declared, derr := s.declaredModelsByPlatform(ctx, ms)
+	if derr != nil {
+		slog.Warn("[OPEN-PLATFORM] 目录播种：已发布目标读不到", "error", derr.Error())
+		declared = map[string][]string{}
+	}
+	idsByPlatform := map[string][]string{}
+	for _, row := range plats {
+		var ids []string
+		if ms != nil {
+			models, merr := s.effectivePlatformCatalog(ctx, ms, row, byPlatform[row.ID])
+			if merr != nil {
+				slog.Warn("[OPEN-PLATFORM] 目录播种：模型覆盖读不到", "platform", row.ID, "error", merr.Error())
+				models, _ = s.effectivePlatformCatalog(ctx, nil, row, byPlatform[row.ID])
+			}
+			ids = catalogModelIDs(models)
+		} else {
+			ids = parsePlatformModels(row.Models).Items
+		}
+		for _, id := range declared[row.ID] {
+			ids = appendUniqueModel(ids, id)
+		}
+		idsByPlatform[row.ID] = ids
+	}
+	s.deps.Catalog.SetSeededPublished(SeedPublishedCatalogWithIDs(ctx, plats, providers, idsByPlatform, s.deps.Catalog))
 }
 
 // SeedCatalogAtStartup seeds the Published map from whatever the
@@ -281,10 +345,35 @@ type ModelsLister interface {
 	ListSeededModels(ctx context.Context) []PublishedModelInfo
 }
 
-// ListModels answers the seeded directory: every model name on every
-// platform row, owned by its platform id, carrying the traits the
-// upstream reported (TS serveModels 根路由聚合目录的形状——发布名 =
-// 上游模型名、owned_by = 平台行）。
+// catalogModelTraitsOf projects one computed catalog model back to the
+// loose trait map used by /v1/models.
+func catalogModelTraitsOf(m catalogModel) modelTraits {
+	t := modelTraits{}
+	if m.ContextWindow != nil {
+		t["contextWindow"] = float64(*m.ContextWindow)
+	}
+	if m.MaxOutputTokens != nil {
+		t["maxOutputTokens"] = float64(*m.MaxOutputTokens)
+	}
+	if m.Reasoning != nil {
+		t["reasoning"] = *m.Reasoning
+	}
+	if m.ToolCall != nil {
+		t["toolCall"] = *m.ToolCall
+	}
+	if m.EffortOptions != nil {
+		t["efforts"] = append([]string(nil), m.EffortOptions...)
+	}
+	if m.Credits != nil {
+		t["credits"] = *m.Credits
+	}
+	return t
+}
+
+// ListSeededModels answers the seeded directory from the computed platform
+// catalogs (row/plugin base + common traits when enabled + user overrides,
+// plus declared aggregate target models): every model name, owned_by its
+// platform id, with the computed traits.
 func (s *service) ListSeededModels(ctx context.Context) []PublishedModelInfo {
 	st := s.platformStoreOf()
 	if st == nil {
@@ -295,21 +384,57 @@ func (s *service) ListSeededModels(ctx context.Context) []PublishedModelInfo {
 		slog.Warn("[OPEN-PLATFORM] /v1/models 平台行读不到", "error", err.Error())
 		return nil
 	}
+	ms := s.modelsStoreOf()
+	declared, derr := s.declaredModelsByPlatform(ctx, ms)
+	if derr != nil {
+		slog.Warn("[OPEN-PLATFORM] /v1/models 已发布目标读不到", "error", derr.Error())
+		declared = map[string][]string{}
+	}
+	byPlatform := map[string][]store.ProviderRow{}
+	if ms != nil {
+		if providers, perr := ms.ListProviders(ctx); perr == nil {
+			for _, p := range providers {
+				byPlatform[p.Platform] = append(byPlatform[p.Platform], p)
+			}
+		}
+	}
 	out := []PublishedModelInfo{}
 	seen := map[string]bool{}
 	for _, p := range plats {
 		parsed := parsePlatformModels(p.Models)
-		for _, id := range parsed.Items {
-			if seen[id] {
+		var models []catalogModel
+		if ms != nil {
+			computed, cerr := s.effectivePlatformCatalog(ctx, ms, p, byPlatform[p.ID])
+			if cerr != nil {
+				slog.Warn("[OPEN-PLATFORM] /v1/models 模型覆盖读不到", "platform", p.ID, "error", cerr.Error())
+				computed, _ = s.effectivePlatformCatalog(ctx, nil, p, byPlatform[p.ID])
+			}
+			models = computed
+		} else {
+			models = dialectCatalogModels(parsed)
+		}
+		for _, m := range models {
+			if m.ID == "" || seen[m.ID] {
 				continue
 			}
-			seen[id] = true
-			info := PublishedModelInfo{ID: id, Display: id, OwnedBy: p.ID, Created: parsed.FetchedAt / 1000}
-			if t, ok := parsed.Traits[id]; ok && len(t) > 0 {
-				info.Traits = t
+			seen[m.ID] = true
+			info := PublishedModelInfo{ID: m.ID, Display: m.DisplayName, OwnedBy: p.ID, Created: parsed.FetchedAt / 1000}
+			if info.Display == "" {
+				info.Display = m.ID
+			}
+			if traits := catalogModelTraitsOf(m); len(traits) > 0 {
+				info.Traits = traits
 				info.HasTraits = true
 			}
 			out = append(out, info)
+		}
+		for _, id := range declared[p.ID] {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, PublishedModelInfo{ID: id, Display: id, OwnedBy: p.ID, Created: parsed.FetchedAt / 1000})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

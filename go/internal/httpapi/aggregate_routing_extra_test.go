@@ -93,7 +93,6 @@ func TestAggregateErrorClassification(t *testing.T) {
 		{"ghost", http.StatusNotFound, `unknown model`},
 		{"nocred-model", http.StatusBadRequest, "no usable credential"},
 		{"alloff-model", http.StatusBadRequest, "no account turned on"},
-		{"empty-model", http.StatusServiceUnavailable, "catalogue not ready"},
 	}
 	for _, tc := range cases {
 		status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/chat/completions",
@@ -320,7 +319,8 @@ func TestAggregateRoutingErrorClassificationExpiredUnknownCredits(t *testing.T) 
 		t.Fatalf("unreadable credential = %d (%s), want 503 unreadable credential", status, body)
 	}
 
-	// empty Models column (catalogue not fetched) → 503 catalogueNotReady.
+	// 原始 Models 列为空，但聚合目标自己声明了上游模型 m：m 进入计算目录
+	// （TS declaredModels），请求应按成功处理而不是 503。
 	stCat := openAggStore(t)
 	insertAggPlatformKind(t, stCat, "pcat", up.URL(), "openai", "")
 	insertAggAccount(t, stCat, "pcat-a", "pcat", 10, "key:provider:pcat-a:key", `{"apiKey":"k"}`)
@@ -331,8 +331,8 @@ func TestAggregateRoutingErrorClassificationExpiredUnknownCredits(t *testing.T) 
 	gwCat := newAggregateGateway(t, stCat, up.URL())
 	status, _, body = doReq(t, http.MethodPost, gwCat.URL+"/v1/chat/completions",
 		`{"model":"cat-model","messages":[{"role":"user","content":"hi"}]}`, nil)
-	if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "catalogue not ready") {
-		t.Fatalf("empty Models = %d (%s), want 503 catalogue not ready", status, body)
+	if status != http.StatusOK {
+		t.Fatalf("declared target with empty raw Models = %d (%s), want 200", status, body)
 	}
 
 	// ListProviders gateway fault → 500 with a generic message (no internal error leak).
@@ -354,8 +354,8 @@ func TestAggregateRoutingErrorClassificationExpiredUnknownCredits(t *testing.T) 
 		t.Fatalf("providers read failure leaked internal detail: %s", body)
 	}
 
-	if n := len(up.Requests()); n != 0 {
-		t.Fatalf("classified failures sent %d upstream requests, want 0", n)
+	if n := len(up.Requests()); n != 1 {
+		t.Fatalf("upstream requests = %d, want 1 (only the declared-target success case)", n)
 	}
 }
 

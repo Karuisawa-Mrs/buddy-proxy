@@ -390,6 +390,24 @@ type Catalog struct {
 	// Pins reads platform_pin rows (TS pins.ts pinned map persisted):
 	// expiry_first leads with the pinned account. *store.Store satisfies it.
 	Pins PinLister
+	// Overrides reads platform_model_override rows so aggregate routing uses
+	// the computed catalog (row + declared + user overrides), never raw
+	// platform row JSON alone. *store.Store satisfies it; when nil,
+	// Platforms is type-asserted against the same interface.
+	Overrides OverrideLister
+}
+
+func (c *Catalog) overrideLister() OverrideLister {
+	if c == nil {
+		return nil
+	}
+	if c.Overrides != nil {
+		return c.Overrides
+	}
+	if ol, ok := c.Platforms.(OverrideLister); ok {
+		return ol
+	}
+	return nil
 }
 
 // SetSeededPublished replaces the seeded Published map whole (built by
@@ -622,6 +640,23 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 		}
 	}
 	now := nowMs()
+	declaredByPlatform := map[string][]string{}
+	if c.Aggregates != nil {
+		allModels, lerr := c.Aggregates.ListAggregateModels(ctx)
+		if lerr != nil {
+			return nil, "", gatewayInternalError(fmt.Errorf("pipeline: aggregate model %q declared models: %w", name, lerr))
+		}
+		for _, am := range allModels {
+			for _, at := range am.Targets {
+				if !at.Enabled {
+					continue
+				}
+				declaredByPlatform[at.Group] = appendUniqueString(declaredByPlatform[at.Group], at.UpstreamModel)
+			}
+		}
+	}
+	ol := c.overrideLister()
+	overridesByGroup := map[string][]store.OverrideRow{}
 	var targets []Target
 	var unreachable []unreachablePlatform
 	var emptyCatalog []string
@@ -652,7 +687,18 @@ func (c *Catalog) aggregateTargets(ctx context.Context, name string) ([]Target, 
 		avail := c.platformAvailabilityOf(ctx, platPtr, provs, cooldowns, now)
 		switch avail.state {
 		case stateReady, stateCooling, stateOutOfCredits:
-			if catalogIsEmpty(plat.Models) {
+			overrides, ok := overridesByGroup[group]
+			if !ok {
+				if ol != nil {
+					var oerr error
+					overrides, oerr = ol.ListOverrides(ctx, group)
+					if oerr != nil {
+						return nil, "", gatewayInternalError(fmt.Errorf("pipeline: aggregate model %q overrides %q: %w", name, group, oerr))
+					}
+				}
+				overridesByGroup[group] = overrides
+			}
+			if len(platformCatalogIDs(plat, overrides, declaredByPlatform[group])) == 0 {
 				emptyCatalog = appendUniqueString(emptyCatalog, group)
 				continue
 			}

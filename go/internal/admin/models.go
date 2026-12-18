@@ -121,12 +121,78 @@ type billingShape struct {
 	Overridden          bool
 }
 
-// catalogGroupsOf builds the per-platform catalog (TS catalogGroups):
-// one group per platform with at least one enabled account whose
-// platform row still exists; models come from the kind — simulated
-// kinds via the plugin models hook, dialect kinds from the stored
-// platform.models JSON (+ traits). Overrides are applied on read
-// (TS applyModelOverrides wraps every kind.models()).
+// effectivePlatformCatalog computes the platform's model catalog in the
+// fixed precedence order (no source switching by caller):
+//
+//  1. 人工元数据 override（整体最外层：字段覆盖 + 新增模型追加在后）
+//  2. 平台行的源目录与 traits（上游报告 / 插件 models 钩子；只给已知字段）
+//  3. 代码表（Go 侧当前没有开放平台代码表；模拟端由插件 models 钩子给出）
+//  4. 共性表（仅当平台行 TraitsFromCommon 打开：只补前几层都没说的字段）
+//     → 最小形状（只有 id/displayName）
+//
+// All backend faces (ListModels, ListUpstreams.models/modelCount, /health,
+// routing/seeding) must read THIS computed result, not raw platform row JSON.
+func (s *service) effectivePlatformCatalog(
+	ctx context.Context,
+	st modelsStore,
+	plat store.PlatformRow,
+	accounts []store.ProviderRow,
+) ([]catalogModel, error) {
+	kind := strings.ToLower(strings.TrimSpace(plat.Kind))
+	if kind == "" && len(accounts) > 0 {
+		kind = s.credentialKindOf(accounts[0])
+	}
+	rowBase := dialectCatalogModels(parsePlatformModels(plat.Models))
+	base := rowBase
+	if kind != "" && s.isPluginKind(kind) && len(accounts) > 0 {
+		base = mergeModelCatalogs(rowBase, s.pluginCatalogModels(ctx, kind, accounts[0]))
+	}
+	if plat.TraitsFromCommon {
+		for i := range base {
+			applyCommonTraitsToModel(&base[i], base[i].ID)
+		}
+	}
+	var overrides []overrideFields
+	if st != nil {
+		var err error
+		overrides, err = s.readOverrides(ctx, st, plat.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return applyCatalogOverrides(base, overrides), nil
+}
+
+func catalogModelIDs(models []catalogModel) []string {
+	out := make([]string, 0, len(models))
+	for _, m := range models {
+		if strings.TrimSpace(m.ID) != "" {
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
+// mergeModelCatalogs overlays plugin models onto the row-derived base:
+// same-id plugin entries replace the base entry, plugin-only entries append.
+func mergeModelCatalogs(base, overlay []catalogModel) []catalogModel {
+	out := append([]catalogModel(nil), base...)
+	idx := map[string]int{}
+	for i, m := range out {
+		idx[strings.ToLower(m.ID)] = i
+	}
+	for _, m := range overlay {
+		key := strings.ToLower(m.ID)
+		if i, ok := idx[key]; ok {
+			out[i] = m
+			continue
+		}
+		idx[key] = len(out)
+		out = append(out, m)
+	}
+	return out
+}
+
 func (s *service) catalogGroupsOf(ctx context.Context, st modelsStore) (map[string][]catalogModel, error) {
 	providers, err := st.ListProviders(ctx)
 	if err != nil {
@@ -160,20 +226,10 @@ func (s *service) catalogGroupsOf(ctx context.Context, st modelsStore) (map[stri
 	}
 	out := map[string][]catalogModel{}
 	for _, platform := range order {
-		row := firstAccount[platform]
-		kind := s.kindOfMergedRow(platform, row.Kind)
-		var models []catalogModel
-		if s.isPluginKind(kind) {
-			models = s.pluginCatalogModels(ctx, kind, row)
-		} else {
-			prow := byID[platform]
-			models = dialectCatalogModels(parsePlatformModels(prow.Models))
-		}
-		overrides, err := s.readOverrides(ctx, st, platform)
+		models, err := s.effectivePlatformCatalog(ctx, st, byID[platform], []store.ProviderRow{firstAccount[platform]})
 		if err != nil {
 			return nil, err
 		}
-		models = applyCatalogOverrides(models, overrides)
 		if len(models) == 0 {
 			continue
 		}
@@ -183,31 +239,16 @@ func (s *service) catalogGroupsOf(ctx context.Context, st modelsStore) (map[stri
 }
 
 // catalogModelCountForPlatform is TS upstreamModelCount: the platform's
-// kind catalog for its first account (any enabled state), wrapped by
-// platform_model_override. Used by ListUpstreams.modelCount so the panel's
-// model counter and GroupPicker agree with ListModels.
+// computed catalog (kind models + overrides) for its first account. Used by
+// ListUpstreams.modelCount so the panel's model counter and ListModels agree.
 func (s *service) catalogModelCountForPlatform(ctx context.Context, st modelsStore, plat store.PlatformRow, accounts []store.ProviderRow) (int, error) {
 	if len(accounts) == 0 {
 		return 0, nil
 	}
-	kind := strings.ToLower(strings.TrimSpace(plat.Kind))
-	if kind == "" {
-		kind = s.credentialKindOf(accounts[0])
-	}
-	if kind == "" {
-		return 0, nil
-	}
-	var models []catalogModel
-	if s.isPluginKind(kind) {
-		models = s.pluginCatalogModels(ctx, kind, accounts[0])
-	} else {
-		models = dialectCatalogModels(parsePlatformModels(plat.Models))
-	}
-	overrides, err := s.readOverrides(ctx, st, plat.ID)
+	models, err := s.effectivePlatformCatalog(ctx, st, plat, accounts)
 	if err != nil {
 		return 0, err
 	}
-	models = applyCatalogOverrides(models, overrides)
 	return len(models), nil
 }
 
