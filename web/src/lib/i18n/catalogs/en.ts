@@ -273,7 +273,6 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.inferenceResultTitle': 'Latest result',
   'upstreams.inferenceOk': 'Test passed',
   'upstreams.inferenceFailed': 'Test failed',
-  'upstreams.inferenceRequestFailed': 'Request failed: {{message}}',
   'upstreams.inferencePromptUsed': 'Actual prompt',
   'upstreams.inferenceReply': 'Reply',
   'upstreams.inferenceDuration': 'Duration',

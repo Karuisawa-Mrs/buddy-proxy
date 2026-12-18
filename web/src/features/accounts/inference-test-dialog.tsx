@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { ConnectError } from '@connectrpc/connect'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Stethoscope } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -35,6 +37,18 @@ const AUTO_EFFORT = '__default__'
  * 模型只能从平台目录里选（目录加载中、为空、失败都不允许提交）。结果留在弹窗
  * 里，改提示词或模型再测也不会把上一次的结果冲掉，直到下一次结果回来。
  */
+/**
+ * RPC 传输错误直接露出原始报错：ConnectError 优先取 rawMessage（服务端原文），
+ * 不套错误码兜底前缀，避免把完整 detail 埋在泛化文案后面。
+ */
+function transportErrorText(error: unknown, t: TFunction): string {
+  if (error instanceof ConnectError) {
+    const detail = error.rawMessage || error.message
+    if (detail) return detail
+  }
+  return describeErrorText(error, t)
+}
+
 export function InferenceTestDialog({
   open,
   onOpenChange,
@@ -244,12 +258,12 @@ export function InferenceTestDialog({
                   }
                 >
                   {test.isError
-                    ? t('upstreams.inferenceRequestFailed', {
-                        message: describeErrorText(test.error, t),
-                      })
+                    ? transportErrorText(test.error, t)
                     : result?.ok
                       ? result.reply || '—'
-                      : result?.message || t('upstreams.inferenceFailed')}
+                      : result?.message?.trim()
+                        ? result.message
+                        : t('upstreams.inferenceFailed')}
                 </div>
                 {result && !test.isError ? (
                   <dl className='grid grid-cols-[auto_1fr] content-start gap-x-3 gap-y-1 text-xs'>

@@ -1,5 +1,6 @@
 import { create, type MessageInitShape } from '@bufbuild/protobuf'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Code, ConnectError } from '@connectrpc/connect'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
@@ -1359,6 +1360,130 @@ describe('推理测试', () => {
     expect(box).toHaveClass('border-destructive')
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('后端失败结果完整展示长 message，不带请求失败或推理请求失败前缀', async () => {
+    const user = userEvent.setup({ delay: null })
+    const full =
+      'pipeline: upstream status 404: model xxx not found (POST https://u/v1/chat/completions model=xxx)'
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => modelCatalog(),
+        TestAccountInference: () =>
+          create(TestAccountInferenceResponseSchema, {
+            ok: false,
+            message: full,
+            reply: '',
+            model: 'model-a',
+            durationMs: 300n,
+            promptTokens: 0n,
+            completionTokens: 0n,
+            totalTokens: 0n,
+            tokensPerSecond: 0,
+          }),
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+    })
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    await waitFor(() => {
+      expect(dialog.querySelector('[data-result="failed"]')).not.toBeNull()
+    })
+    const box = dialog.querySelector('[data-result="failed"]') as HTMLElement
+    expect(box.textContent).toBe(full)
+    expect(box).toHaveClass('border-destructive')
+    expect(box).toHaveClass('whitespace-pre-wrap')
+    expect(box).toHaveClass('break-all')
+    expect(box.textContent).not.toContain('请求失败')
+    expect(box.textContent).not.toContain('推理请求失败')
+    expect(box.textContent).not.toContain('测试失败')
+  })
+
+  it('RPC 传输错误完整展示 detail，不带请求失败包装', async () => {
+    const user = userEvent.setup({ delay: null })
+    const detail =
+      'transport: dial tcp 127.0.0.1:6450: connect: connection refused'
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => modelCatalog(),
+        TestAccountInference: () => {
+          throw new ConnectError(detail, Code.Unavailable)
+        },
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+    })
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    await waitFor(() => {
+      expect(dialog.querySelector('[data-result="failed"]')).not.toBeNull()
+    })
+    const box = dialog.querySelector('[data-result="failed"]') as HTMLElement
+    expect(box.textContent).toBe(detail)
+    expect(box).toHaveAttribute('role', 'alert')
+    expect(box.textContent).not.toContain('请求失败')
+    expect(box.textContent).not.toContain('推理请求失败')
+  })
+
+  it('后端失败但 message 为空时显示通用兜底', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith(
+      [account()],
+      {
+        ListModels: () => modelCatalog(),
+        TestAccountInference: () =>
+          create(TestAccountInferenceResponseSchema, {
+            ok: false,
+            message: '',
+            reply: '',
+            model: 'model-a',
+            durationMs: 300n,
+            promptTokens: 0n,
+            completionTokens: 0n,
+            totalTokens: 0n,
+            tokensPerSecond: 0,
+          }),
+      },
+      { credential: { inference: true } }
+    )
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user)
+    await user.click(await screen.findByRole('button', { name: '测试' }))
+    const dialog = await screen.findByRole('dialog')
+    const model = within(dialog).getByRole('combobox', { name: '模型' })
+    await waitFor(() => {
+      expect(model).toBeEnabled()
+    })
+    await user.click(within(dialog).getByRole('button', { name: '开始测试' }))
+
+    await waitFor(() => {
+      expect(dialog.querySelector('[data-result="failed"]')).not.toBeNull()
+    })
+    const box = dialog.querySelector('[data-result="failed"]') as HTMLElement
+    expect(box.textContent?.trim()).toBe('测试失败')
   })
 
   it('模型目录为空：说清楚没有可选模型且无法提交', async () => {

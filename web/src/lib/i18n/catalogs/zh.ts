@@ -266,7 +266,6 @@ export const zh = {
   'upstreams.inferenceResultTitle': '本次结果',
   'upstreams.inferenceOk': '测试通过',
   'upstreams.inferenceFailed': '测试失败',
-  'upstreams.inferenceRequestFailed': '请求失败：{{message}}',
   'upstreams.inferencePromptUsed': '实际 prompt',
   'upstreams.inferenceReply': '回复',
   'upstreams.inferenceDuration': '耗时',
