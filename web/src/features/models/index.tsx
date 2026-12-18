@@ -420,7 +420,7 @@ export function PublishedModelsPage() {
                           </Button>
                         )}
                         <Button
-                          variant='outline'
+                          variant='ghost'
                           size='icon-sm'
                           title={t('models.edit')}
                           aria-label={t('models.edit')}
@@ -430,7 +430,7 @@ export function PublishedModelsPage() {
                         </Button>
                         <Button
                           variant='ghost'
-                          size='icon'
+                          size='icon-sm'
                           className='text-destructive hover:text-destructive'
                           title={t('models.delete')}
                           aria-label={t('models.delete')}

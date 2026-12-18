@@ -180,7 +180,6 @@ export const zh = {
   'upstreams.collapseAccounts': '收起 {{id}} 的账号与凭据',
   'upstreams.collapse': '收起',
   'upstreams.expand': '展开',
-  'upstreams.cooldownUntil': '冷却到 {{time}}',
   'upstreams.edit': '编辑',
   'upstreams.refreshedModels_one': '已刷新，{{count}} 个模型',
   'upstreams.refreshedModels_other': '已刷新，{{count}} 个模型',

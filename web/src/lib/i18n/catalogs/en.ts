@@ -186,7 +186,6 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.collapseAccounts': 'Collapse accounts and credentials for {{id}}',
   'upstreams.collapse': 'Collapse',
   'upstreams.expand': 'Expand',
-  'upstreams.cooldownUntil': 'Cooling until {{time}}',
   'upstreams.edit': 'Edit',
   'upstreams.refreshedModels_one': 'Refreshed, {{count}} model',
   'upstreams.refreshedModels_other': 'Refreshed, {{count}} models',

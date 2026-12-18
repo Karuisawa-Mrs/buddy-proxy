@@ -23,7 +23,7 @@ import { ClaimButton } from '@/features/upstreams/claim-button'
 import type { ProviderKeyAccess } from '@/features/accounts/provider-key-fields'
 import { QuotaSummary } from '@/features/balance/quota'
 import { targetWeight } from '@/features/models/model-dialog'
-import { formatDateTime, formatLocalMoment } from '@/lib/format'
+import { formatDateTime } from '@/lib/format'
 import { credentialKindLabel } from '@/lib/credential-kind'
 import type {
   Account,
@@ -394,31 +394,12 @@ export function ProviderAccounts({
                 {account.weight}
               </TableCell>
               <TableCell>
-                <div className='grid gap-0.5'>
-                  <StatusBadge
-                    status={account.status}
-                    labels={accountStatusLabels(t)}
-                  />
-                  {/* 后端说了原因就用它的话：凭据被拒、令牌过期都在这儿。 */}
-                  {account.detail ? (
-                    <span className='text-xs text-destructive'>
-                      {account.detail}
-                    </span>
-                  ) : null}
-                  {/* 路由暂时绕开这个账号：说清楚到什么时候、因为什么。 */}
-                  {account.cooldownUntilMs > 0n ? (
-                    <span className='text-xs text-muted-foreground'>
-                      {t('upstreams.cooldownUntil', {
-                        time: formatLocalMoment(account.cooldownUntilMs),
-                      })}
-                      {account.cooldownReason
-                        ? t('upstreams.cooldownReason', {
-                            reason: cooldownReasonLabel(account.cooldownReason, t),
-                          })
-                        : ''}
-                    </span>
-                  ) : null}
-                </div>
+<div className='grid gap-0.5'>
+  <StatusBadge
+    status={account.status}
+    labels={accountStatusLabels(t)}
+  />
+</div>
               </TableCell>
               <TableCell className='text-right font-mono'>
                 {account.credentialCount}

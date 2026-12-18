@@ -182,7 +182,7 @@ describe('平台下的账号', () => {
     expect(within(row).getAllByRole('button').at(-1)).toBe(logout)
   })
 
-  it('后端说了账号为什么不可用，就照它的话显示', async () => {
+  it('状态徽章下面不显示账号原因文本', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith([
       account({
@@ -196,12 +196,15 @@ describe('平台下的账号', () => {
 
     await expand(user)
 
+    const cell = await screen.findByText('主账号')
+    const row = cell.closest('tr') as HTMLElement
+    expect(within(row).getByText('出错')).toBeInTheDocument()
     expect(
-      await screen.findByText('凭据被上游拒了，要重新登录')
-    ).toBeInTheDocument()
+      screen.queryByText('凭据被上游拒了，要重新登录')
+    ).not.toBeInTheDocument()
   })
 
-  it('账号在冷却中：说清楚冷却到什么时候、因为什么', async () => {
+  it('账号冷却时不在状态徽章下显示冷却文本', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith([
       account({
@@ -216,47 +219,8 @@ describe('平台下的账号', () => {
 
     const cell = await screen.findByText('主账号')
     const row = cell.closest('tr') as HTMLElement
-    expect(within(row).getByText(/冷却到 .*（rate-limit）/)).toBeInTheDocument()
-  })
-
-  it('冷却原因是 refused：说成人话', async () => {
-    const user = userEvent.setup({ delay: null })
-    const client = clientWith([
-      account({
-        cooldownUntilMs: 1793160000000n,
-        cooldownReason: 'refused',
-      }),
-    ])
-
-    renderWithClient({ client, children: <UpstreamsPage /> })
-
-    await expand(user)
-
-    const cell = await screen.findByText('主账号')
-    const row = cell.closest('tr') as HTMLElement
-    expect(
-      within(row).getByText(/冷却到 .*（上游拒绝服务）/)
-    ).toBeInTheDocument()
-  })
-
-  it('冷却原因认不出时原样显示，不吞掉', async () => {
-    const user = userEvent.setup({ delay: null })
-    const client = clientWith([
-      account({
-        cooldownUntilMs: 1793160000000n,
-        cooldownReason: 'weird-reason',
-      }),
-    ])
-
-    renderWithClient({ client, children: <UpstreamsPage /> })
-
-    await expand(user)
-
-    const cell = await screen.findByText('主账号')
-    const row = cell.closest('tr') as HTMLElement
-    expect(
-      within(row).getByText(/冷却到 .*（weird-reason）/)
-    ).toBeInTheDocument()
+    expect(within(row).queryByText(/冷却到/)).not.toBeInTheDocument()
+    expect(within(row).queryByText(/rate-limit/)).not.toBeInTheDocument()
   })
 
   it('点「登录」按平台与账号行发起一次登录，login_id 记在 hash 里', async () => {
@@ -641,7 +605,7 @@ describe('平台下的账号', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('凭据被拒要如实显示，不能装作没事', async () => {
+  it('账号原因文本不上屏，凭据表的错误照常显示', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith(
       [account({ status: 'error', detail: '凭据被上游拒了' })],
@@ -653,8 +617,8 @@ describe('平台下的账号', () => {
 
     await expand(user)
 
-    expect(await screen.findByText('凭据被上游拒了')).toBeInTheDocument()
-    expect(screen.getByText('refresh 被拒绝')).toBeInTheDocument()
+    expect(await screen.findByText('refresh 被拒绝')).toBeInTheDocument()
+    expect(screen.queryByText('凭据被上游拒了')).not.toBeInTheDocument()
   })
 
   it('类型列印中文，协议值不上屏', async () => {
