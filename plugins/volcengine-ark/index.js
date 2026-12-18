@@ -1,64 +1,29 @@
-// plugins/volcengine-ark/index.js — 火山方舟（Volcengine Ark）插件（JS 形态）。
+// plugins/volcengine-ark/index.js — 火山方舟（Volcengine Ark）额度插件（JS 形态）。
 //
-// 离线可核实的事实来源（只读参考，未联网）：
-//   - ~/otherprojects/ark-cli/skills/arkcli-auth/references/arkcli-auth-login.md
-//       火山 SSO OAuth：authorize / token 端点、cross-device client_id、
-//       redirect_uri、PKCE(S256)+state、refresh 必须用签发时的 client_id、
-//       无浏览器两段式（页面显示 base64 授权码，用户粘贴回来）。
-//   - ~/otherprojects/ark-cli/skills/arkcli-usage/references/arkcli-usage-plan.md
-//       套餐额度走控制面 open.volcengineapi.com 的 GetAFPUsage / GetCodingPlanUsage
-//       （AK/SK 签名；推理 API Key 调不动），响应经 arkcli 投影成 periods。
-//   - ~/otherprojects/magpie/internal/provider/volcengine_usage.go（+ _test.go）
-//       Volcengine V4 签名（SDK 对拍向量）、GetAFPUsage / GetCodingPlanUsage
-//       响应解析、plan 端点（/api/plan、/api/coding）与区域推导。
+// 官方事实（火山方舟文档）：
+//   - 数据面推理：Base URL https://ark.cn-beijing.volces.com/api/v3，
+//     Authorization: Bearer <ARK_API_KEY>；推理凭据由平台行与账号的 API Key 管。
+//   - 管控面额度：Base URL https://ark.cn-beijing.volcengineapi.com/，
+//     GetAFPUsage（Agent Plan）/ GetCodingPlanUsage（Coding Plan）。
+//     这两个接口仅支持 Access Key 签名鉴权（HMAC-SHA256 V4），不接受
+//     OAuth / SSO 会话，也不接受推理 API Key。因此本插件不导出 loginFlow
+//     与 credential：额度只凭平台行上的 AccessKey ID / SecretAccessKey 查询。
 //
 // IO 只经宿主原语：host.http.fetch / host.store / host.config / host.log /
-// host.now / host.uuid / host.crypto（sha256、hmacSha256、randomBytes）。本模块不碰
-// fetch/process/require/Node 标准库/定时器。
+// host.now / host.crypto（sha256、hmacSha256）。本模块不碰 fetch/process/
+// require/Node 标准库/定时器。
 //
-// 插件契约（manifest + 钩子）：
-//   manifest 数据面 + loginFlow(method=code) +
-//   quotaProbe + credential(test/refresh)。开放平台不导出 forward：推理走宿主方言转发。
-//
-// 有意偏离 / 假设（逐条，离线无法核实的写进交付报告）：
-//   1. 登录两段式：宿主在 begin/poll/commit/exchangeCode 的 ctx 里回传本次
-//      登录的 loginId 与 begin 返回的 state 映射（ctx.ticket）。本插件按
-//      loginId 隔离 host.store 里的 pending（PKCE code_verifier/state），
-//      exchangeCode 同时校验 ctx.ticket.state 与 pending.state。
-//   2. 宿主 quotaProbe ctx 已带平台行 baseUrl（refresh 与凭据测试都传）；
-//      插件按 ctx.baseUrl → host.config VOLCENGINE_ARK_BASE_URL
-//      → manifest defaultBaseUrl 判 plan（/api/plan→GetAFPUsage、
-//      /api/coding→GetCodingPlanUsage、/api/v3 按量付费无套餐窗）。
-//   3. 控制面签名需要 HMAC-SHA256：宿主 host.crypto 已提供 hmacSha256（接受
-//      字符串或 Uint8Array）；本文件优先用宿主原语，并保留纯 JS SHA256+HMAC
-//      回退（与 plugins/workbuddy-cn 先例同形，非 Node crypto），用
-//      volc-sdk-golang 对拍向量在 e2e 里钉死签名。
-//   4. 粘贴的 base64 授权码内部结构离线不可见：按 JSON / query / code#state
-//      三种形态尝试解出 {code,state}；解不出就把整段当 code 直接换 token。
-//   5. 数据面只实现 OpenAI 兼容 /chat/completions（/responses 未接）。
-//   6. 火山控制面响应解析沿用 magpie 已核实的字段形状（AgentPlan 多形态桶、
-//      CodingPlan QuotaUsage[]）；真实账号未在线验证。
+// 插件契约：manifest + quotaProbe。开放平台不导出 forward：推理走宿主通用
+// 的 OpenAI 兼容方言转发。
 
 export const manifest = {
   id: "volcengine-ark",
   api: "^1",
-  version: "1.0.0",
+  version: "1.1.0",
   label: "火山方舟（Volcengine Ark）",
-  // 登录链：火山 SSO OAuth（cross-device 无浏览器两段式：begin 出授权 URL，
-  // 用户粘贴页面显示的 base64 授权码，exchangeCode 换 token）。宿主 method
-  // "code" 要求 begin + exchangeCode + commit。
-  login: "code",
-  // 数据面推理永远用 API Key（ark-...，Bearer）；OAuth 会话用于控制面/身份。
   inferWith: "api_key",
-  // 默认普通数据面（/api/v3）；套餐路由 /api/plan/v3、/api/coding/v3 走配置覆盖。
   defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-  allowedHosts: [
-    "*.volces.com",
-    "signin.volcengine.com",
-    "open.volcengineapi.com",
-  ],
-  // 控制面额度插件声明：认平台行的三个数据面基址（含套餐端点），
-  // fields 是控制面 AK/SK（推理 API Key 调额度接口会被拒）。
+  allowedHosts: ["*.volces.com", "*.volcengineapi.com"],
   quota: {
     id: "volcengine-ark-plan",
     baseUrls: [
@@ -68,67 +33,37 @@ export const manifest = {
     ],
     label: "火山方舟套餐额度",
     fields: [
-      { name: "access_key", label: "AccessKey ID（额度查询）", secret: false },
-      { name: "secret_key", label: "SecretAccessKey（额度查询）", secret: true },
+      { name: "access_key", label: "AccessKey ID", secret: false },
+      { name: "secret_key", label: "SecretAccessKey", secret: true },
     ],
   },
   configGroups: [{ prefix: "VOLCENGINE_ARK_", group: "volcengine-ark" }],
 };
 
 // ---------------------------------------------------------------------------
-// 常量（离线可核实出处见文件头）
+// 常量
 // ---------------------------------------------------------------------------
 
-const SIGNIN_BASE_DEFAULT = "https://signin.volcengine.com";
-const AUTHORIZE_PATH = "/authorize/oauth/authorize";
-const TOKEN_PATH = "/authorize/oauth/token";
-const CROSS_DEVICE_CLIENT_ID = "trn:signin:::devtools/cross-device";
-const CROSS_DEVICE_REDIRECT_URI = "https://signin.volcengine.com/authorize/oauth/authorize";
-const OAUTH_SCOPE = "Console:All:All";
-const LOGIN_TTL_MS = 10 * 60 * 1000;
-
-const OPENAPI_HOST = "open.volcengineapi.com";
-const OPENAPI_URL_DEFAULT = "https://open.volcengineapi.com";
 const OPENAPI_VERSION = "2024-01-01";
 const VOLC_SERVICE = "ark";
 const DEFAULT_REGION = "cn-beijing";
 
 const MANIFEST_DEFAULT_BASE = "https://ark.cn-beijing.volces.com/api/v3";
-const USER_AGENT = "agentfacade-volcengine-ark/1.0";
 
 // host.config 覆盖键（测试/本地假上游用；缺省落生产地址）。
 const CFG_BASE_URL = "VOLCENGINE_ARK_BASE_URL";
-const CFG_AUTHORIZE_URL = "VOLCENGINE_ARK_AUTHORIZE_URL";
-const CFG_TOKEN_URL = "VOLCENGINE_ARK_TOKEN_URL";
 const CFG_OPENAPI_URL = "VOLCENGINE_ARK_OPENAPI_URL";
+const CFG_OPENAPI_HOST = "VOLCENGINE_ARK_OPENAPI_HOST";
 const CFG_REGION = "VOLCENGINE_ARK_REGION";
-const CFG_API_KEY = "VOLCENGINE_ARK_API_KEY";
 const CFG_ACCESS_KEY = "VOLCENGINE_ARK_ACCESS_KEY";
 const CFG_SECRET_KEY = "VOLCENGINE_ARK_SECRET_KEY";
 
-const PENDING_KEY = "login:pending:volcengine-ark";
-const pendingKeyOf = (ctx) => {
-  const loginId = String(ctx?.loginId ?? "").trim();
-  return loginId ? `${PENDING_KEY}:${loginId}` : PENDING_KEY;
-};
-const ticketOf = (ctx) => (isPlainObject(ctx?.ticket) ? ctx.ticket : null);
-const sessionKey = (accountId) => `session:provider:${accountId}`;
-const apiKeyKey = (accountId) => `key:provider:${accountId}:key`;
+
 const accessKeyKey = (accountId) => `key:provider:${accountId}:access_key`;
 const secretKeyKey = (accountId) => `key:provider:${accountId}:secret_key`;
 
-// ir.EventKind（go/internal/ir/ir.go iota）
-const K_START = 0;
-const K_TEXT = 1;
-const K_THINK = 2;
-const K_TOOL_START = 6;
-const K_TOOL_ARGS = 7;
-const K_STOP = 10;
-const K_USAGE = 11;
-const K_ERROR = 12;
-
 // ---------------------------------------------------------------------------
-// 宿主绑定（同 minimax/workbuddy 先例）
+// 宿主绑定
 // ---------------------------------------------------------------------------
 
 let boundHost = null;
@@ -245,14 +180,14 @@ function secretText(v) {
   if (v == null) return "";
   if (typeof v === "string") return v.trim();
   if (isPlainObject(v)) {
-    const t = v.apiKey ?? v.value ?? v.secret ?? v.secretAccessKey ?? v.accessKeyId;
+    const t = v.accessKeyId ?? v.access_key ?? v.value ?? v.secretAccessKey ?? v.secret_key;
     return typeof t === "string" ? t.trim() : "";
   }
   return "";
 }
 
 // ---------------------------------------------------------------------------
-// 纯 JS SHA256 / HMAC-SHA256 / base64（宿主缺 hmacSha256 时的回退；非 Node crypto）
+// 纯 JS SHA256 / HMAC-SHA256（宿主缺 hmacSha256 时的回退；非 Node crypto）
 // ---------------------------------------------------------------------------
 
 function utf8Bytes(text) {
@@ -265,26 +200,6 @@ function utf8Bytes(text) {
     else if (cp < 0x800) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
     else if (cp < 0x10000) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
     else out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-  }
-  return out;
-}
-
-function bytesToUtf8(bytes) {
-  let out = "";
-  for (let i = 0; i < bytes.length; ) {
-    const b = bytes[i];
-    let cp;
-    let n;
-    if (b < 0x80) { cp = b; n = 1; }
-    else if ((b & 0xe0) === 0xc0) { cp = b & 0x1f; n = 2; }
-    else if ((b & 0xf0) === 0xe0) { cp = b & 0x0f; n = 3; }
-    else if ((b & 0xf8) === 0xf0) { cp = b & 0x07; n = 4; }
-    else { cp = 0xfffd; n = 1; }
-    for (let j = 1; j < n && i + j < bytes.length; j++) cp = (cp << 6) | (bytes[i + j] & 0x3f);
-    i += n;
-    out += cp > 0xffff
-      ? String.fromCharCode(0xd800 + ((cp - 0x10000) >> 10), 0xdc00 + ((cp - 0x10000) & 0x3ff))
-      : String.fromCharCode(cp);
   }
   return out;
 }
@@ -382,24 +297,6 @@ function base64UrlToBytes(text) {
   return bytes;
 }
 
-function bytesToBase64(bytes) {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i] & 0xff;
-    const b1 = i + 1 < bytes.length ? bytes[i + 1] & 0xff : 0;
-    const b2 = i + 2 < bytes.length ? bytes[i + 2] & 0xff : 0;
-    out += B64[b0 >> 2];
-    out += B64[((b0 & 3) << 4) | (b1 >> 4)];
-    out += i + 1 < bytes.length ? B64[((b1 & 15) << 2) | (b2 >> 6)] : "=";
-    out += i + 2 < bytes.length ? B64[b2 & 63] : "=";
-  }
-  return out;
-}
-
-function bytesToBase64Url(bytes) {
-  return bytesToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
 function digestToBytes(digest) {
   if (Array.isArray(digest) || digest instanceof Uint8Array) return [...digest].slice(0, 32);
   if (typeof digest === "string") {
@@ -445,42 +342,7 @@ async function hmacSha256BytesOf(host, keyBytes, msgBytes) {
 }
 
 // ---------------------------------------------------------------------------
-// 随机源 / PKCE
-// ---------------------------------------------------------------------------
-
-async function randomToken(host, bytes) {
-  const fn = host?.crypto?.randomBytes;
-  if (typeof fn === "function") {
-    try {
-      const v = fn.call(host.crypto, bytes);
-      const out = v && typeof v.then === "function" ? await v : v;
-      if (typeof out === "string" && out !== "") return out;
-    } catch {
-      // 落 uuid。
-    }
-  }
-  const uuid = host?.uuid?.();
-  const base = typeof uuid === "string" && uuid ? uuid : `${Date.now()}-${Math.random()}`;
-  return base.replace(/-/g, "");
-}
-
-async function sha256Base64Url(host, text) {
-  const fn = host?.crypto?.sha256;
-  if (typeof fn === "function") {
-    try {
-      const v = fn.call(host.crypto, text);
-      const out = v && typeof v.then === "function" ? await v : v;
-      if (typeof out === "string" && out !== "") return out.replace(/=+$/g, "");
-    } catch {
-      // 落纯 JS。
-    }
-  }
-  return bytesToBase64Url(sha256BytesPure(utf8Bytes(text)));
-}
-
-// ---------------------------------------------------------------------------
-// 火山 V4 签名（volc-sdk-golang base/sign.go GetSignRequest 的等价实现；
-// magpie/internal/provider/volcengine_usage.go 已用 SDK 输出对拍）
+// 火山 V4 签名（volc-sdk-golang base/sign.go GetSignRequest 的等价实现）
 // ---------------------------------------------------------------------------
 
 function pad2(n) {
@@ -514,7 +376,7 @@ function volcQueryString(params) {
   return keys.map((k) => `${pctEncode(k)}=${pctEncode(params[k])}`).join("&");
 }
 
-async function volcAuthorization(host, ak, sk, region, action, bodyText, nowMs) {
+async function volcAuthorization(host, ak, sk, region, action, bodyText, nowMs, openapiHost) {
   const xDate = formatVolcXDate(nowMs);
   const date = xDate.slice(0, 8);
   const contentSha = await sha256HexOf(host, bodyText);
@@ -522,7 +384,7 @@ async function volcAuthorization(host, ak, sk, region, action, bodyText, nowMs) 
   const signedHeaders = "content-type;host;x-content-sha256;x-date";
   const canonicalHeaders =
     "content-type:application/json\n" +
-    `host:${OPENAPI_HOST}\n` +
+    `host:${openapiHost}\n` +
     `x-content-sha256:${contentSha}\n` +
     `x-date:${xDate}\n`;
   const canonical = ["POST", "/", query, canonicalHeaders, signedHeaders, contentSha].join("\n");
@@ -554,22 +416,6 @@ async function baseUrlOf(host, ref) {
   return cfgString(host, CFG_BASE_URL, MANIFEST_DEFAULT_BASE);
 }
 
-function planOfBaseUrl(baseUrl) {
-  try {
-    const u = new URL(String(baseUrl));
-    const path = String(u.pathname || "").replace(/\/+$/, "") + "/";
-    if (path.startsWith("/api/coding/")) {
-      return { action: "GetCodingPlanUsage", plan: "Coding Plan" };
-    }
-    if (path.startsWith("/api/plan/")) {
-      return { action: "GetAFPUsage", plan: "Agent Plan" };
-    }
-  } catch {
-    // 非法 URL：当作非套餐端点。
-  }
-  return null;
-}
-
 async function regionOf(host, baseUrl) {
   try {
     const hostname = new URL(String(baseUrl)).hostname.toLowerCase();
@@ -582,304 +428,21 @@ async function regionOf(host, baseUrl) {
   return cfg || DEFAULT_REGION;
 }
 
-// ---------------------------------------------------------------------------
-// 会话存取 / 授权码解析
-// ---------------------------------------------------------------------------
-
-async function loadSession(host, accountId) {
-  const v = await storeGetJson(host, sessionKey(accountId));
-  if (!isPlainObject(v)) return null;
-  if (typeof v.accessToken !== "string" || v.accessToken === "") return null;
-  return v;
-}
-
-async function saveSession(host, session, accountId) {
-  if (!host?.store?.set) throw new Error("宿主未提供 host.store，无法保存会话");
-  await host.store.set(sessionKey(accountId), session);
-}
-
-async function clearPending(host, ctx) {
-  if (host?.store?.set) await host.store.set(pendingKeyOf(ctx), null);
-}
-
-function sessionFromToken(body, previous, nowMs) {
-  const prev = isPlainObject(previous) ? previous : null;
-  const expiresIn = numberOf(body.expires_in);
-  const ttlSec = expiresIn !== null && expiresIn > 0 ? expiresIn : 3600;
-  const refreshToken =
-    typeof body.refresh_token === "string" && body.refresh_token !== ""
-      ? body.refresh_token
-      : (prev?.refreshToken ?? "");
-  return {
-    schemaVersion: 1,
-    clientId: CROSS_DEVICE_CLIENT_ID,
-    accessToken: String(body.access_token ?? ""),
-    refreshToken,
-    idToken: typeof body.id_token === "string" ? body.id_token : (prev?.idToken ?? ""),
-    tokenType: String(body.token_type ?? "Bearer"),
-    scope: String(body.scope ?? prev?.scope ?? OAUTH_SCOPE),
-    expiresAtMs: nowMs + Math.round(ttlSec * 1000),
-    generation: prev ? Number(prev.generation ?? 1) + 1 : 1,
-    loginAtMs: prev ? Number(prev.loginAtMs ?? nowMs) : nowMs,
-    refreshedAtMs: nowMs,
-  };
-}
-
-function parseCodeBlob(text) {
-  const s = String(text ?? "").trim();
-  if (s === "") return null;
-  if (s.startsWith("{")) {
-    const obj = parseJson(s);
-    if (isPlainObject(obj)) {
-      const nested = isPlainObject(obj.data) ? obj.data : obj;
-      const code = String(
-        nested.code ?? nested.auth_code ?? nested.authorization_code ?? "",
-      ).trim();
-      const state = String(nested.state ?? obj.state ?? "").trim();
-      if (code !== "") return { code, state };
-    }
-  }
-  let queryText = s;
-  const qIdx = s.indexOf("?");
-  if (qIdx >= 0) queryText = s.slice(qIdx + 1);
-  if (queryText.includes("=")) {
+async function openapiEndpointOf(host, region) {
+  const base = await cfgString(host, CFG_OPENAPI_URL, `https://ark.${region}.volcengineapi.com`);
+  let signHost = await cfgString(host, CFG_OPENAPI_HOST, "");
+  if (signHost === "") {
     try {
-      const params = new URLSearchParams(queryText);
-      const code = String(params.get("code") ?? "").trim();
-      const state = String(params.get("state") ?? "").trim();
-      if (code !== "") return { code, state };
+      signHost = new URL(base).host;
     } catch {
-      // 继续尝试别的形态。
+      signHost = `ark.${region}.volcengineapi.com`;
     }
   }
-  if (s.includes("#")) {
-    const parts = s.split("#");
-    const code = String(parts[0] ?? "").trim();
-    const state = String(parts[1] ?? "").trim();
-    if (code !== "") return { code, state };
-  }
-  return null;
-}
-
-function decodeAuthorizationCode(rawInput) {
-  const input = String(rawInput ?? "").trim();
-  if (input === "") return { code: "", state: "" };
-  // 先试 base64（标准/url-safe，可带或不带 padding，可含空白）。
-  const clean = input.replace(/\s+/g, "");
-  if (/^[A-Za-z0-9+/_=-]+$/.test(clean)) {
-    const bytes = base64UrlToBytes(clean);
-    if (bytes && bytes.length > 0) {
-      const decoded = bytesToUtf8(bytes);
-      const parsed = parseCodeBlob(decoded);
-      if (parsed && parsed.code) return parsed;
-    }
-  }
-  const parsed = parseCodeBlob(input);
-  if (parsed && parsed.code) return parsed;
-  return { code: input, state: "" };
+  return { base, host: signHost };
 }
 
 // ---------------------------------------------------------------------------
-// 登录链（method=code：begin 出授权 URL + 落 PKCE/state；exchangeCode 换 token）
-// ---------------------------------------------------------------------------
-
-const LOGIN_MESSAGE =
-  "请在任意设备浏览器打开上方链接完成火山 SSO 授权；页面会显示一段 base64 授权码，" +
-  "复制后粘贴到下方「授权码」并提交。";
-
-async function authorizeUrlOf(host, state, challenge) {
-  const base = await cfgString(host, CFG_AUTHORIZE_URL, `${SIGNIN_BASE_DEFAULT}${AUTHORIZE_PATH}`);
-  const params = new URLSearchParams();
-  params.set("response_type", "code");
-  params.set("client_id", CROSS_DEVICE_CLIENT_ID);
-  params.set("redirect_uri", CROSS_DEVICE_REDIRECT_URI);
-  params.set("scope", OAUTH_SCOPE);
-  params.set("state", state);
-  params.set("code_challenge", challenge);
-  params.set("code_challenge_method", "S256");
-  const sep = base.includes("?") ? "&" : "?";
-  return `${base}${sep}${params.toString()}`;
-}
-
-async function tokenEndpointOf(host) {
-  return cfgString(host, CFG_TOKEN_URL, `${SIGNIN_BASE_DEFAULT}${TOKEN_PATH}`);
-}
-
-async function refreshSession(host, session, accountId) {
-  if (!session || typeof session.refreshToken !== "string" || session.refreshToken === "") return null;
-  const tokenUrl = await tokenEndpointOf(host);
-  const form = new URLSearchParams();
-  form.set("grant_type", "refresh_token");
-  // RFC 6749 §6：refresh 必须用签发该 token 时的 client_id。
-  form.set("client_id", String(session.clientId || CROSS_DEVICE_CLIENT_ID));
-  form.set("refresh_token", session.refreshToken);
-  const r = await host.http.fetch(tokenUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-    },
-    body: form.toString(),
-  });
-  const status = respStatus(r);
-  const body = parseJson(respText(r)) ?? {};
-  if (!(status >= 200 && status < 300) || typeof body.error === "string") return null;
-  if (typeof body.access_token !== "string" || body.access_token === "") return null;
-  const next = sessionFromToken(body, session, nowOf(host));
-  await saveSession(host, next, accountId);
-  return next;
-}
-
-export const loginFlow = {
-  method: "code",
-  label: "火山方舟 SSO",
-  timeoutMs: LOGIN_TTL_MS,
-  async begin(hostArg, ctx) {
-    const host = resolveHostArg(hostArg);
-    const accountId = accountIdOf(ctx);
-    const nowMs = nowOf(host);
-    const codeVerifier = await randomToken(host, 32);
-    const state = await randomToken(host, 16);
-    const codeChallenge = await sha256Base64Url(host, codeVerifier);
-    const authorizationUrl = await authorizeUrlOf(host, state, codeChallenge);
-    const expiresAtMs = nowMs + LOGIN_TTL_MS;
-    if (host?.store?.set) {
-      await host.store.set(pendingKeyOf(ctx), {
-        codeVerifier,
-        state,
-        createdAtMs: nowMs,
-        expiresAtMs,
-        accountId,
-      });
-    }
-    return {
-      method: "code",
-      authorizationUrl,
-      userCode: "",
-      expiresAtMs,
-      message: LOGIN_MESSAGE,
-      state: { state, expiresAtMs },
-    };
-  },
-  async exchangeCode(hostArg, ctx, rawCode) {
-    const host = resolveHostArg(hostArg);
-    const accountId = accountIdOf(ctx);
-    const input = String(rawCode ?? "").trim();
-    if (input === "") throw new Error("缺少火山 SSO 授权码。");
-    const pending = await storeGetJson(host, pendingKeyOf(ctx));
-    if (!isPlainObject(pending)) {
-      throw new Error("没有待完成的火山 SSO 登录会话，请重新发起登录。");
-    }
-    const ticketState = ticketOf(ctx);
-    const ticketStateValue = String(ticketState?.state ?? "");
-    if (ticketStateValue && pending.state && ticketStateValue !== String(pending.state)) {
-      throw new Error("火山 SSO 登录会话与当前登录窗口不匹配，请重新发起登录。");
-    }
-    const ticketExpiresAtMs = Number(ticketState?.expiresAtMs ?? 0);
-    const expiresAtMs =
-      Number(pending.expiresAtMs) > 0 ? Number(pending.expiresAtMs) : ticketExpiresAtMs;
-    const nowMs = nowOf(host);
-    if (expiresAtMs > 0 && nowMs > expiresAtMs) {
-      await clearPending(host, ctx);
-      throw new Error("火山 SSO 登录窗口已过期，请重新发起登录。");
-    }
-    const decoded = decodeAuthorizationCode(input);
-    if (decoded.code === "") throw new Error("缺少火山 SSO 授权码。");
-    const expectedState = ticketStateValue || String(pending.state ?? "");
-    if (decoded.state && expectedState && decoded.state !== expectedState) {
-      throw new Error(
-        "火山 SSO 授权码的 state 与本次登录不匹配（CSRF），请粘贴当前这次登录页面显示的授权码。",
-      );
-    }
-    const tokenUrl = await tokenEndpointOf(host);
-    const form = new URLSearchParams();
-    form.set("grant_type", "authorization_code");
-    form.set("client_id", CROSS_DEVICE_CLIENT_ID);
-    form.set("code", decoded.code);
-    form.set("code_verifier", String(pending.codeVerifier ?? ""));
-    form.set("redirect_uri", CROSS_DEVICE_REDIRECT_URI);
-    const r = await host.http.fetch(tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: form.toString(),
-    });
-    const status = respStatus(r);
-    const text = respText(r);
-    const body = parseJson(text) ?? {};
-    if (!(status >= 200 && status < 300) || typeof body.error === "string") {
-      const errCode = String(body.error ?? `HTTP ${status}`);
-      const desc = String(body.error_description ?? body.message ?? "").slice(0, 200);
-      throw new Error(`火山 SSO 换取令牌失败（${errCode}）：${desc || text.slice(0, 200)}`);
-    }
-    if (typeof body.access_token !== "string" || body.access_token === "") {
-      throw new Error("火山 SSO 令牌响应里没有 access_token。");
-    }
-    const session = sessionFromToken(body, null, nowMs);
-    await saveSession(host, session, accountId);
-    await clearPending(host, ctx);
-    return {
-      ok: true,
-      message: "火山 SSO 登录完成。",
-      credentialId: sessionKey(accountId),
-      accountId,
-    };
-  },
-  async commit(hostArg, ctx, session) {
-    const host = resolveHostArg(hostArg);
-    const accountId = accountIdOf(ctx);
-    if (!isPlainObject(session) || typeof session.accessToken !== "string" || session.accessToken === "") {
-      throw new Error("登录结果里没有可保存的会话。");
-    }
-    await saveSession(
-      host,
-      { ...session, clientId: session.clientId || CROSS_DEVICE_CLIENT_ID },
-      accountId,
-    );
-    return sessionKey(accountId);
-  },
-};
-
-// ---------------------------------------------------------------------------
-// credential：test 报会话状态，refresh 用 refresh_token 换新令牌
-// ---------------------------------------------------------------------------
-
-export const credential = {
-  async test(accountRef) {
-    const host = currentHost();
-    const accountId = accountIdOf(accountRef);
-    const session = await loadSession(host, accountId);
-    if (!session) return { ok: false, message: "未登录火山方舟（没有 OAuth 会话）", generation: 0 };
-    const generation = Number(session.generation ?? 1);
-    if (Number(session.expiresAtMs) > 0 && Number(session.expiresAtMs) <= nowOf(host)) {
-      return { ok: false, message: "火山 SSO 会话已过期，需要刷新或重新登录", generation };
-    }
-    return { ok: true, message: `火山 SSO 会话可用（第 ${generation} 代）`, generation };
-  },
-  async refresh(accountRef) {
-    const host = currentHost();
-    const accountId = accountIdOf(accountRef);
-    const session = await loadSession(host, accountId);
-    if (!session) return { ok: false, message: "没有火山 SSO 会话，需要先登录", generation: 0 };
-    const generation = Number(session.generation ?? 1);
-    if (typeof session.refreshToken !== "string" || session.refreshToken === "") {
-      return { ok: false, message: "会话里没有 refresh_token，无法刷新", generation };
-    }
-    try {
-      const next = await refreshSession(host, session, accountId);
-      if (!next) return { ok: false, message: "刷新火山 SSO 会话失败，需要重新登录", generation };
-      return { ok: true, message: `火山 SSO 会话已刷新（第 ${next.generation} 代）`, generation: next.generation };
-    } catch (e) {
-      return { ok: false, message: `刷新火山 SSO 会话失败：${describeThrow(e)}`, generation };
-    }
-  },
-};
-
-
-// ---------------------------------------------------------------------------
-// quotaProbe：控制面 AK/SK V4 签名查询套餐窗口（GetAFPUsage / GetCodingPlanUsage）
+// quotaProbe：控制面 AK/SK V4 签名查询套餐窗口
 // ---------------------------------------------------------------------------
 
 function makeProbe(state, message, extra = {}) {
@@ -986,6 +549,40 @@ function isThrottleCode(code) {
   }
   return false;
 }
+
+function preferredActionsOf(baseUrl) {
+  try {
+    const path = String(new URL(String(baseUrl)).pathname || "").replace(/\/+$/, "") + "/";
+    if (path.startsWith("/api/coding/")) {
+      return [
+        { action: "GetCodingPlanUsage", plan: "Coding Plan" },
+        { action: "GetAFPUsage", plan: "Agent Plan" },
+      ];
+    }
+    if (path.startsWith("/api/plan/")) {
+      return [
+        { action: "GetAFPUsage", plan: "Agent Plan" },
+        { action: "GetCodingPlanUsage", plan: "Coding Plan" },
+      ];
+    }
+  } catch {
+    // 非法 URL：两种套餐都试。
+  }
+  return [
+    { action: "GetAFPUsage", plan: "Agent Plan" },
+    { action: "GetCodingPlanUsage", plan: "Coding Plan" },
+  ];
+}
+
+function parseActionReply(parsed, status) {
+  const apiErr = parsed?.ResponseMetadata?.Error;
+  if (isPlainObject(apiErr)) {
+    return { apiError: { code: String(apiErr.Code ?? ""), message: String(apiErr.Message ?? "") } };
+  }
+  if (!(status >= 200 && status < 300)) return { httpError: status };
+  return { result: parsed?.Result };
+}
+
 export async function quotaProbe(accountRef) {
   const host = currentHost();
   const accountId = accountIdOf(accountRef);
@@ -1001,78 +598,90 @@ export async function quotaProbe(accountRef) {
     if (accessKey === "" || secretKey === "") {
       return makeProbe(
         "missing",
-        "没有配置火山方舟 AccessKey ID / SecretAccessKey（控制面额度查询需要 AK/SK，推理 API Key 调不动）。",
+        "没有配置火山方舟 AccessKey ID / SecretAccessKey（控制面额度查询只支持 Access Key 签名鉴权）。",
       );
     }
     const baseUrl = await baseUrlOf(host, accountRef);
-    const plan = planOfBaseUrl(baseUrl);
-    if (!plan) {
-      return makeProbe(
-        "unknown",
-        "当前平台地址不是火山方舟套餐端点（/api/plan/v3 或 /api/coding/v3），按量付费账号没有套餐额度可查。",
-      );
-    }
     const region = await regionOf(host, baseUrl);
-    const openapiUrl = await cfgString(host, CFG_OPENAPI_URL, OPENAPI_URL_DEFAULT);
+    const openapi = await openapiEndpointOf(host, region);
     const nowMs = nowOf(host);
     const bodyText = "{}";
-    const signed = await volcAuthorization(host, accessKey, secretKey, region, plan.action, bodyText, nowMs);
-    const url = `${trimSlash(openapiUrl)}/?${signed.query}`;
-    const res = await host.http.fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Date": signed.xDate,
-        "X-Content-Sha256": signed.contentSha,
-        Authorization: signed.authorization,
-      },
-      body: bodyText,
-    });
-    const status = respStatus(res);
-    const text = respText(res);
-    const parsed = parseJson(text);
-    if (status === 429) {
-      const retryMs = retryAfterMs(res?.headers);
-      return makeProbe("rate_limited", "火山方舟控制面被限流（HTTP 429）。", {
-        recoverAt: retryMs === null ? null : nowMs + retryMs,
+    const candidates = preferredActionsOf(baseUrl);
+    let fallbackError = null;
+
+    for (const candidate of candidates) {
+      const signed = await volcAuthorization(
+        host,
+        accessKey,
+        secretKey,
+        region,
+        candidate.action,
+        bodyText,
+        nowMs,
+        openapi.host,
+      );
+      const url = `${trimSlash(openapi.base)}/?${signed.query}`;
+      const res = await host.http.fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Date": signed.xDate,
+          "X-Content-Sha256": signed.contentSha,
+          Authorization: signed.authorization,
+        },
+        body: bodyText,
       });
-    }
-    const apiErr = parsed?.ResponseMetadata?.Error;
-    if (isPlainObject(apiErr)) {
-      const code = String(apiErr.Code ?? "");
-      const message = String(apiErr.Message ?? "");
-      if (status === 401 || status === 403 || isKeyErrorCode(code)) {
-        return makeProbe(
-          "unauthorized",
-          `火山方舟控制面拒绝了 AccessKey（${code || `HTTP ${status}`}）：${message || "请检查 AK/SK 与 IAM 权限"}。`,
-        );
-      }
-      if (isThrottleCode(code)) {
+      const status = respStatus(res);
+      const text = respText(res);
+      const parsed = parseJson(text);
+      if (status === 429) {
         const retryMs = retryAfterMs(res?.headers);
-        return makeProbe("rate_limited", `火山方舟控制面限流（${code}）：${message}`, {
+        return makeProbe("rate_limited", "火山方舟控制面被限流（HTTP 429）。", {
           recoverAt: retryMs === null ? null : nowMs + retryMs,
         });
       }
-      return makeProbe("unknown", `火山方舟控制面返回错误（${code || `HTTP ${status}`}）：${message}`);
+      const outcome = parseActionReply(parsed, status);
+      if (outcome.apiError) {
+        const { code, message } = outcome.apiError;
+        if (status === 401 || status === 403 || isKeyErrorCode(code)) {
+          return makeProbe(
+            "unauthorized",
+            `火山方舟控制面拒绝了 AccessKey（${code || `HTTP ${status}`}）：${message || "请检查 AK/SK 与 IAM 权限"}。`,
+          );
+        }
+        if (isThrottleCode(code)) {
+          const retryMs = retryAfterMs(res?.headers);
+          return makeProbe("rate_limited", `火山方舟控制面限流（${code}）：${message}`, {
+            recoverAt: retryMs === null ? null : nowMs + retryMs,
+          });
+        }
+        fallbackError = makeProbe(
+          "unknown",
+          `火山方舟控制面返回错误（${code || `HTTP ${status}`}）：${message}`,
+        );
+        continue;
+      }
+      if (outcome.httpError) {
+        if (status === 401 || status === 403) {
+          return makeProbe("unauthorized", `火山方舟控制面鉴权失败（HTTP ${status}），请检查 AK/SK。`);
+        }
+        fallbackError = makeProbe("unknown", `火山方舟控制面答了 HTTP ${status}。`);
+        continue;
+      }
+      const windows =
+        candidate.action === "GetAFPUsage"
+          ? afpWindows(outcome.result)
+          : codingPlanWindows(outcome.result);
+      if (windows.length === 0) {
+        continue;
+      }
+      return makeProbe("ok", `火山方舟 ${candidate.plan} 额度已取到（${windows.length} 窗）。`, {
+        views: [{ upstreamId, accountId, tokenPlan: { windows } }],
+      });
     }
-    if (status === 401 || status === 403) {
-      return makeProbe("unauthorized", `火山方舟控制面鉴权失败（HTTP ${status}），请检查 AK/SK。`);
-    }
-    if (!(status >= 200 && status < 300)) {
-      return makeProbe("unknown", `火山方舟控制面答了 HTTP ${status}。`);
-    }
-    const result = parsed?.Result;
-    const windows = plan.action === "GetAFPUsage" ? afpWindows(result) : codingPlanWindows(result);
-    if (windows.length === 0) {
-      return makeProbe(
-        "missing",
-        `火山方舟账号没有生效的 ${plan.plan} 订阅（或额度接口未返回窗口）。`,
-      );
-    }
-    return makeProbe("ok", `火山方舟 ${plan.plan} 额度已取到（${windows.length} 窗）。`, {
-      views: [{ upstreamId, accountId, tokenPlan: { windows } }],
-    });
+    if (fallbackError) return fallbackError;
+    return makeProbe("missing", "火山方舟账号没有生效的 Agent Plan / Coding Plan 订阅（额度接口未返回窗口）。");
   } catch (e) {
     const message = `查询火山方舟额度时抛出异常：${describeThrow(e)}`;
     try {
@@ -1083,3 +692,4 @@ export async function quotaProbe(accountRef) {
     return makeProbe("unknown", message);
   }
 }
+

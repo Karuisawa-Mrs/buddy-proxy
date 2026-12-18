@@ -1,8 +1,0 @@
-{
-  "access_token": "ark-at-fake",
-  "refresh_token": "ark-rt-fake",
-  "id_token": "ark-id-fake",
-  "expires_in": 3600,
-  "token_type": "Bearer",
-  "scope": "Console:All:All"
-}

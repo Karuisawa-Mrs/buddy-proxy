@@ -225,15 +225,16 @@ func TestQuotaRefreshMissingConclusion(t *testing.T) {
 // the force gate: one matched quota plugin, a caller that counts probes.
 // The real compile is covered by the other tests.
 type fakeQuotaPlugins struct {
-	calls int
-	lastArgs map[string]any
+	calls        int
+	lastArgs     map[string]any
+	lastPluginID string
 }
 
 func (f *fakeQuotaPlugins) List() []pluginrt.Plugin {
 	return []pluginrt.Plugin{{
 		Manifest: pluginrt.Manifest{
 			ID:    "fakequota",
-			Quota: &pluginrt.QuotaManifest{ID: "fakequota", BaseURLs: []string{"https://testquota.example/v1"}},
+			Quota: &pluginrt.QuotaManifest{ID: "fakequota-plan", BaseURLs: []string{"https://testquota.example/v1"}},
 		},
 		State: pluginrt.StateActive,
 	}}
@@ -253,6 +254,7 @@ func (f *fakeQuotaPlugins) CallForAccount(
 	ctx context.Context, pluginID, accountID, hook string, args any,
 ) (json.RawMessage, error) {
 	f.calls++
+	f.lastPluginID = pluginID
 	if m, ok := args.(map[string]any); ok {
 		f.lastArgs = m
 	}
@@ -268,6 +270,9 @@ func TestTestQuotaCredentialPassesBaseURL(t *testing.T) {
 	ok, msg := svc.testQuotaCredential(context.Background(), target, &credentialView{}, nil)
 	if !ok {
 		t.Fatalf("testQuotaCredential = %v (%s), want ok", ok, msg)
+	}
+	if fake.lastPluginID != "fakequota" {
+		t.Fatalf("quotaProbe plugin id = %q, want plugin manifest id", fake.lastPluginID)
 	}
 	if got := fake.lastArgs["baseUrl"]; got != "https://testquota.example/v1" {
 		t.Fatalf("quotaProbe baseUrl = %#v, want platform base_url", got)

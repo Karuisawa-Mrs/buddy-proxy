@@ -1263,8 +1263,8 @@ func (s *service) testQuotaCredential(
 			continue
 		}
 		for _, base := range q.BaseURLs {
-			if base == rowPlatformBase(target.row) {
-				pluginID = q.ID
+			if baseURLMatches(rowPlatformBase(target.row), base) {
+				pluginID = p.Manifest.ID
 				break
 			}
 		}

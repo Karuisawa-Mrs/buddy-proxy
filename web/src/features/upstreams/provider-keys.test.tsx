@@ -1067,12 +1067,12 @@ describe('凭据弹窗按平台渲染格子', () => {
           quotaPluginFields: [
             create(QuotaPluginFieldSchema, {
               name: 'access_key',
-              label: 'AccessKey ID（额度查询）',
+              label: 'AccessKey ID',
               secret: false,
             }),
             create(QuotaPluginFieldSchema, {
               name: 'secret_key',
-              label: 'SecretAccessKey（额度查询）',
+              label: 'SecretAccessKey',
               secret: true,
             }),
           ],
@@ -1085,8 +1085,8 @@ describe('凭据弹窗按平台渲染格子', () => {
     await openDialog(user, 'volcengine')
 
     expect(await screen.findByLabelText('推理 Key')).toBeInTheDocument()
-    await user.type(screen.getByLabelText('AccessKey ID（额度查询）'), 'ak-1')
-    await user.type(screen.getByLabelText('SecretAccessKey（额度查询）'), 'sk-1')
+    await user.type(screen.getByLabelText('AccessKey ID'), 'ak-1')
+    await user.type(screen.getByLabelText('SecretAccessKey'), 'sk-1')
     await user.click(screen.getByRole('button', { name: '保存' }))
 
     await waitFor(() => {

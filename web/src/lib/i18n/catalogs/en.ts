@@ -982,7 +982,7 @@ export const en: Record<keyof typeof zh, string> = {
   'credentialKind.cookie': 'Quota cookie',
   'credentialKind.openPlatform': 'Open platform',
   'credentialKind.title': '{{label}} credentials',
-  'credentialKind.pluginHint': 'One credential required by quota plugin “{{label}}”',
+
   'credentialKind.kindsFailed':
     'Account types are unavailable, so the credential layout is unknown: {{message}}',
   'providerKeys.hint': 'Leave a field empty to keep that credential unchanged.',

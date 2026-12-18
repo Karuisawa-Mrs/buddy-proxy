@@ -1,9 +1,9 @@
 {
   "name": "agentfacade-plugin-volcengine-ark",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Volcengine Ark (火山方舟) open-platform OAuth login + quota plugin for AgentFacade",
+  "description": "Volcengine Ark (火山方舟) open-platform quota plugin for AgentFacade",
   "scripts": {
     "test": "node --test test/*.e2e.mjs"
   },

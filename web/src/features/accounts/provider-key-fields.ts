@@ -183,9 +183,6 @@ export function providerKeyAccess(input: {
     fields.push({
       id: `${input.kind || 'plugin'}-plugin-${field.name}`,
       label: field.label || field.name,
-      hint: i18n.t('credentialKind.pluginHint', {
-        label: input.quotaPluginLabel || '',
-      }),
     })
   }
   if (fields.length === 0) return { status: 'none' }
@@ -227,9 +224,6 @@ function openPlatformAccess(
       // 名字只有一处产出：插件自己的声明，经契约原样过来（与凭据行上那一格
       // 同一个值）。label 空着（老答复）就显示 name 原样，面板不替它编中文。
       label: field.label || field.name,
-      hint: i18n.t('credentialKind.pluginHint', {
-        label: input.quotaPluginLabel || '',
-      }),
     })
   }
   return {
