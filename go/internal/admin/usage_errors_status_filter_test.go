@@ -60,12 +60,12 @@ func TestListUpstreamErrorsFiltersByStatus(t *testing.T) {
 	if len(groups) != 2 {
 		t.Fatalf("筛选 429 应回 2 组，实 %d 组: %+v", len(groups), groups)
 	}
-	// 次数从多到少：a(3) 在 b(2) 前。
-	if groups[0].GetMessage() != "a" || groups[0].GetCount() != 3 {
-		t.Fatalf("429 第一组应为 a×3，实 %q×%d", groups[0].GetMessage(), groups[0].GetCount())
+	// 最近发生时间从新到旧：b(最后 +11s) 在 a(最后 +2s) 前。
+	if groups[0].GetMessage() != "b" || groups[0].GetCount() != 2 {
+		t.Fatalf("429 第一组应为 b×2，实 %q×%d", groups[0].GetMessage(), groups[0].GetCount())
 	}
-	if groups[1].GetMessage() != "b" || groups[1].GetCount() != 2 {
-		t.Fatalf("429 第二组应为 b×2，实 %q×%d", groups[1].GetMessage(), groups[1].GetCount())
+	if groups[1].GetMessage() != "a" || groups[1].GetCount() != 3 {
+		t.Fatalf("429 第二组应为 a×3，实 %q×%d", groups[1].GetMessage(), groups[1].GetCount())
 	}
 	for _, g := range groups {
 		if g.GetUpstreamStatus() != 429 {
@@ -95,8 +95,8 @@ func TestListUpstreamErrorsStatusFilterPagination(t *testing.T) {
 		t.Fatalf("筛选分页 total = %d, want %d", got, want)
 	}
 	groups := resp.Msg.GetGroups()
-	if len(groups) != 1 || groups[0].GetMessage() != "b" || groups[0].GetCount() != 2 {
-		t.Fatalf("筛选后第二页应是 b×2，实 %+v", groups)
+	if len(groups) != 1 || groups[0].GetMessage() != "a" || groups[0].GetCount() != 3 {
+		t.Fatalf("筛选后第二页应是 a×3，实 %+v", groups)
 	}
 	if got := statusFilterByStatus(resp.Msg); got[429] != 5 || got[500] != 2 || got[403] != 1 {
 		t.Fatalf("分页不该改变 by_status，实 %v", got)

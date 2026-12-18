@@ -1916,9 +1916,9 @@ type upstreamErrorGroupKey struct {
 // ListUpstreamErrorGroups aggregates failures (ok = 0, upstream_status
 // non-zero) by upstream/model/status/normalized-message inside the window.
 // Normalization has to happen before grouping, so the SQL rows (already
-// grouped by raw message) are merged again in Go. Groups sort by count
-// descending; ties are broken by status/upstream/model/message. A positive
-// limit slices after aggregation; 0 means all groups (the admin face pages).
+// grouped by raw message) are merged again in Go. Groups sort by most recent
+// occurrence (last_ts) descending; ties by count descending, then
+// status/upstream/model/message. A positive
 func (s *Store) ListUpstreamErrorGroups(ctx context.Context, sinceMs int64, limit int64) ([]UpstreamErrorGroupRow, error) {
 	q := `SELECT upstream_id, upstream_model, upstream_status, upstream_message,
 		COUNT(*), MIN(ts), MAX(ts) FROM usage_event
@@ -1967,6 +1967,9 @@ func (s *Store) ListUpstreamErrorGroups(ctx context.Context, sinceMs int64, limi
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		if a.LastTs != b.LastTs {
+			return a.LastTs > b.LastTs
+		}
 		if a.Count != b.Count {
 			return a.Count > b.Count
 		}

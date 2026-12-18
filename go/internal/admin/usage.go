@@ -469,6 +469,9 @@ func mergeUpstreamErrorRows(rows []store.UpstreamErrorGroupRow) []store.Upstream
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		if a.LastTs != b.LastTs {
+			return a.LastTs > b.LastTs
+		}
 		if a.Count != b.Count {
 			return a.Count > b.Count
 		}

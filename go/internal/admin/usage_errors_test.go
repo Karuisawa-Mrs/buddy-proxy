@@ -93,11 +93,12 @@ func TestListUpstreamErrorsNormalizesVolatileJSONIDs(t *testing.T) {
 	}
 }
 
-// TestListUpstreamErrorsStatusTotalsAndPagination: groups sort by count DESC
-// with stable status/upstream/model/message ties; offset/limit page only after
-// aggregation; total is the pre-pagination group count; by_status covers the
-// whole window. Success rows and local failures (upstream_status = 0) never
-// enter the aggregation.
+// TestListUpstreamErrorsStatusTotalsAndPagination: groups sort by latest
+// occurrence (last_ts) descending, ties by count DESC then stable
+// status/upstream/model/message; offset/limit page only after aggregation;
+// total is the pre-pagination group count; by_status covers the whole window.
+// Success rows and local failures (upstream_status = 0) never enter the
+// aggregation.
 func TestListUpstreamErrorsStatusTotalsAndPagination(t *testing.T) {
 	st := newUsageTestStore(t)
 	ctx := context.Background()
@@ -143,7 +144,7 @@ func TestListUpstreamErrorsStatusTotalsAndPagination(t *testing.T) {
 	for _, g := range page1.Msg.GetGroups() {
 		gotKeys = append(gotKeys, g.GetMessage())
 	}
-	wantKeys := []string{"a", "b"}
+	wantKeys := []string{"d", "c"}
 	if len(gotKeys) != len(wantKeys) || gotKeys[0] != wantKeys[0] || gotKeys[1] != wantKeys[1] {
 		t.Fatalf("page1 messages = %v, want %v", gotKeys, wantKeys)
 	}
@@ -174,8 +175,8 @@ func TestListUpstreamErrorsStatusTotalsAndPagination(t *testing.T) {
 	for _, g := range page2.Msg.GetGroups() {
 		gotKeys = append(gotKeys, g.GetMessage())
 	}
-	if len(gotKeys) != 2 || gotKeys[0] != "c" || gotKeys[1] != "d" {
-		t.Fatalf("page2 messages = %v, want [c d]", gotKeys)
+	if len(gotKeys) != 2 || gotKeys[0] != "b" || gotKeys[1] != "a" {
+		t.Fatalf("page2 messages = %v, want [b a]", gotKeys)
 	}
 
 	beyond, err := svc.ListUpstreamErrors(ctx, connect.NewRequest(&adminv1.ListUpstreamErrorsRequest{Limit: 2, Offset: 10}))
@@ -193,6 +194,45 @@ func TestListUpstreamErrorsStatusTotalsAndPagination(t *testing.T) {
 	if _, err := svc.ListUpstreamErrors(ctx, connect.NewRequest(&adminv1.ListUpstreamErrorsRequest{Offset: -1})); err == nil ||
 		connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("negative offset error = %v, want InvalidArgument", err)
+	}
+}
+
+// TestUpstreamErrorGroupsSortByLatestOccurrence: both the store aggregation
+// and the admin merge layer sort by last_ts descending (newer first), before
+// any count tie-break.
+func TestUpstreamErrorGroupsSortByLatestOccurrence(t *testing.T) {
+	st := newUsageTestStore(t)
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	// "earlier" has more hits but its latest occurrence is older.
+	seedUpstreamFailure(t, st, base, "up1", "m1", 500, "earlier")
+	seedUpstreamFailure(t, st, base.Add(time.Second), "up1", "m1", 500, "earlier")
+	seedUpstreamFailure(t, st, base.Add(time.Second), "up1", "m1", 500, "earlier")
+	seedUpstreamFailure(t, st, base.Add(10*time.Second), "up1", "m1", 429, "newer")
+	seedUpstreamFailure(t, st, base.Add(20*time.Second), "up1", "m1", 403, "newest")
+
+	rows, err := st.ListUpstreamErrorGroups(context.Background(), 0, 0)
+	if err != nil {
+		t.Fatalf("ListUpstreamErrorGroups: %v", err)
+	}
+	want := []string{"newest", "newer", "earlier"}
+	if len(rows) != len(want) {
+		t.Fatalf("store groups = %d, want %d", len(rows), len(want))
+	}
+	for i, w := range want {
+		if rows[i].Message != w {
+			t.Fatalf("store order[%d] = %q, want %q (all=%v)", i, rows[i].Message, w, rows)
+		}
+	}
+
+	merged := mergeUpstreamErrorRows([]store.UpstreamErrorGroupRow{
+		{UpstreamID: "up1", Model: "m1", UpstreamStatus: 500, Message: "earlier", Count: 5, LastTs: base.UnixMilli()},
+		{UpstreamID: "up1", Model: "m1", UpstreamStatus: 429, Message: "newer", Count: 1, LastTs: base.Add(time.Second).UnixMilli()},
+		{UpstreamID: "up1", Model: "m1", UpstreamStatus: 403, Message: "newest", Count: 1, LastTs: base.Add(2 * time.Second).UnixMilli()},
+	})
+	for i, w := range []string{"newest", "newer", "earlier"} {
+		if merged[i].Message != w {
+			t.Fatalf("merge order[%d] = %q, want %q", i, merged[i].Message, w)
+		}
 	}
 }
 
