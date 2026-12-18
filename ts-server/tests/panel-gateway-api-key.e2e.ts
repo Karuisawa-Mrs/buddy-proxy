@@ -17,7 +17,7 @@ import { expect } from 'e2e';
 import type { Browser } from '@e2e-dev/web';
 import { test } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { adminRpc, login } from './panel.ts';
+import { BASE, adminRpc, login } from './panel.ts';
 
 const SWITCH_NAME = '是否开启 API KEY 验证';
 const WARNING = '尚未配置 API KEY，所有调用都会被拒绝';
@@ -48,7 +48,7 @@ async function gatewayRequest(
 ): Promise<GatewayReply> {
   const requestHeaders = { 'content-type': 'application/json', ...headers };
   return await browser.evaluate<GatewayReply>(`(async () => {
-    const res = await fetch('http://127.0.0.1:6799/v1/chat/completions', {
+    const res = await fetch('${BASE}/v1/chat/completions', {
       method: 'POST',
       headers: ${JSON.stringify(requestHeaders)},
       body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }),

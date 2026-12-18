@@ -16,7 +16,7 @@ import { ADMIN_ERROR_HEADER, PLATFORM_ALREADY_EXISTS } from '../lib/admin/error-
 import { isSimulatedClientId, SIMULATED_CLIENTS } from '../lib/upstream/platform-catalog.ts';
 
 /** 被测实例的地址（`e2e.config.ts` 里给网关定的端口）。 */
-export const BASE = 'http://127.0.0.1:6799';
+export const BASE = `http://127.0.0.1:${process.env.PANEL_E2E_PORT ?? '6799'}`;
 
 /** app 命令把这次运行的数据目录写在这儿（见 `test/panel-e2e-app.sh`）。 */
 const DATA_DIR_MARKER = new URL('../.e2e/tmp/panel-data-dir', import.meta.url);

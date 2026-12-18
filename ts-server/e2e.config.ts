@@ -143,13 +143,13 @@ export default {
         viewport: { width: 1440, height: 900 },
       }),
       app: {
-        url: 'http://127.0.0.1:6799/admin/',
+        url: `http://127.0.0.1:${process.env.PANEL_E2E_PORT ?? '6799'}/admin/`,
         command: {
           executable: 'bash',
           args: ['test/panel-e2e-app.sh'],
           env: {
             DATA_DIR_MARKER,
-            ROUTER_PORT: '6799',
+            ROUTER_PORT: process.env.PANEL_E2E_PORT ?? '6799',
             // 自测不碰任何平台：定时任务（换令牌、签到）一律不跑。
             PERIODIC_ENABLED: 'false',
             // app 命令的 env 是白名单（只继承 PATH / HOME / 临时目录），
