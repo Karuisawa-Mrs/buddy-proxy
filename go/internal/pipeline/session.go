@@ -300,7 +300,7 @@ var gatewayOwnHeaders = map[string]bool{
 const maxForwardHeaderValue = 200
 
 // clientForwardHeaders returns the client headers an open platform may
-// see: verbatim, minus the deny-list and every agentfacade_* internal
+// see: verbatim, minus the deny-list and every agentfacade_*/agentfacade-* internal
 // header; names lower-cased, multi-value joined ", ", values truncated
 // at 200 (TS clientForwardHeaders).
 func clientForwardHeaders(headers map[string][]string) map[string]string {
@@ -310,8 +310,12 @@ func clientForwardHeaders(headers map[string][]string) map[string]string {
 		if gatewayOwnHeaders[key] {
 			continue
 		}
-		// agentfacade_* 是网关内部的头，不回传给上游 (TS forward-headers.ts).
-		if strings.HasPrefix(key, "agentfacade_") {
+		// Both spellings: the gateway's own prefix header is agentfacade_
+		// (SessionHeaders), while other internal headers (e.g.
+		// agentfacade-session-name) use the hyphen form. Neither may reach
+		// the upstream and disturb its fingerprint alignment
+		// (TS forward-headers.ts).
+		if strings.HasPrefix(key, "agentfacade_") || strings.HasPrefix(key, "agentfacade-") {
 			continue
 		}
 		text := strings.Join(values, ", ")
