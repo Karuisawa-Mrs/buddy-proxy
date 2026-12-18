@@ -41,7 +41,8 @@ function policyLabel(policy: ProviderPolicy, t: TFunction): string {
  *
  * 说明跟着当前策略走：不同策略做的事不一样（单一不换人，降级才换人）。
  *
- * 兜底是给契约外的值留的：面板不知道它管什么，不编一个说法。
+ * 兜底是给契约外的值留的：面板不知道它管什么，不编一个说法；UNSPECIFIED
+ * 是服务端没给值，底下那一句留空（选择器自己的占位符另说）。
  */
 function policyHint(policy: ProviderPolicy, t: TFunction): string {
   switch (policy) {
@@ -53,7 +54,7 @@ function policyHint(policy: ProviderPolicy, t: TFunction): string {
       return t('upstreams.policyExpiryFirstHint')
     default:
       return policy === ProviderPolicy.UNSPECIFIED
-        ? t('upstreams.policyUnspecified')
+        ? ''
         : t('upstreams.policyUnknown')
   }
 }
@@ -160,7 +161,7 @@ export function ProviderPolicySelect({
         >
           {/* 触发器上的字由面板给。Radix 自己找选项里的字：当前值不在选项里的
               时候它找不到，值就成了占位符「未设置」——那是替服务端说话。 */}
-          <SelectValue placeholder={t('upstreams.policyUnset')}>
+          <SelectValue placeholder=''>
             {currentLabel}
           </SelectValue>
         </SelectTrigger>

@@ -104,6 +104,9 @@ export function upstreamStateVariant(
     // COOLING 合并）—— 将来两档要分开时就改这一处。
     case UpstreamState.QUEUED:
       return 'outline'
+    // 额度用尽也是「等一会儿就好」那一档：额度会恢复，标黄色，不是红色。
+    case UpstreamState.OUT_OF_CREDITS:
+      return 'outline'
     case UpstreamState.DISABLED:
     case UpstreamState.LOGGING_IN:
     case UpstreamState.UNSPECIFIED:
@@ -111,7 +114,6 @@ export function upstreamStateVariant(
     case UpstreamState.NO_CREDENTIAL:
     case UpstreamState.CREDENTIAL_EXPIRED:
     case UpstreamState.CREDENTIAL_REJECTED:
-    case UpstreamState.OUT_OF_CREDITS:
       return 'destructive'
     default:
       return 'outline'
@@ -121,8 +123,7 @@ export function upstreamStateVariant(
 /**
  * 徽章上再叠的颜色。
  *
- * 冷却中是暂时的绕开，跟额度用完（红色，不行）不是一回事：黄色，说的
- * 是等一会儿就好。
+ * 冷却、排队与额度用尽都是暂时的：黄色，说的是等一会儿就好。
  */
 export function upstreamStateClass(state: UpstreamState): string {
   switch (state) {
@@ -131,6 +132,9 @@ export function upstreamStateClass(state: UpstreamState): string {
     // 同一个淡黄，但不是同一个常量：两档的含义不同（冷却是自己绕开、排队是上游
     // 不放进），将来要分开时只需改这一行。
     case UpstreamState.QUEUED:
+      return 'border-amber-500/60 text-amber-700 dark:text-amber-300'
+    // 额度用尽同样标黄：额度会恢复，不是坏掉了。
+    case UpstreamState.OUT_OF_CREDITS:
       return 'border-amber-500/60 text-amber-700 dark:text-amber-300'
     default:
       return ''

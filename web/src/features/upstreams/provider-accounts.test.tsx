@@ -338,9 +338,13 @@ describe('平台下的账号', () => {
 
     await expand(user)
     const row = (await screen.findByText('主账号')).closest('tr')
-    await user.click(
-      within(row as HTMLElement).getByRole('button', { name: '注销 主账号' })
-    )
+    const del = within(row as HTMLElement).getByRole('button', {
+      name: '注销 主账号',
+    })
+    // 只有图标：文字没了，红色留着，读屏器靠 aria-label。
+    expect(del).toHaveTextContent('')
+    expect(del.className).toContain('text-destructive')
+    await user.click(del)
 
     const dialog = await screen.findByRole('alertdialog')
     // 说清楚凭据一起删、删完回不来。

@@ -97,7 +97,7 @@ describe('上游组下拉', () => {
       'Qoder 全球区（6 个模型）',
       'TokenRhythm（2 个模型）',
       'Qoder 中国区（开关关着，没有模型）',
-      'WorkBuddy 中国区（没登录，没有模型）',
+      'WorkBuddy 中国区（未登录，没有模型）',
     ])
   })
 

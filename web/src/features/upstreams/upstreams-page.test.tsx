@@ -254,7 +254,7 @@ describe('上游页的平台列表', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     // 自建行照常在，播种行（minimax）不在。
-    expect(await screen.findByText(/自建/)).toBeInTheDocument()
+    expect(await screen.findByText('只有代码的平台')).toBeInTheDocument()
     expect(screen.queryByText('MiniMax Code')).not.toBeInTheDocument()
   })
 
@@ -353,7 +353,7 @@ describe('上游页的平台列表', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     expect(await screen.findByText('就绪')).toBeInTheDocument()
-    expect(screen.getByText('没登录')).toBeInTheDocument()
+    expect(screen.getByText('未登录')).toBeInTheDocument()
   })
 
   it('平台行：服务端说有账号可领时显示活动名，0 时什么都不显示', async () => {

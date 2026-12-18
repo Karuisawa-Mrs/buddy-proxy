@@ -471,9 +471,7 @@ describe('面板上的开放平台', () => {
     ).not.toBeInTheDocument()
     // 模型目录：几个模型、上次拉取的时刻。
     expect(
-      screen.getByText(
-        `模型目录：2 个模型 · 上次拉取：${formatLocalMoment(FETCHED_AT)}`
-      )
+      screen.getByText(/^2个模型· 更新时间：/)
     ).toBeInTheDocument()
     // 插件行没有了：匹配按地址说话，对不上就不显示、不提示。
     expect(screen.queryByText(/额度插件/)).not.toBeInTheDocument()
@@ -516,7 +514,7 @@ describe('面板上的开放平台', () => {
 
     await screen.findByText('我的中转站')
     expect(
-      screen.getByText('模型目录：3 个模型 · 上次拉取：没拉过')
+      screen.getByText(/^3个模型· 更新时间：/)
     ).toBeInTheDocument()
   })
 
@@ -527,7 +525,7 @@ describe('面板上的开放平台', () => {
 
     await screen.findByText('我的中转站')
     expect(
-      screen.getByText('模型目录：2 个模型 · 上次拉取：没拉过')
+      screen.getByText(/^2个模型· 更新时间：/)
     ).toBeInTheDocument()
     expect(screen.queryByText(/1970/)).not.toBeInTheDocument()
   })
@@ -540,9 +538,10 @@ describe('面板上的开放平台', () => {
     await screen.findByText('我的中转站')
     expect(
       screen.getByText(
-        `模型目录：2 个模型 · 上次拉取：${formatLocalMoment(FETCHED_AT)}`
+        /^2个模型· 更新时间：/
       )
     ).toBeInTheDocument()
+    expect(screen.getByText(formatLocalMoment(FETCHED_AT))).toBeInTheDocument()
   })
 
   it('改平台：发的是 UpdatePlatform，带的是整单', async () => {
@@ -1456,7 +1455,7 @@ describe('建平台时能选类型', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(screen.getByText(/模型目录：/)).toBeInTheDocument()
+    expect(screen.getByText(/个模型· 更新时间：/)).toBeInTheDocument()
   })
 
   it('卡片上没有其它格被顺带刪掉：清单没到手时模型目录仍显示', async () => {
@@ -1467,7 +1466,7 @@ describe('建平台时能选类型', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(screen.getByText(/模型目录：/)).toBeInTheDocument()
+    expect(screen.getByText(/个模型· 更新时间：/)).toBeInTheDocument()
     expect(screen.queryByText(/类型：/)).not.toBeInTheDocument()
   })
 })

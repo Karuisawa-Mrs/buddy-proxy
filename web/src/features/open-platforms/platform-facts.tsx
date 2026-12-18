@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { formatLocalMoment } from '@/lib/format'
 import i18n from '@/lib/i18n'
@@ -42,13 +43,23 @@ export function OpenPlatformFacts({
  * 拉，所以不说来源。时刻是 0 的时候说「没拉过」—— 别显示 0，也别显示 1970
  * （那是 Unix 纪元，不是「没拉过」）。
  */
-function modelLine(upstream: Upstream): string {
+function modelLine(upstream: Upstream): ReactNode {
   const at =
     upstream.modelsFetchedAtMs > 0n
       ? formatLocalMoment(upstream.modelsFetchedAtMs)
       : i18n.t('openPlatforms.neverFetched')
-  return i18n.t('openPlatforms.modelsLine', {
-    count: upstream.modelCount > 0 ? upstream.modelCount : upstream.models.length,
-    at,
-  })
+  const count =
+    upstream.modelCount > 0 ? upstream.modelCount : upstream.models.length
+  // 词典里是一整句；用占位符取出 at 前后两段，好把时刻单独上色。
+  const slot = '\u0000'
+  const [label, tail = ''] = i18n
+    .t('openPlatforms.modelsLine', { count, at: slot })
+    .split(slot)
+  return (
+    <>
+      <span className='text-muted-foreground'>{label}</span>
+      <span className='text-foreground'>{at}</span>
+      {tail}
+    </>
+  )
 }

@@ -67,8 +67,8 @@ describe('上游页的状态徽章', () => {
 
     expect(await screen.findByText('就绪')).toBeInTheDocument()
     expect(screen.getByText('已停用')).toBeInTheDocument()
-    expect(screen.getByText('没登录')).toBeInTheDocument()
-    expect(screen.getByText('额度用完')).toBeInTheDocument()
+    expect(screen.getByText('未登录')).toBeInTheDocument()
+    expect(screen.getAllByText('额度用尽').length).toBeGreaterThan(0)
   })
 
   it('登录过期了、登录被拒了、正在登录也各有各的说法', async () => {
@@ -136,11 +136,28 @@ describe('上游页的状态徽章', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     expect(await screen.findByText('冷却中')).toBeInTheDocument()
-    // 冷却中是黄色，跟额度用完（红色，不行）区分开。
+    // 冷却中是黄色。额度用尽现在也标黄，但两档含义不同（这里只钉冷却）。
     expect(screen.getByText('冷却中').className).toContain('amber')
     // 后端给的是 state + 时刻 + 机器词；面板按语言渲染成一句。
     expect(screen.getByText(/^冷却到 .+（上游拒绝服务）$/)).toBeInTheDocument()
     expect(screen.queryByText(/refused/)).not.toBeInTheDocument()
+  })
+
+  it('额度用尽：徽章标黄，不再是红色', async () => {
+    const client = mockAdminClient({
+      ListUpstreams: () =>
+        create(ListUpstreamsResponseSchema, {
+          upstreams: [
+            row('no-money', '没额度的', { state: UpstreamState.OUT_OF_CREDITS }),
+          ],
+        }),
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    const badge = (await screen.findAllByText('额度用尽'))[0]
+    expect(badge.className).toContain('amber')
+    expect(badge.className).not.toContain('bg-destructive')
   })
 
 
@@ -232,9 +249,10 @@ describe('上游页的状态徽章', () => {
     expect(
       await screen.findByText('这个平台还没有账号：在「平台」页新增一个账号并登录')
     ).toBeInTheDocument()
+    // 有账号只是没凭据：原因句留空，由账号行自己说缺什么。
     expect(
-      screen.getByText('没有可用凭据：在「平台」页填写 API Key 或登录')
-    ).toBeInTheDocument()
+      screen.queryByText('没有可用凭据：在「平台」页填写 API Key 或登录')
+    ).not.toBeInTheDocument()
   })
 
   it('其余不能接的状态各有自己的原句', async () => {
@@ -294,7 +312,7 @@ describe('上游页的状态徽章', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    expect(await screen.findByText('没登录')).toBeInTheDocument()
+    expect(await screen.findByText('未登录')).toBeInTheDocument()
     expect(screen.queryByText('就绪')).not.toBeInTheDocument()
   })
 })

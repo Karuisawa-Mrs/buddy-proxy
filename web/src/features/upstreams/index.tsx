@@ -132,11 +132,11 @@ function upstreamStateReason(upstream: Upstream, t: TFunction): string {
       }
       break
     case UpstreamState.NO_CREDENTIAL:
-      reason = t(
+      // 有账号但没凭据时原因句留空：缺哪条凭据由账号行自己说，平台行不重复。
+      reason =
         upstream.accountCount === 0
-          ? 'upstreams.stateReasonNoAccount'
-          : 'upstreams.stateReasonNoCredential'
-      )
+          ? t('upstreams.stateReasonNoAccount')
+          : ''
       break
     case UpstreamState.DISABLED:
       reason = t('upstreams.stateReasonDisabled')
@@ -366,7 +366,6 @@ export function UpstreamsPage() {
   return (
     <PageShell
       title={t('upstreams.title')}
-      description={t('upstreams.description')}
       actions={
         <div className='flex items-center gap-2'>
           <Button

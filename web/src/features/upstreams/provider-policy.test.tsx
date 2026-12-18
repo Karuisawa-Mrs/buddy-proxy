@@ -268,7 +268,7 @@ describe('平台的生效策略', () => {
       expect(trigger()).toBeDisabled()
     })
     expect(
-      screen.getByText('这个平台只有一个账号，策略不生效')
+      screen.getByText('无可生效策略')
     ).toBeInTheDocument()
     // 禁用状态下选不了，也就发不出请求。
     expect(sent).toEqual([])
@@ -284,7 +284,7 @@ describe('平台的生效策略', () => {
       expect(trigger()).toBeDisabled()
     })
     expect(
-      screen.getByText('这个平台只有一个账号，策略不生效')
+      screen.getByText('无可生效策略')
     ).toBeInTheDocument()
   })
 
@@ -454,6 +454,18 @@ describe('平台的生效策略', () => {
     await user.click(trigger())
     const outside = await screen.findByRole('option', { name: '降级（当前）' })
     expect(outside).toHaveAttribute('data-disabled')
+  })
+
+  it('服务端没给策略：选择器与底下说明都留空', async () => {
+    const { client } = setup({ policy: ProviderPolicy.UNSPECIFIED })
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await screen.findByText('TokenRhythm')
+
+    expect(trigger().textContent).toBe('')
+    const describedBy = trigger().getAttribute('aria-describedby')
+    const description = document.getElementById(describedBy as string)
+    expect(description?.textContent).toBe('')
   })
 
   it('说明文字跟选择器关联在一起', async () => {

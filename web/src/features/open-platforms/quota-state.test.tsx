@@ -45,8 +45,13 @@ describe('开放平台名字下面不显示额度', () => {
       }),
     })
 
-    const line = `模型目录：1 个模型 · 上次拉取：${formatLocalMoment(FETCHED_AT)}`
-    expect(screen.getByText(line)).toBeInTheDocument()
+    const at = formatLocalMoment(FETCHED_AT)
+    const label = screen.getByText(/^1个模型· 更新时间：$/)
+    expect(label).toBeInTheDocument()
+    expect(label.className).toContain('text-muted-foreground')
+    const time = screen.getByText(at)
+    expect(time).toBeInTheDocument()
+    expect(time.className).toContain('text-foreground')
     const text = document.body.textContent ?? ''
     expect(text).not.toMatch(/额度|余额|套餐额度/)
     expect(text).not.toContain('OpenCode Go 额度插件')

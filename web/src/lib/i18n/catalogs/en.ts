@@ -186,8 +186,6 @@ export const en: Record<keyof typeof zh, string> = {
   'auth.enterPanel': 'Enter panel',
 
   'upstreams.title': 'Platforms',
-  'upstreams.description':
-    'Built-in template platforms and custom open platforms; each platform can have multiple accounts.',
   'upstreams.finishSorting': 'Done sorting',
   'upstreams.sort': 'Sort',
   'upstreams.addPlatform': 'Add platform',
@@ -294,14 +292,12 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.policyFallbackHint':
     'Try accounts in order and switch to the next one when an account cannot be used',
   'upstreams.policyExpiryFirstHint': 'Use the balance that expires first',
-  'upstreams.policyUnspecified': 'Policy not set',
   'upstreams.policyUnknown': 'Unknown policy',
-  'upstreams.policyOnlyOne': 'This platform has only one account; the policy has no effect',
+  'upstreams.policyOnlyOne': 'No effective policy',
   'upstreams.policyNoChoice': 'This platform has no policies to choose from',
   'upstreams.policyNoAccounts': 'This platform has no accounts yet; the policy is saved anyway',
   'upstreams.policyOutside': 'Current: {{label}}; this platform does not offer this option',
   'upstreams.policyAria': 'Effective policy ({{id}})',
-  'upstreams.policyUnset': 'Not set',
   'upstreams.policyCurrent': '{{label}} (current)',
 
   'upstreams.claimed': 'Quota claimed',
@@ -387,7 +383,6 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.stateReasonOutOfCredits': 'Out of credits',
   'upstreams.creditsWindowEnds': ', window ends {{time}}',
   'upstreams.stateReasonNoAccount': 'This platform has no accounts: add one on the Platforms page and log in',
-  'upstreams.stateReasonNoCredential': 'No usable credential: enter an API key or log in on the Platforms page',
   'upstreams.stateReasonDisabled': 'All accounts on this platform are disabled: enable one on the Platforms page',
   'upstreams.stateReasonExpired': 'Credential expired: wait for a refresh or log in again',
   'upstreams.stateReasonRejected': 'Credential rejected: log in again',
@@ -421,7 +416,7 @@ export const en: Record<keyof typeof zh, string> = {
   'openPlatforms.refreshModelsFailed': 'Failed to refresh the model catalog',
   'openPlatforms.refreshPrefix': 'Refresh: {{message}}',
   'openPlatforms.neverFetched': 'never fetched',
-  'openPlatforms.modelsLine': 'Model catalog: {{count}} models · last fetched: {{at}}',
+  'openPlatforms.modelsLine': '{{count}} models · updated: {{at}}',
   'openPlatforms.kindsPending': 'Loading platform kinds',
   'openPlatforms.kindsError': 'Platform kinds unavailable',
   'openPlatforms.kindsErrorHint': 'Platform kinds unavailable: {{message}}',

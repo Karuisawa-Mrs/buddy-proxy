@@ -522,14 +522,14 @@ export function ProviderAccounts({
                   {/* 注销 = 删掉这个账号这一行（凭据一起删），要先确认。 */}
                   <Button
                     variant='ghost'
-                    size='sm'
+                    size='icon-sm'
+                    className='text-destructive hover:text-destructive'
                     aria-label={t('upstreams.deleteAccountAria', {
                       name: account.alias || t('upstreams.unnamedAccount'),
                     })}
                     onClick={() => onDelete(account)}
                   >
                     <Trash2 />
-                    {t('upstreams.delete')}
                   </Button>
                 </div>
               </TableCell>
