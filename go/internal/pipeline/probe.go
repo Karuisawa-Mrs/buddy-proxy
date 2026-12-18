@@ -20,7 +20,9 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"agentfacade/internal/dialect"
@@ -35,12 +37,89 @@ type ProbeResult struct {
 	Usage  ir.Usage
 }
 
+// probeFailure is the diagnostic error ProbeInference returns on failure:
+// concise key=value facts (method/url/model/platform/plugin/status/body) plus
+// the complete underlying error text. The raw upstream body is carried
+// verbatim (never truncated; omitted when empty so nothing is fabricated),
+// plugin errors keep their full raw text, and the original cause stays in the
+// error chain so errors.As still recovers *UpstreamError. Callers scrub
+// credential material before display.
+type probeFailure struct {
+	Method   string
+	URL      string
+	Model    string
+	Platform string
+	Plugin   string
+	Status   int
+	Body     string
+	ErrText  string
+	cause    error
+}
+
+func (e *probeFailure) Error() string {
+	var b strings.Builder
+	b.WriteString("probe inference failed")
+	add := func(key, value string) {
+		if value == "" {
+			return
+		}
+		b.WriteByte(' ')
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(value)
+	}
+	add("method", e.Method)
+	add("url", e.URL)
+	add("model", e.Model)
+	add("platform", e.Platform)
+	add("plugin", e.Plugin)
+	if e.Status > 0 {
+		add("status", strconv.Itoa(e.Status))
+	}
+	add("body", e.Body)
+	add("error", e.ErrText)
+	return b.String()
+}
+
+// Unwrap keeps the original failure (notably *UpstreamError) reachable.
+func (e *probeFailure) Unwrap() error { return e.cause }
+
 // ProbeInference sends one short non-streaming chat request (model/prompt,
 // maxTokens capped by the caller) to the given target and returns the reply
-// text plus usage. Errors are returned raw; callers scrub before display.
+// text plus usage. Failures carry complete diagnostic facts (method/URL/model,
+// platform/plugin when present, full status and verbatim body, full plugin
+// error text); callers scrub credentials before display.
 func (p *Pipe) ProbeInference(ctx context.Context, target Target, model, prompt, effort string, maxTokens int) (ProbeResult, error) {
 	if maxTokens <= 0 {
 		maxTokens = 32
+	}
+	// Gemini carries the model in the path ({model}); thread it through ctx
+	// so targetURL can substitute the placeholder.
+	runCtx := WithPathModel(ctx, model)
+	runCtx = WithTarget(runCtx, target)
+	usePlugin := target.UsePlugin(p.Host)
+	up := target.Upstream(p.Upstream)
+	pluginFact := ""
+	if usePlugin {
+		up = p.pluginUpstream(runCtx, target.PluginID)
+		pluginFact = target.PluginID
+	}
+	probeURL, urlErr := up.targetURL(runCtx, false)
+	if urlErr != nil {
+		probeURL = firstNonEmpty(up.Base, target.BaseURL)
+	}
+	failure := func(status int, body, errText string, cause error) error {
+		return &probeFailure{
+			Method:   "POST",
+			URL:      probeURL,
+			Model:    model,
+			Platform: firstNonEmpty(target.PlatformID, target.PlatformLabel),
+			Plugin:   pluginFact,
+			Status:   status,
+			Body:     body,
+			ErrText:  errText,
+			cause:    cause,
+		}
 	}
 	payload := map[string]any{
 		"model": model,
@@ -55,27 +134,35 @@ func (p *Pipe) ProbeInference(ctx context.Context, target Target, model, prompt,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return ProbeResult{}, fmt.Errorf("pipeline: probe request: %w", err)
+		werr := fmt.Errorf("pipeline: probe request: %w", err)
+		return ProbeResult{}, failure(0, "", werr.Error(), werr)
 	}
-	// Gemini carries the model in the path ({model}); thread it through ctx
-	// so targetURL can substitute the placeholder.
-	runCtx := WithPathModel(ctx, model)
-	runCtx = WithTarget(runCtx, target)
 
 	var (
 		status int
 		events []ir.Event
 	)
-	if target.UsePlugin(p.Host) {
+	if usePlugin {
 		status, events, _, err = p.ForwardViaPlugin(runCtx, dialect.DialectChat, body, target.PluginID, target.AccountRef)
 	} else {
-		status, events, _, err = p.Forward(runCtx, dialect.DialectChat, body, target.Upstream(p.Upstream))
+		status, events, _, err = p.Forward(runCtx, dialect.DialectChat, body, up)
 	}
 	if err != nil {
-		return ProbeResult{Status: status}, err
+		var ue *UpstreamError
+		if errors.As(err, &ue) {
+			st := status
+			if st == 0 {
+				st = ue.Status
+			}
+			return ProbeResult{Status: st}, failure(st, string(ue.Body), "", err)
+		}
+		// Plugin forward failures (and transport/encoding errors) keep the
+		// complete original error text verbatim.
+		return ProbeResult{Status: status}, failure(status, "", err.Error(), err)
 	}
 	if status < 200 || status >= 300 {
-		return ProbeResult{Status: status}, fmt.Errorf("pipeline: upstream status %d", status)
+		msg := fmt.Sprintf("pipeline: upstream status %d", status)
+		return ProbeResult{Status: status}, failure(status, "", msg, fmt.Errorf("%s", msg))
 	}
 
 	var (
@@ -121,14 +208,15 @@ func (p *Pipe) ProbeInference(ctx context.Context, target Target, model, prompt,
 		if st <= 0 || (st >= 200 && st < 300) {
 			st = 502
 		}
-		msg := strings.TrimSpace(kerr.Text)
-		if msg == "" {
-			msg = strings.TrimSpace(kerr.Code)
+		msg := kerr.Text
+		if strings.TrimSpace(msg) == "" {
+			msg = kerr.Code
 		}
-		if msg == "" {
+		if strings.TrimSpace(msg) == "" {
 			msg = fmt.Sprintf("upstream status %d", st)
 		}
-		return ProbeResult{Status: st}, fmt.Errorf("pipeline: upstream error: %s", msg)
+		werr := fmt.Errorf("pipeline: upstream error: %s", msg)
+		return ProbeResult{Status: st}, failure(st, "", msg, werr)
 	}
 	return ProbeResult{Status: status, Reply: reply.String(), Usage: usage}, nil
 }

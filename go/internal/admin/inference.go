@@ -112,11 +112,13 @@ func (s *service) testAccountInference(ctx context.Context, credentialID, model,
 	}
 	if perr != nil {
 		detail := scrubCredentialText(perr.Error(), values)
-		if res.Status > 0 && !strings.Contains(detail, fmt.Sprintf("%d", res.Status)) {
+		if res.Status > 0 &&
+			!strings.Contains(detail, fmt.Sprintf("status=%d", res.Status)) &&
+			!strings.Contains(detail, fmt.Sprintf("status %d", res.Status)) {
 			detail = fmt.Sprintf("HTTP %d: %s", res.Status, detail)
 		}
 		return &adminv1.TestAccountInferenceResponse{
-			Ok: false, Message: scrubCredentialText("推理请求失败："+detail, values),
+			Ok: false, Message: detail,
 			Model: model, DurationMs: durationMs, CheckedAt: time.Now().UnixMilli(),
 		}
 	}

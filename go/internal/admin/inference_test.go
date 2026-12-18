@@ -453,6 +453,12 @@ func TestTestAccountInferenceUpstreamFailureScrubsCredentials(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%+v", got), secretKey) || strings.Contains(fmt.Sprintf("%+v", got), cookieVal) {
 		t.Fatalf("response leaked credential: %+v", got)
 	}
+	msg := got.GetMessage()
+	for _, want := range []string{"[redacted]", "bad key", "status=401", "url=" + up.URL + "/v1/chat/completions", "model=m", "method=POST"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("scrubbed message = %q, want remaining context %q", msg, want)
+		}
+	}
 }
 
 type inferenceSecretStore struct {
@@ -613,5 +619,100 @@ func TestTestAccountInferenceMissingUsageReturnsZeros(t *testing.T) {
 	if got.GetPromptTokens() != 0 || got.GetCompletionTokens() != 0 || got.GetTotalTokens() != 0 || got.GetTokensPerSecond() != 0 {
 		t.Fatalf("usage = %d/%d/%d tps=%v, want all zero when upstream reports none",
 			got.GetPromptTokens(), got.GetCompletionTokens(), got.GetTotalTokens(), got.GetTokensPerSecond())
+	}
+}
+
+func TestTestAccountInferenceUpstreamFailureReportsFullBodyAndContext(t *testing.T) {
+	const modelName = "model-not-found-x"
+	const upstreamBody = `{"error":{"message":"model model-not-found-x not found","code":"model_not_found"}}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(upstreamBody))
+	}))
+	defer up.Close()
+
+	st, ctx := openHealthTestStore(t)
+	base := up.URL + "/v1"
+	seedInferencePlatformAccount(t, st, ctx, "diagplat", "openai", base, "dp1", nil)
+	if err := st.UpsertSecret(ctx, "key:provider:dp1:key", "key", `{"apiKey":"key-dp1"}`); err != nil {
+		t.Fatalf("seed dp1 key: %v", err)
+	}
+	catalog := &pipeline.Catalog{Providers: st, Keys: st, Config: st}
+	svc := NewService(Server{Providers: st, Catalog: catalog})
+
+	resp, err := svc.TestAccountInference(ctx, connect.NewRequest(&adminv1.TestAccountInferenceRequest{
+		CredentialId: "key:provider:dp1:key",
+		Model:        modelName,
+	}))
+	if err != nil {
+		t.Fatalf("TestAccountInference: %v", err)
+	}
+	got := resp.Msg
+	if got.GetOk() {
+		t.Fatalf("ok=true, want false on upstream 404")
+	}
+	msg := got.GetMessage()
+	for _, want := range []string{
+		upstreamBody,
+		"status=404",
+		"method=POST",
+		"url=" + up.URL + "/v1/chat/completions",
+		"model=" + modelName,
+		"platform=diagplat",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message = %q, want substring %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "推理请求失败") || strings.Contains(msg, "请求失败") {
+		t.Fatalf("message = %q, must not carry failure prefix", msg)
+	}
+}
+
+func TestTestAccountInferenceUpstreamEmptyBodyStillLocatesRequest(t *testing.T) {
+	const modelName = "model-empty-body"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer up.Close()
+
+	st, ctx := openHealthTestStore(t)
+	base := up.URL + "/v1"
+	seedInferencePlatformAccount(t, st, ctx, "emptyplat", "openai", base, "ep1", nil)
+	if err := st.UpsertSecret(ctx, "key:provider:ep1:key", "key", `{"apiKey":"key-ep1"}`); err != nil {
+		t.Fatalf("seed ep1 key: %v", err)
+	}
+	catalog := &pipeline.Catalog{Providers: st, Keys: st, Config: st}
+	svc := NewService(Server{Providers: st, Catalog: catalog})
+
+	resp, err := svc.TestAccountInference(ctx, connect.NewRequest(&adminv1.TestAccountInferenceRequest{
+		CredentialId: "key:provider:ep1:key",
+		Model:        modelName,
+	}))
+	if err != nil {
+		t.Fatalf("TestAccountInference: %v", err)
+	}
+	got := resp.Msg
+	if got.GetOk() {
+		t.Fatalf("ok=true, want false on upstream 404")
+	}
+	msg := got.GetMessage()
+	for _, want := range []string{
+		"status=404",
+		"method=POST",
+		"url=" + up.URL + "/v1/chat/completions",
+		"model=" + modelName,
+		"platform=emptyplat",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message = %q, want substring %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "body=") {
+		t.Fatalf("message = %q, must not fabricate body for empty upstream body", msg)
+	}
+	if strings.Contains(msg, "推理请求失败") || strings.Contains(msg, "请求失败") {
+		t.Fatalf("message = %q, must not carry failure prefix", msg)
 	}
 }
