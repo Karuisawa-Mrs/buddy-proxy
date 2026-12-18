@@ -163,14 +163,6 @@ export function UsageTable({
         ),
       },
       {
-        id: 'client',
-        accessorKey: 'client',
-        header: t('usage.headerClient'),
-        cell: ({ row }) => (
-          <span className='text-xs'>{row.original.client || '—'}</span>
-        ),
-      },
-      {
         id: 'tokens',
         header: t('usage.headerTokens'),
         cell: ({ row }) => (

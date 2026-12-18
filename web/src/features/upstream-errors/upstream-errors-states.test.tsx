@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Code, ConnectError } from '@connectrpc/connect'
-import type { ListUpstreamErrorsResponse } from '@/gen/agentfacade/admin/v1/admin_pb'
+import type {
+  ListUpstreamErrorsResponse,
+  UpstreamErrorGroup,
+} from '@/gen/agentfacade/admin/v1/admin_pb'
 import { UpstreamErrorsView } from '@/features/upstream-errors'
 
 function group(input: {
@@ -10,20 +13,21 @@ function group(input: {
   model: string
   upstreamStatus: number
   message: string
-  kind: string
   count: bigint
-}) {
+}): UpstreamErrorGroup {
   return {
     upstreamId: input.upstreamId,
     model: input.model,
     upstreamStatus: input.upstreamStatus,
     message: input.message,
-    kind: input.kind,
     count: input.count,
     firstTs: 1700000000000n,
     lastTs: 1700000001000n,
-  }
+  } as UpstreamErrorGroup
 }
+
+const LONG_MESSAGE =
+  'RegionError: not available in your country\nplease retry from another network region'
 
 const DATA: ListUpstreamErrorsResponse = {
   groups: [
@@ -31,8 +35,7 @@ const DATA: ListUpstreamErrorsResponse = {
       upstreamId: 'qoder',
       model: 'qoder-claude-4-5',
       upstreamStatus: 403,
-      message: 'RegionError: not available in your country',
-      kind: 'region',
+      message: LONG_MESSAGE,
       count: 12n,
     }),
     group({
@@ -40,7 +43,6 @@ const DATA: ListUpstreamErrorsResponse = {
       model: 'qoder-claude-4-5',
       upstreamStatus: 429,
       message: 'Too many requests',
-      kind: 'rate-limit',
       count: 5n,
     }),
     group({
@@ -48,15 +50,15 @@ const DATA: ListUpstreamErrorsResponse = {
       model: 'glm-5.3',
       upstreamStatus: 429,
       message: 'Rate limit exceeded',
-      kind: 'rate-limit',
       count: 3n,
     }),
   ],
-  byKind: [
-    { kind: 'rate-limit', count: 8n },
-    { kind: 'region', count: 12n },
+  byStatus: [
+    { upstreamStatus: 429, count: 8n },
+    { upstreamStatus: 403, count: 12n },
   ],
-} as ListUpstreamErrorsResponse
+  total: 3n,
+} as unknown as ListUpstreamErrorsResponse
 
 function renderView(
   props: Partial<Parameters<typeof UpstreamErrorsView>[0]> = {}
@@ -64,20 +66,31 @@ function renderView(
   return render(
     <UpstreamErrorsView
       data={DATA}
-      kindFilter=''
-      onKindToggle={vi.fn()}
+      statusFilter={0}
+      onStatusChange={vi.fn()}
+      offset={0}
+      limit={50}
+      onOffsetChange={vi.fn()}
       {...props}
     />
   )
 }
 
 /**
- * 报错页的状态与过滤：加载中、出错、空要说得出来，点归类卡表里只剩
- * 那个归类的行。
+ * 错误统计页的状态、状态码 TAB 与分页：加载中、出错、空要说得出来，
+ * TAB 由服务端 byStatus 生成，分页按服务端 total 算并传 offset。
  */
-describe('报错页', () => {
+describe('错误统计页', () => {
   it('还在取的时候显示加载中，不说「没有记录」', () => {
-    renderView({ data: undefined, isPending: true })
+    renderView({
+      data: undefined,
+      isPending: true,
+      statusFilter: 0,
+      onStatusChange: vi.fn(),
+      offset: 0,
+      limit: 50,
+      onOffsetChange: vi.fn(),
+    })
     expect(screen.getByText('正在加载报错…')).toBeInTheDocument()
     expect(
       screen.queryByText('这段时间没有上游拒绝的记录')
@@ -100,74 +113,134 @@ describe('报错页', () => {
     renderView({
       data: {
         groups: [],
-        byKind: [],
+        byStatus: [],
+        total: 0n,
       } as unknown as ListUpstreamErrorsResponse,
     })
     expect(
       screen.getByText('这段时间没有上游拒绝的记录')
     ).toBeInTheDocument()
+    expect(screen.queryByText('没有这个状态的记录')).not.toBeInTheDocument()
   })
 
-  it('有数据时三行全在，按次数从多到少是服务端那份，不重排', () => {
+  it('列表显示服务端给的行与完整消息，不再有归类列', () => {
     renderView()
-    expect(screen.getByText('RegionError: not available in your country'))
-      .toBeInTheDocument()
+    expect(screen.getByText(/RegionError: not available/)).toBeInTheDocument()
     expect(screen.getByText('Too many requests')).toBeInTheDocument()
     expect(screen.getByText('Rate limit exceeded')).toBeInTheDocument()
-    // 卡片与表行各出现一次。
-    expect(screen.getAllByText('地区不可用')).toHaveLength(2)
-    expect(screen.getAllByText('被限流')).toHaveLength(3)
-  })
-
-  it('点归类卡：表里只剩那个归类的行，再点一下取消过滤', async () => {
-    const user = userEvent.setup()
-    const onKindToggle = vi.fn()
-    renderView({ onKindToggle })
-    await user.click(screen.getByRole('button', { name: /地区不可用/ }))
-    expect(onKindToggle).toHaveBeenCalledWith('region')
-
-    // 过滤生效：页内组件按 kindFilter 只剩那一行。
-    cleanup()
-    renderView({ kindFilter: 'region' })
     expect(
-      screen.getByText('RegionError: not available in your country')
-    ).toBeInTheDocument()
-    expect(screen.queryByText('Too many requests')).not.toBeInTheDocument()
-    expect(screen.queryByText('Rate limit exceeded')).not.toBeInTheDocument()
+      screen.queryByRole('columnheader', { name: '归类' })
+    ).not.toBeInTheDocument()
+    // 旧场景标签不再出现。
+    expect(screen.queryByText('地区不可用')).not.toBeInTheDocument()
+    expect(screen.queryByText('被限流')).not.toBeInTheDocument()
+
+    const cell = screen.getByText(/RegionError: not available/).closest('td')
+    expect(cell).not.toBeNull()
+    expect(cell?.getAttribute('title')).toBe(LONG_MESSAGE)
+    expect(cell?.className).toContain('whitespace-pre-wrap')
+    expect(cell?.className).toContain('break-all')
+    expect(cell?.className).not.toContain('truncate')
   })
 
-  it('过滤的归类没有行时，说没有这个归类的记录，不是「这段时间没有」', () => {
+  it('TAB 是「全部」加服务端 byStatus 的每个状态码与次数，顺序照服务端', () => {
+    renderView()
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(3)
+    expect(tabs[0]).toHaveTextContent('全部')
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
+    expect(tabs[1]).toHaveTextContent('429')
+    expect(tabs[1]).toHaveTextContent('8')
+    expect(tabs[2]).toHaveTextContent('403')
+    expect(tabs[2]).toHaveTextContent('12')
+  })
+
+  it('点某个状态码 TAB 把该状态码交给回调，点全部交回 0', async () => {
+    const user = userEvent.setup()
+    const onStatusChange = vi.fn()
+    renderView({ onStatusChange })
+
+    await user.click(screen.getByRole('tab', { name: /429/ }))
+    expect(onStatusChange).toHaveBeenCalledWith(429)
+
+    await user.click(screen.getByRole('tab', { name: '全部' }))
+    expect(onStatusChange).toHaveBeenCalledWith(0)
+  })
+
+  it('筛选生效时对应 TAB 选中，且不按状态码在页内二次过滤', () => {
+    renderView({ statusFilter: 429 })
+    expect(screen.getByRole('tab', { name: /429/ })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.getByRole('tab', { name: '全部' })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    )
+    expect(screen.getByText('Too many requests')).toBeInTheDocument()
+    expect(screen.getByText('Rate limit exceeded')).toBeInTheDocument()
+  })
+
+  it('筛选后没有行时说没有这个状态的记录，不是「这段时间没有」', () => {
     renderView({
-      kindFilter: 'server',
+      statusFilter: 429,
       data: {
-        groups: DATA.groups,
-        byKind: [{ kind: 'server', count: 4n }],
+        groups: [],
+        byStatus: [{ upstreamStatus: 429, count: 0n }],
+        total: 0n,
       } as unknown as ListUpstreamErrorsResponse,
     })
-    // groups 里没有 server 行 —— 空的是筛选结果，不是这一段时间。
-    expect(screen.getByText('没有这个归类的记录')).toBeInTheDocument()
+    expect(screen.getByText('没有这个状态的记录')).toBeInTheDocument()
     expect(
       screen.queryByText('这段时间没有上游拒绝的记录')
     ).not.toBeInTheDocument()
   })
 
-  it('后端给了没登记的新归类时，照原样显示机器名，不显示空', () => {
+  it('按 total 显示总组数，首页上一页禁用，翻页回调传 offset', async () => {
+    const user = userEvent.setup()
+    const onOffsetChange = vi.fn()
     renderView({
       data: {
-        groups: [
-          group({
-            upstreamId: 'x',
-            model: 'm',
-            upstreamStatus: 418,
-            message: 'teapot',
-            kind: 'brand-new-kind',
-            count: 1n,
-          }),
-        ],
-        byKind: [{ kind: 'brand-new-kind', count: 1n }],
+        groups: DATA.groups,
+        byStatus: DATA.byStatus,
+        total: 120n,
       } as unknown as ListUpstreamErrorsResponse,
+      onOffsetChange,
     })
-    // 卡片与表行各出现一次，都是机器名原样。
-    expect(screen.getAllByText('brand-new-kind')).toHaveLength(2)
+
+    expect(screen.getByText('共 120 组')).toBeInTheDocument()
+    expect(screen.getByText('1 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled()
+    const next = screen.getByRole('button', { name: '下一页' })
+    expect(next).toBeEnabled()
+    await user.click(next)
+    expect(onOffsetChange).toHaveBeenCalledWith(50)
+
+    cleanup()
+    renderView({
+      data: {
+        groups: DATA.groups,
+        byStatus: DATA.byStatus,
+        total: 120n,
+      } as unknown as ListUpstreamErrorsResponse,
+      offset: 50,
+      onOffsetChange,
+    })
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '上一页' }))
+    expect(onOffsetChange).toHaveBeenCalledWith(0)
+
+    cleanup()
+    renderView({
+      data: {
+        groups: DATA.groups,
+        byStatus: DATA.byStatus,
+        total: 120n,
+      } as unknown as ListUpstreamErrorsResponse,
+      offset: 100,
+      onOffsetChange,
+    })
+    expect(screen.getByText('3 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
   })
 })

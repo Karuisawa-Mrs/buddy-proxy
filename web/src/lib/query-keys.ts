@@ -79,7 +79,8 @@ export const queryKeys = {
   },
   /** 上游拒绝的统计：按时间窗一份（分组表与按归类的合计在同一份答复里）。 */
   upstreamErrors: {
-    all: (window: string) => ['upstream-errors', window] as const,
+    all: (window: string, upstreamStatus: number, offset: number, limit: number) =>
+      ['upstream-errors', window, upstreamStatus, offset, limit] as const,
   },
   /** 服务端登记的全部插件（ListPlugins）：插件列表页、平台行可见性都读这一份。 */
   quotaPlugins: {

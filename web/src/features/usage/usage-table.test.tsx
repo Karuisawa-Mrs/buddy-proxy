@@ -5,7 +5,7 @@ import { UsageEventSchema } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { UsageTable } from '@/features/usage/usage-table'
 
 describe('用量明细列表', () => {
-  it('只显示状态，不显示报错文本；客户端列语义是客户端', () => {
+  it('不显示客户端列，也不显示报错文本', () => {
     render(
       <UsageTable
         data={[
@@ -30,10 +30,16 @@ describe('用量明细列表', () => {
       />
     )
 
-    expect(screen.getByRole('columnheader', { name: '客户端' })).toBeInTheDocument()
-    expect(screen.queryByRole('columnheader', { name: '模拟客户端' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('columnheader', { name: '客户端' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('columnheader', { name: '模拟客户端' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('zcode')).not.toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Harness' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Harness 名' })).toBeInTheDocument()
     expect(screen.getByText('error')).toBeInTheDocument()
-    expect(screen.getByText('zcode')).toBeInTheDocument()
     expect(screen.queryByText('上游返回了一个很长的报错正文')).not.toBeInTheDocument()
   })
 })

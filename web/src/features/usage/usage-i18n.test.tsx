@@ -15,7 +15,7 @@ describe('用量明细（英文）', () => {
     localStorage.removeItem('agentfacade.lang')
   })
 
-  it('空状态的句子与表头都是英文', async () => {
+  it('空状态的句子与表头都是英文，且没有客户端列', async () => {
     await setLang('en')
 
     render(
@@ -33,7 +33,9 @@ describe('用量明细（英文）', () => {
     // 表头：表格列头是 columnheader。
     expect(screen.getByText('Time')).toBeInTheDocument()
     expect(screen.getByText('Latency')).toBeInTheDocument()
-    expect(screen.getByText('Client')).toBeInTheDocument()
+    expect(screen.getByText('Harness')).toBeInTheDocument()
+    expect(screen.getByText('Harness name')).toBeInTheDocument()
+    expect(screen.queryByText('Client')).not.toBeInTheDocument()
     expect(screen.queryByText('Simulated client')).not.toBeInTheDocument()
   })
 

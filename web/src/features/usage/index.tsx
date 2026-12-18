@@ -289,7 +289,7 @@ export function BreakdownCard({
               key={bucket.key}
               className='flex items-center justify-between gap-3 text-sm'
             >
-              <span className='truncate font-mono text-xs'>{bucket.key}</span>
+              <span className='break-all font-mono text-xs'>{bucket.key}</span>
               <span className='whitespace-nowrap font-mono text-sm text-muted-foreground'>
                 {t('usage.requestsTimes', {
                   count: Number(bucket.summary?.requests ?? 0n),

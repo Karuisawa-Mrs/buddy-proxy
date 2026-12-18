@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { PageShell } from '@/components/layout/page-shell'
@@ -7,6 +6,7 @@ import {
   EmptyState,
   LoadingState,
 } from '@/components/async-state'
+import { Button } from '@/components/ui/button'
 import {
   Select,
   SelectContent,
@@ -25,8 +25,10 @@ import {
 import { cn } from '@/lib/utils'
 import { formatDateTime } from '@/lib/format'
 import type { ListUpstreamErrorsResponse } from '@/gen/agentfacade/admin/v1/admin_pb'
-import { useUpstreamErrors } from '@/features/upstream-errors/api'
-import { zh } from '@/lib/i18n/catalogs/zh'
+import {
+  UPSTREAM_ERRORS_LIMIT,
+  useUpstreamErrors,
+} from '@/features/upstream-errors/api'
 
 const route = getRouteApi('/_authenticated/errors')
 
@@ -39,41 +41,23 @@ const WINDOWS = [
   { value: 'all', label: 'errors.windowAll' },
 ] as const
 
-/**
- * 归类的机器名是后端分类器的词表。有标签的显示标签，没登记的照原样
- * 显示机器名 —— 后端加一个新归类，面板不至于显示空。
- */
-type DictKey = keyof typeof zh
-
-const KIND_LABEL_KEYS = [
-  'region',
-  'credential',
-  'no-balance',
-  'rate-limit',
-  'timeout',
-  'server',
-  'request',
-  'unreachable',
-  'refused',
-  'connection',
-  'queued',
-  'model',
-  'quota',
-  'pre-commit-silence',
-  'unknown',
-] as const
-
 export function UpstreamErrorsPage() {
   const { t } = useTranslation()
   const search = route.useSearch()
   const navigate = route.useNavigate()
 
-  // 默认看最近 24 小时：报错页是排查用的，一进来最关心刚发生的。
+  // 默认看最近 24 小时：错误统计是排查用的，一进来最关心刚发生的。
   const windowFilter = search.window ?? '24h'
+  const statusFilter = search.status ?? 0
+  const offset = search.offset ?? 0
+  const limit = UPSTREAM_ERRORS_LIMIT
 
-  const errors = useUpstreamErrors({ window: windowFilter })
-
-  const [kindFilter, setKindFilter] = useState('')
+  const errors = useUpstreamErrors({
+    window: windowFilter,
+    upstreamStatus: statusFilter,
+    offset,
+    limit,
+  })
 
   return (
     <PageShell
@@ -84,7 +68,7 @@ export function UpstreamErrorsPage() {
           value={windowFilter}
           onValueChange={(value) =>
             navigate({
-              search: (prev) => ({ ...prev, window: value }),
+              search: (prev) => ({ ...prev, window: value, offset: undefined }),
               replace: true,
             })
           }
@@ -107,9 +91,27 @@ export function UpstreamErrorsPage() {
         isPending={errors.isPending}
         error={errors.error}
         onRetry={() => void errors.refetch()}
-        kindFilter={kindFilter}
-        onKindToggle={(kind) =>
-          setKindFilter((prev) => (prev === kind ? '' : kind))
+        statusFilter={statusFilter}
+        onStatusChange={(status) =>
+          navigate({
+            search: (prev) => ({
+              ...prev,
+              status: status > 0 ? status : undefined,
+              offset: undefined,
+            }),
+            replace: true,
+          })
+        }
+        offset={offset}
+        limit={limit}
+        onOffsetChange={(next) =>
+          navigate({
+            search: (prev) => ({
+              ...prev,
+              offset: next > 0 ? next : undefined,
+            }),
+            replace: true,
+          })
         }
       />
     </PageShell>
@@ -119,58 +121,75 @@ export function UpstreamErrorsPage() {
 /**
  * 页面本体，与路由解耦（测试直接渲染这一份）。
  *
- * 三块：按归类的合计卡（点一下按该归类过滤，再点取消）、分组表、状态。
+ * 三块：按状态码分的 TAB（由服务端 byStatus 给出，点击后按该状态码筛选）、
+ * 分组表、分页。筛选与分页都由服务端算：groups 就是当前页。
  */
 export function UpstreamErrorsView({
   data,
   isPending,
   error,
   onRetry,
-  kindFilter,
-  onKindToggle,
+  statusFilter,
+  onStatusChange,
+  offset,
+  limit,
+  onOffsetChange,
 }: {
   data: ListUpstreamErrorsResponse | undefined
   isPending?: boolean
   error?: unknown
   onRetry?: () => void
-  kindFilter: string
-  onKindToggle: (kind: string) => void
+  statusFilter: number
+  onStatusChange: (status: number) => void
+  offset: number
+  limit: number
+  onOffsetChange: (offset: number) => void
 }) {
   const { t } = useTranslation()
 
-  const kindLabel = (kind: string): string => {
-    const key = KIND_LABEL_KEYS.includes(kind as never)
-      ? (`errors.kind.${kind}` as DictKey)
-      : null
-    return key ? t(key) : kind
-  }
-
   const groups = data?.groups ?? []
-  const rows = kindFilter
-    ? groups.filter((group) => group.kind === kindFilter)
-    : groups
+  const byStatus = data?.byStatus ?? []
+  const total = Number(data?.total ?? 0n)
+  const filtered = statusFilter !== 0
+  const totalPages = Math.max(1, Math.ceil(total / limit))
+  const page = Math.floor(offset / limit) + 1
 
   return (
     <div className='flex flex-col gap-4'>
-      {data && data.byKind.length > 0 ? (
-        <div className='flex flex-wrap gap-3'>
-          {data.byKind.map((item) => (
+      {data ? (
+        <div role='tablist' className='flex flex-wrap gap-2'>
+          <button
+            type='button'
+            role='tab'
+            aria-selected={statusFilter === 0}
+            onClick={() => onStatusChange(0)}
+            className={cn(
+              'flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors',
+              statusFilter === 0
+                ? 'border-primary bg-primary/10'
+                : 'hover:bg-muted/50'
+            )}
+          >
+            <span>{t('errors.allStatuses')}</span>
+          </button>
+          {byStatus.map((item) => (
             <button
-              key={item.kind}
+              key={item.upstreamStatus}
               type='button'
-              aria-pressed={kindFilter === item.kind}
-              onClick={() => onKindToggle(item.kind)}
+              role='tab'
+              aria-selected={statusFilter === item.upstreamStatus}
+              onClick={() => onStatusChange(item.upstreamStatus)}
               className={cn(
-                'flex min-w-32 flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors',
-                kindFilter === item.kind
+                'flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors',
+                statusFilter === item.upstreamStatus
                   ? 'border-primary bg-primary/10'
                   : 'hover:bg-muted/50'
               )}
             >
-              <span className='text-sm text-muted-foreground'>
-                {kindLabel(item.kind)}
+              <span className='font-mono'>{item.upstreamStatus}</span>
+              <span className='font-mono text-xs text-muted-foreground'>
+                {Number(item.count)}
               </span>
-              <span className='font-mono text-2xl'>{Number(item.count)}</span>
             </button>
           ))}
         </div>
@@ -181,9 +200,9 @@ export function UpstreamErrorsView({
       ) : error ? (
         <ErrorState error={error} onRetry={onRetry} />
       ) : groups.length === 0 ? (
-        <EmptyState title={t('errors.empty')} />
-      ) : rows.length === 0 ? (
-        <EmptyState title={t('errors.noMatching')} />
+        <EmptyState
+          title={filtered ? t('errors.noMatching') : t('errors.empty')}
+        />
       ) : (
         <div className='rounded-md border'>
           <Table>
@@ -192,7 +211,6 @@ export function UpstreamErrorsView({
                 <TableHead>{t('errors.headerPlatform')}</TableHead>
                 <TableHead>{t('errors.headerModel')}</TableHead>
                 <TableHead>{t('errors.headerMessage')}</TableHead>
-                <TableHead>{t('errors.headerKind')}</TableHead>
                 <TableHead>{t('errors.headerStatus')}</TableHead>
                 <TableHead>{t('errors.headerCount')}</TableHead>
                 <TableHead>{t('errors.headerFirst')}</TableHead>
@@ -200,7 +218,7 @@ export function UpstreamErrorsView({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((group, index) => (
+              {groups.map((group, index) => (
                 <TableRow key={index}>
                   <TableCell className='text-xs'>
                     {group.upstreamId || '—'}
@@ -209,13 +227,10 @@ export function UpstreamErrorsView({
                     {group.model || '—'}
                   </TableCell>
                   <TableCell
-                    className='max-w-80 truncate text-xs'
+                    className='min-w-80 max-w-xl whitespace-pre-wrap break-all text-xs'
                     title={group.message}
                   >
                     {group.message || '—'}
-                  </TableCell>
-                  <TableCell className='text-xs'>
-                    {kindLabel(group.kind)}
                   </TableCell>
                   <TableCell className='font-mono text-xs'>
                     {group.upstreamStatus || '—'}
@@ -235,6 +250,33 @@ export function UpstreamErrorsView({
           </Table>
         </div>
       )}
+
+      {!isPending && !error && total > 0 ? (
+        <div className='flex items-center justify-end gap-3 text-sm'>
+          <span className='text-muted-foreground'>
+            {t('errors.totalGroups', { count: total })}
+          </span>
+          <span className='font-mono text-xs'>
+            {page} / {totalPages}
+          </span>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={offset <= 0}
+            onClick={() => onOffsetChange(Math.max(0, offset - limit))}
+          >
+            {t('errors.prevPage')}
+          </Button>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={offset + limit >= total}
+            onClick={() => onOffsetChange(offset + limit)}
+          >
+            {t('errors.nextPage')}
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 }
