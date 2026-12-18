@@ -3,8 +3,8 @@
 // 实现分两半，这条链两端都要走到：
 //
 //   · 界面（web/src/features/open-platforms/models-dialog.tsx 的 BillingFields）：
-//     「计费方式」四档（不设置 / 不收费 / 按倍率 / 按 token），按 token 出币种与
-//     三个单价输入，按倍率出计费倍率；
+//     计费区默认收起；展开后币种、四个单价（输入 / 输出 / 缓存读 / 缓存维持）
+//     与计费倍率同时摆着 —— 不再按「计费方式」四档二选一，填了哪格就发哪格；
 //   · 合成（lib/catalog/catalog-billing.ts 的 overrideBilling，经 lib/catalog/model-overrides.ts
 //     在目录上生效）：人工那份盖掉上游报的那份，`overridden` 说明来处。
 //
@@ -14,12 +14,12 @@
 //
 // 六条用例：
 //
-//   1. 上游没报也能填：UNPRICED 选「按 token」、币种 CNY、填 8/28/2，保存重开仍在，
+//   1. 上游没报也能填：UNPRICED 展开计费、币种 CNY、填 8/28/2，保存重开仍在，
 //      来源是「人工填写」；
 //   2. 人工盖上游：PRICED 目录报的是 USD 8/28/2，人工写成 CNY 8/28/2 —— 数字相同
 //      币种不同，`overridden` 不比数值，回显必须是人工那份（¥，不是 $）；
-//   3. 按倍率：填 1.5，回显「倍率 ×1.5」，按 token 那几个输入不出现；
-//   4. 不收费 ≠ 不设置：不收费回显「不收费」；不设置回到上游报价，库里那格也没了；
+//   3. 按倍率：填 1.5，回显「倍率 ×1.5」，展开后单价那几格仍空着；
+//   4. 读回旧的人工「不收费」：回显「不收费」；删掉人工条目回到上游报价，库里那格也没了；
 //   5. 校验：单价填负数保存被挡，提示指名是哪一格，机器码不上界面；
 //   6. 0 是免费：输入 0、输出 5，保存后回显输入是 ¥0，不是「未填写」。
 //
@@ -79,7 +79,7 @@ async function clearLeftoverOverrides(platformId: string): Promise<void> {
 /**
  * 起一个带计费目录的平台：假上游 + 清残留 + 账号 + 打开面板 + 刷新模型目录。
  *
- * 返回平台那一行（还在「平台」页上），调用方接着点「自定义模型」。
+ * 返回平台那一行（还在「平台」页上），调用方接着点「模型数量」入口。
  */
 async function seedBillingPlatform(
   app: { open(): Promise<void> },
@@ -106,15 +106,15 @@ async function seedBillingPlatform(
   const row = rowOf(screen, label);
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: '刷新模型目录' }).click();
-  await expect(row).toContainText('模型目录：3 个模型');
+  await expect(row).toContainText('3 个模型');
   return row;
 }
 
-/** 点某个平台那一行的「自定义模型」，返回弹窗（前提：已经在「平台」页）。 */
+/** 点某个平台那一行的「模型数量」入口，返回弹窗（前提：已经在「平台」页）。 */
 async function openModels(screen: Screen, label: string): Promise<Locator> {
   const row = rowOf(screen, label);
   await expect(row).toBeVisible();
-  await row.getByRole('button', { name: '自定义模型' }).click();
+  await row.getByRole('button', { name: /个模型/ }).click();
   const dialog = screen.getByRole('dialog', { name: `自定义模型 · ${label}` });
   await expect(dialog).toBeVisible();
   return dialog;
@@ -123,7 +123,7 @@ async function openModels(screen: Screen, label: string): Promise<Locator> {
 /**
  * 在弹窗的「模型 id」下拉里选一条目录模型。
  *
- * 选完要等弹窗内容重新可读：「倍率」那一格总是渲染的，它看得见就说明这一条
+ * 选完要等弹窗内容重新可读：下拉触发器里会写出选中那条的 id，等到它说明这一条
  * 模型的字段已经摆出来了。
  */
 async function pickModel(
@@ -133,7 +133,7 @@ async function pickModel(
 ): Promise<void> {
   await dialog.getByRole('combobox', { name: '模型 id' }).click();
   await screen.getByRole('option', { name: id, exact: true }).click();
-  await expect(dialog.getByLabel('倍率')).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: '模型 id' })).toContainText(id);
 }
 
 /** 在任意一个下拉里点一个选项（下拉浮在最上层，选项挂在 screen 上）。 */
@@ -147,19 +147,6 @@ async function pickOption(
   await expect(screen.getByRole('option', { name: label, exact: true })).toBeHidden();
 }
 
-/** 选「计费方式」的那一档。 */
-async function pickMode(
-  screen: Screen,
-  dialog: Locator,
-  label: string,
-): Promise<void> {
-  await pickOption(
-    screen,
-    dialog.getByRole('combobox', { name: '计费方式' }),
-    label,
-  );
-}
-
 /** 「币种」那一格选一个币种。 */
 async function pickCurrency(
   screen: Screen,
@@ -171,11 +158,28 @@ async function pickCurrency(
     dialog.getByRole('combobox', { name: '币种' }),
     label,
   );
+  await expect(dialog.getByRole('combobox', { name: '币种' })).toContainText(label);
 }
 
-/** 按 token 的三个单价输入，按标签找（三个格子都带「每百万 token」）。 */
-function priceField(dialog: Locator, which: '输入' | '输出' | '缓存读'): Locator {
-  return dialog.getByLabel(`${which} 每百万 token`, { exact: true });
+/** 展开默认收起的计费区（展开后币种那一格可见）。 */
+async function expandBilling(dialog: Locator): Promise<void> {
+  await dialog.getByRole('button', { name: '计费方式' }).click();
+  await expect(dialog.getByRole('combobox', { name: '币种' })).toBeVisible();
+}
+
+/** 按 token 的四个单价输入，按标签找（标签带着每百万 token / 每小时的基数）。 */
+const PRICE_LABELS = {
+  input: '输入 / 1M Tokens',
+  output: '输出 / 1M Tokens',
+  cacheRead: '缓存读 / 1M Tokens',
+  cacheRetention: '缓存维持 / 1M Tokens/Hour',
+} as const
+
+function priceField(
+  dialog: Locator,
+  which: keyof typeof PRICE_LABELS,
+): Locator {
+  return dialog.getByLabel(PRICE_LABELS[which], { exact: true });
 }
 
 /** 「计费倍率」那一格。 */
@@ -225,6 +229,7 @@ async function savedOverride(
       billingInputPerMillion?: number;
       billingOutputPerMillion?: number;
       billingCacheReadPerMillion?: number;
+      billingCacheRetentionPerMillion?: number;
       billingMultiplier?: number;
     }
   | undefined
@@ -237,7 +242,7 @@ async function savedOverride(
   ) as Awaited<ReturnType<typeof savedOverride>>;
 }
 
-test('上游没报也能填：UNPRICED 选按 token，CNY 8/28/2，保存重开仍在，来源人工填写', async ({
+test('上游没报也能填：UNPRICED 展开计费，CNY 8/28/2，保存重开仍在，来源人工填写', async ({
   app,
   screen,
   browser,
@@ -248,20 +253,22 @@ test('上游没报也能填：UNPRICED 选按 token，CNY 8/28/2，保存重开�
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, UNPRICED);
 
-    // 上游一个字没报，计费那一格照样在 —— 那正是最需要手填的场景。
-    await expect(
-      dialog.getByRole('combobox', { name: '计费方式' }),
-    ).toBeVisible();
+    // 上游一个字没报，计费那一块照样在 —— 那正是最需要手填的场景，且默认收起。
+    await expect(dialog.getByRole('button', { name: '计费方式' })).toBeVisible();
+    await expect(dialog.getByRole('combobox', { name: '币种' })).toHaveCount(0);
+    await expandBilling(dialog);
 
-    await pickMode(screen, dialog, '按 token');
+    // 币种默认 CNY；下拉能换到 USD 再换回来，存下去的还是选中的 CNY。
+    await expect(dialog.getByRole('combobox', { name: '币种' })).toContainText('CNY');
+    await pickCurrency(screen, dialog, 'USD');
     await pickCurrency(screen, dialog, 'CNY');
-    await priceField(dialog, '输入').fill('8');
-    await priceField(dialog, '输出').fill('28');
-    await priceField(dialog, '缓存读').fill('2');
+    await priceField(dialog, 'input').fill('8');
+    await priceField(dialog, 'output').fill('28');
+    await priceField(dialog, 'cacheRead').fill('2');
     await expect(saveButton(dialog)).toBeEnabled();
     await saveAndClose(dialog);
 
-    // 库里存的是人工那份：方式、币种、三个单价都在。
+    // 库里存的是人工那份：币种与三个单价都在，方式由后端按填的格推断为 token。
     const saved = await savedOverride('opencode-go', UNPRICED);
     expect(saved?.billingMode).toBe('token');
     expect(saved?.billingCurrency).toBe('CNY');
@@ -277,9 +284,10 @@ test('上游没报也能填：UNPRICED 选按 token，CNY 8/28/2，保存重开�
       '人工填写',
       '输入 ¥8 / 输出 ¥28 / 缓存读 ¥2 每百万 token',
     );
-    await expect(priceField(reopened, '输入')).toHaveValue('8');
-    await expect(priceField(reopened, '输出')).toHaveValue('28');
-    await expect(priceField(reopened, '缓存读')).toHaveValue('2');
+    await expandBilling(reopened);
+    await expect(priceField(reopened, 'input')).toHaveValue('8');
+    await expect(priceField(reopened, 'output')).toHaveValue('28');
+    await expect(priceField(reopened, 'cacheRead')).toHaveValue('2');
     await expect(row).toBeVisible();
   } finally {
     // 删平台不清人工条目那张表：走之前把这一轮写下的清掉，别串给下一轮。
@@ -305,12 +313,12 @@ test('人工盖上游：目录报 USD 8/28/2，人工写成 CNY 8/28/2，回显�
       '输入 $8 / 输出 $28 / 缓存读 $2 每百万 token',
     );
 
-    // 数字照抄上游、只换币种：`overridden` 不比数值，写下去就是人工的。
-    await pickMode(screen, dialog, '按 token');
-    await pickCurrency(screen, dialog, 'CNY');
-    await priceField(dialog, '输入').fill('8');
-    await priceField(dialog, '输出').fill('28');
-    await priceField(dialog, '缓存读').fill('2');
+    // 数字照抄上游、币种用面板默认的 CNY：`overridden` 不比数值，写下去就是人工的。
+    await expandBilling(dialog);
+    await expect(dialog.getByRole('combobox', { name: '币种' })).toContainText('CNY');
+    await priceField(dialog, 'input').fill('8');
+    await priceField(dialog, 'output').fill('28');
+    await priceField(dialog, 'cacheRead').fill('2');
     await saveAndClose(dialog);
 
     const reopened = await openModels(screen, label);
@@ -336,7 +344,7 @@ test('人工盖上游：目录报 USD 8/28/2，人工写成 CNY 8/28/2，回显�
   }
 });
 
-test('按倍率：填 1.5，回显倍率 ×1.5，按 token 那几个输入不出现', async ({
+test('按倍率：填 1.5，回显倍率 ×1.5，展开后按 token 的单价都空着', async ({
   app,
   screen,
   browser,
@@ -346,13 +354,10 @@ test('按倍率：填 1.5，回显倍率 ×1.5，按 token 那几个输入不出
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, PRICED);
-    await pickMode(screen, dialog, '按倍率');
-    // 选「按倍率」后只有倍率那一格，按 token 的币种与三个单价都不在。
-    await expect(multiplierField(dialog)).toBeVisible();
-    await expect(priceField(dialog, '输入')).toHaveCount(0);
-    await expect(
-      dialog.getByRole('combobox', { name: '币种' }),
-    ).toHaveCount(0);
+    await expandBilling(dialog);
+    // 同一块里币种、四个单价与倍率都在；这一轮只填倍率。
+    await expect(priceField(dialog, 'input')).toBeVisible();
+    await expect(dialog.getByRole('combobox', { name: '币种' })).toBeVisible();
     await multiplierField(dialog).fill('1.5');
     await saveAndClose(dialog);
 
@@ -363,12 +368,12 @@ test('按倍率：填 1.5，回显倍率 ×1.5，按 token 那几个输入不出
     const reopened = await openModels(screen, label);
     await pickModel(screen, reopened, PRICED);
     await expectBillingLine(reopened, '人工填写', '倍率 ×1.5');
-    // 回显还是按倍率那档：按 token 的输入不回来。
-    await expect(priceField(reopened, '输入')).toHaveCount(0);
-    await expect(
-      reopened.getByRole('combobox', { name: '币种' }),
-    ).toHaveCount(0);
+    // 回显是人工倍率那份：展开后倍率填着 1.5，按 token 的单价没有被凭空填上值。
+    await expandBilling(reopened);
     await expect(multiplierField(reopened)).toHaveValue('1.5');
+    await expect(priceField(reopened, 'input')).toHaveValue('');
+    await expect(priceField(reopened, 'output')).toHaveValue('');
+    await expect(priceField(reopened, 'cacheRead')).toHaveValue('');
   } finally {
     // 删平台不清人工条目那张表：走之前把这一轮写下的清掉，别串给下一轮。
     await clearLeftoverOverrides('opencode-go').catch(() => {});
@@ -376,7 +381,7 @@ test('按倍率：填 1.5，回显倍率 ×1.5，按 token 那几个输入不出
   }
 });
 
-test('不收费 ≠ 不设置：不收费回显「不收费」；不设置回到上游报价，库里那格也没了', async ({
+test('读回旧的人工「不收费」：回显不收费；删掉人工条目回到上游报价，库里那格也没了', async ({
   app,
   screen,
   browser,
@@ -384,42 +389,32 @@ test('不收费 ≠ 不设置：不收费回显「不收费」；不设置回到
   const label = 'E2E 不收费站';
   await seedBillingPlatform(app, screen, browser, label);
   try {
+    // 旧的（或接口直接写的）人工「不收费」条目：界面已不提供设置入口，但读回要认。
+    await adminRpc('SetModelOverrides', {
+      platformId: 'opencode-go',
+      overrides: [{ id: PRICED, billingMode: 'none' }],
+    });
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, PRICED);
-    await pickMode(screen, dialog, '不收费');
-    await saveAndClose(dialog);
-
-    let saved = await savedOverride('opencode-go', PRICED);
-    expect(saved?.billingMode).toBe('none');
-
-    // 重开：明确说了不收费 —— 是「不收费」三个字（人工那份），不是 0，也不是空白。
-    let reopened = await openModels(screen, label);
-    await pickModel(screen, reopened, PRICED);
-    await expectBillingLine(reopened, '人工填写', '不收费');
-    const charged = (await reopened.textContent()) ?? '';
+    // 明确说了不收费 —— 是「不收费」三个字（人工那份），不是 0，也不是空白。
+    await expectBillingLine(dialog, '人工填写', '不收费');
+    const charged = (await dialog.textContent()) ?? '';
     expect(charged).not.toContain('$8');
 
-    // 改成「不设置」：人工那份整个不写，目录回到上游报的 USD 那三个价。
-    await pickMode(screen, reopened, '不设置');
-    await saveAndClose(reopened);
-
-    saved = await savedOverride('opencode-go', PRICED);
-    expect(saved?.billingMode).toBeUndefined();
-    expect(saved?.billingCurrency).toBeUndefined();
-    expect(saved?.billingInputPerMillion).toBeUndefined();
-
-    reopened = await openModels(screen, label);
-    await pickModel(screen, reopened, PRICED);
+    // 删掉这条人工条目：回到上游报价，库里那格也没了。
+    await dialog.getByRole('button', { name: `删除 ${PRICED}` }).click();
     await expectBillingLine(
-      reopened,
+      dialog,
       '平台报价',
       '输入 $8 / 输出 $28 / 缓存读 $2 每百万 token',
     );
-    // 「不收费」那三个字不再在：两档不能混成一个「不显示」。（Radix 收起的下拉
-    // 选项还在 DOM 里，判可见的那几个，把藏起来的排除掉。）
+    await expect(dialog.getByText('人工填写', { exact: true })).toHaveCount(0);
     await expect(
-      reopened.getByText('不收费', { exact: true, visible: true }),
+      dialog.getByText('不收费', { exact: true, visible: true }),
     ).toHaveCount(0);
+
+    const saved = await savedOverride('opencode-go', PRICED);
+    expect(saved).toBeUndefined();
   } finally {
     // 删平台不清人工条目那张表：走之前把这一轮写下的清掉，别串给下一轮。
     await clearLeftoverOverrides('opencode-go').catch(() => {});
@@ -437,11 +432,11 @@ test('校验：单价填负数保存被挡，提示指名是哪一格，机器�
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, UNPRICED);
-    await pickMode(screen, dialog, '按 token');
-    await priceField(dialog, '输入').fill('-1');
-    await priceField(dialog, '输出').fill('28');
+    await expandBilling(dialog);
+    await priceField(dialog, 'input').fill('-1');
+    await priceField(dialog, 'output').fill('28');
 
-    // 保存被挡：提示带着是哪一格（带模型 id 与格名），不是笼统的「格式不对」，
+    // 保存被挡：提示带着是哪一格（带模型 id 与「输入单价」），不是笼统的「格式不对」，
     // 也不把机器码（MODEL_BILLING_INVALID）当人话摆出来。
     const alert = dialog.getByRole('alert');
     await expect(alert).toBeVisible();
@@ -452,7 +447,7 @@ test('校验：单价填负数保存被挡，提示指名是哪一格，机器�
     await expect(saveButton(dialog)).toBeDisabled();
 
     // 改成正数：这一格的毛病没了，保存能用。
-    await priceField(dialog, '输入').fill('8');
+    await priceField(dialog, 'input').fill('8');
     await expect(alert).toBeHidden();
     await expect(saveButton(dialog)).toBeEnabled();
   } finally {
@@ -472,10 +467,10 @@ test('0 是免费：输入 0、输出 5，保存成功，回显输入是 ¥0 不
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, UNPRICED);
-    await pickMode(screen, dialog, '按 token');
-    await pickCurrency(screen, dialog, 'CNY');
-    await priceField(dialog, '输入').fill('0');
-    await priceField(dialog, '输出').fill('5');
+    await expandBilling(dialog);
+    await expect(dialog.getByRole('combobox', { name: '币种' })).toContainText('CNY');
+    await priceField(dialog, 'input').fill('0');
+    await priceField(dialog, 'output').fill('5');
     await saveAndClose(dialog);
 
     const saved = await savedOverride('opencode-go', UNPRICED);
@@ -490,8 +485,9 @@ test('0 是免费：输入 0、输出 5，保存成功，回显输入是 ¥0 不
       '人工填写',
       '输入 ¥0 / 输出 ¥5 每百万 token',
     );
-    await expect(priceField(reopened, '输入')).toHaveValue('0');
-    await expect(priceField(reopened, '输出')).toHaveValue('5');
+    await expandBilling(reopened);
+    await expect(priceField(reopened, 'input')).toHaveValue('0');
+    await expect(priceField(reopened, 'output')).toHaveValue('5');
   } finally {
     // 删平台不清人工条目那张表：走之前把这一轮写下的清掉，别串给下一轮。
     await clearLeftoverOverrides('opencode-go').catch(() => {});

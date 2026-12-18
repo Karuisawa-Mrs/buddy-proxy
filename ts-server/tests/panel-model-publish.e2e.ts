@@ -126,9 +126,6 @@ test('主路由模型：面板上加一个模型发布出去，客户端用它�
     await screen.getByRole('button', { name: '新增' }).click();
     const dialog = screen.getByRole('dialog', { name: '新增主路由模型' });
     await expect(dialog).toBeVisible();
-    await expect(
-      dialog.getByText('对外公布一个 id，背后挂一个或多个平台模型。'),
-    ).toBeVisible();
     await dialog.getByLabel('对外 id').fill(MODEL_ID);
     await dialog.getByLabel('显示名').fill('E2E 发布');
 
@@ -155,11 +152,11 @@ test('主路由模型：面板上加一个模型发布出去，客户端用它�
     await expect(dialog).toBeHidden();
     saved = true;
 
-    // 列表里立刻有这一行，目标写成「平台 → 平台模型」。
+    // 列表里立刻有这一行，目标写成「平台 / 平台模型」。
     const row = screen.getByRole('row').filter({ hasText: MODEL_ID });
     await expect(row).toBeVisible();
-    await expect(row).toContainText(`${platform} → ${UPSTREAM_MODEL}`);
     // 没被标成「未公布」：有账号、有 key、目标填全了，根路由该公布它。
+    await expect(row).toContainText(`${platform} / ${UPSTREAM_MODEL}`);
     await expect(row.getByText('未公布', { exact: false })).toHaveCount(0);
     await expectSamePage(browser);
 
@@ -203,7 +200,9 @@ test('主路由模型：面板上加一个模型发布出去，客户端用它�
     // 10 秒的 staleTime，刚看过的数据不会重新取，跳一圈回来还是那个 0。
     await browser.goto('/admin/models');
     await expect(screen.getByRole('heading', { name: '主路由模型' })).toBeVisible();
-    await expect(row).toContainText('1 次');
+    await expect(
+      row.getByRole('cell').filter({ hasText: /^1$/ }),
+    ).toBeVisible();
 
     // 删掉：确认框说清结果，删完列表立刻没有，客户端目录里也没有。
     await row.getByRole('button', { name: '删除' }).click();

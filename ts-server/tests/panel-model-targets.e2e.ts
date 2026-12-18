@@ -215,6 +215,43 @@ async function finishPointerDrag(browser: Browser): Promise<void> {
   await browser.mouse.up();
 }
 
+/**
+ * 草稿里填「推理档位」那两档。
+ *
+ * 旧面板是一格逗号分隔的文本框；主分支已改成多选下拉（按钮 aria-label「推理档位」，
+ * 点开是 menuitemcheckbox）。这里按角色分派，两种面板下断言的是同一件事：草稿值。
+ */
+async function fillEffortDraft(
+  screen: Screen,
+  browser: Browser,
+  dialog: Locator,
+): Promise<void> {
+  const textbox = dialog.getByRole('textbox', { name: /推理档位/ });
+  if ((await textbox.count()) > 0) {
+    await textbox.fill('low, high');
+    return;
+  }
+  await dialog.getByRole('button', { name: '推理档位' }).click();
+  for (const level of ['low', 'high']) {
+    await screen
+      .getByRole('menuitemcheckbox', { name: level, exact: true })
+      .click();
+  }
+  await browser.keyboard.press('Escape');
+}
+
+/** 断言「推理档位」草稿还是 low, high（旧文本框 / 新多选按钮两种形态）。 */
+async function expectEffortDraft(dialog: Locator): Promise<void> {
+  const textbox = dialog.getByRole('textbox', { name: /推理档位/ });
+  if ((await textbox.count()) > 0) {
+    await expect(textbox).toHaveValue('low, high');
+    return;
+  }
+  await expect(dialog.getByRole('button', { name: '推理档位' })).toContainText(
+    'low, high',
+  );
+}
+
 test('排序模式进出：点「排序」卡片换出排序列表，点「完成排序」卡片回来', async ({
   app,
   screen,
@@ -419,7 +456,7 @@ test('进出排序模式不丢草稿：之前填的目标字段原样回来', as
     // 顺手在基本页也填一格：弹窗里所有草稿都该在排序模式前后保持。
     await dialog.getByRole('tab', { name: '基本' }).click();
     await dialog.getByLabel('显示名').fill('E2E 显示名');
-    await dialog.getByLabel('推理档位（逗号分隔）').fill('low, high');
+    await fillEffortDraft(screen, browser, dialog);
     await dialog.getByRole('tab', { name: '平台目标' }).click();
 
     await enterSortMode(dialog);
@@ -432,7 +469,7 @@ test('进出排序模式不丢草稿：之前填的目标字段原样回来', as
     // 基本页的两格也原样。
     await dialog.getByRole('tab', { name: '基本' }).click();
     await expect(dialog.getByLabel('显示名')).toHaveValue('E2E 显示名');
-    await expect(dialog.getByLabel('推理档位（逗号分隔）')).toHaveValue('low, high');
+    await expectEffortDraft(dialog);
     await dialog.getByRole('tab', { name: '平台目标' }).click();
 
     // 草稿完整不是白断言的：这单存得进去，服务端回读一致。

@@ -52,11 +52,11 @@ async function enterPanel(screen: Screen, browser: Browser): Promise<void> {
   await expect(browser).toHaveURL('/admin/upstreams');
 }
 
-/** 点某个平台那一行的「自定义模型」，返回弹窗（前提：已经在「平台」页）。 */
+/** 点某个平台那一行的「模型数量」入口，返回自定义模型弹窗（前提：已经在「平台」页）。 */
 async function openModels(screen: Screen, label: string): Promise<Locator> {
   const row = rowOf(screen, label);
   await expect(row).toBeVisible();
-  await row.getByRole('button', { name: '自定义模型' }).click();
+  await row.getByRole('button', { name: /个模型/ }).click();
   const dialog = screen.getByRole('dialog', { name: `自定义模型 · ${label}` });
   await expect(dialog).toBeVisible();
   return dialog;
@@ -67,7 +67,7 @@ async function openModels(screen: Screen, label: string): Promise<Locator> {
  *
  * 选完要等弹窗内容重新可读：下拉开着的那一段（含收起动画）弹窗主体不在
  * 可访问性树里，不等就断言「什么都不摆」会空过 —— 那一段里本来就什么都查不到。
- * 「倍率」那一格总是渲染的，它看得见就说明这一条模型的字段已经摆出来了。
+ * 下拉触发器里会写出选中那条的 id，等到它说明这一条模型的字段已经摆出来了。
  */
 async function pickModel(
   screen: Screen,
@@ -76,17 +76,17 @@ async function pickModel(
 ): Promise<void> {
   await dialog.getByRole('combobox', { name: '模型 id' }).click();
   await screen.getByRole('option', { name: id, exact: true }).click();
-  await expect(dialog.getByLabel('倍率')).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: '模型 id' })).toContainText(id);
 }
 
 /**
- * 「什么都不摆」：四条逐个断言，不是只查一个元素。
+ * 「什么都不摆」：逐个断言，不是只查一个元素。
  *
  * 没报价那条最容易错成 `$0` —— 把「不知道」说成免费。所以币种符号、单位、
- * 「平台报价」这几个字一个都不许出现。
+ * 「平台报价」「人工填写」「不收费」这几个字一个都不许出现。
  */
 async function expectNoBilling(dialog: Locator): Promise<void> {
-  for (const text of ['¥', '$', '每百万 token', '平台报价']) {
+  for (const text of ['¥', '$', '每百万 token', '平台报价', '人工填写', '不收费']) {
     // exact: false 才是子串匹配（这个框架里字符串默认整段相等）：
     // 不写它，「¥」只配得上文本恰好是 ¥ 的节点，这条断言就空了。
     await expect(dialog.getByText(text, { exact: false })).toHaveCount(0);
@@ -94,13 +94,16 @@ async function expectNoBilling(dialog: Locator): Promise<void> {
 }
 
 /**
- * 那行只读文字在：「平台报价」这几个字看得见，且弹窗文本里摆着指定的那串价。
+ * 那行只读文字在：来源看得见（平台报价 / 人工填写），且弹窗文本里摆着指定的那串价。
  *
- * 它是渲染出来的文本（getByText 找得到），不是输入框里的值；下面另断言
- * 「倍率」那一格还是空的，两者不合并。
+ * 它是渲染出来的文本（getByText 找得到），不是输入框里的值。
  */
-async function expectBillingLine(dialog: Locator, price: string): Promise<void> {
-  await expect(dialog.getByText('平台报价', { exact: true })).toBeVisible();
+async function expectBillingLine(
+  dialog: Locator,
+  source: '平台报价' | '人工填写',
+  price: string,
+): Promise<void> {
+  await expect(dialog.getByText(source, { exact: true })).toBeVisible();
   const text = (await dialog.textContent()) ?? '';
   expect(text).toContain(price);
 }
@@ -131,7 +134,7 @@ test('自定义模型（上游报了价）：有价的摆一行、没报价的�
     const row = rowOf(screen, label);
     await expect(row).toBeVisible();
     await row.getByRole('button', { name: '刷新模型目录' }).click();
-    await expect(row).toContainText('模型目录：3 个模型');
+    await expect(row).toContainText('3 个模型');
     expect(
       upstream.hits.filter((hit) => hit.path === '/billing/v1/models'),
     ).toHaveLength(1);
@@ -142,6 +145,7 @@ test('自定义模型（上游报了价）：有价的摆一行、没报价的�
     await pickModel(screen, dialog, PRICED);
     await expectBillingLine(
       dialog,
+      '平台报价',
       '输入 $8 / 输出 $28 / 缓存读 $2 每百万 token',
     );
     const pricedText = (await dialog.textContent()) ?? '';
@@ -149,13 +153,18 @@ test('自定义模型（上游报了价）：有价的摆一行、没报价的�
     expect(pricedText).toContain('$28');
     expect(pricedText).toContain('$2');
     expect(pricedText).toContain('每百万 token');
-    // 它是只读的一行，不是「倍率」那个输入框：那一格还在、还是空的。
-    await expect(dialog.getByLabel('倍率')).toBeVisible();
-    await expect(dialog.getByLabel('倍率')).toHaveValue('');
+    // 它是只读的一行，不是输入框：计费区默认收起，单价与倍率那几格都还没展开。
+    await expect(dialog.getByRole('button', { name: '计费方式' })).toBeVisible();
+    await expect(dialog.getByLabel('输入 / 1M Tokens')).toHaveCount(0);
+    await expect(dialog.getByLabel('计费倍率')).toHaveCount(0);
 
     // ── 没报缓存读：就只有前两项 ───────────────────────────────────
     await pickModel(screen, dialog, PARTIAL);
-    await expectBillingLine(dialog, '输入 $3 / 输出 $15 每百万 token');
+    await expectBillingLine(
+      dialog,
+      '平台报价',
+      '输入 $3 / 输出 $15 每百万 token',
+    );
     const partialText = (await dialog.textContent()) ?? '';
     expect(partialText).not.toContain('缓存读');
 
@@ -165,7 +174,7 @@ test('自定义模型（上游报了价）：有价的摆一行、没报价的�
 
     // ── 跟着选中项走：切回有价的，那行回来；再切回没价的，那行消失 ────
     await pickModel(screen, dialog, PRICED);
-    await expectBillingLine(dialog, '输入 $8');
+    await expectBillingLine(dialog, '平台报价', '输入 $8');
     await pickModel(screen, dialog, UNPRICED);
     await expectNoBilling(dialog);
 
