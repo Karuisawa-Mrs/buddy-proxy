@@ -37,6 +37,7 @@ import { accountsOfPlatform } from "./lib/platform/providers.ts";
 import { adminToken } from "./lib/admin/token.ts";
 import { CONNECT_PREFIX, hasWebDist } from "./lib/runtime/console.ts";
 import { initWorkBuddyCatalog } from "./lib/workbuddy/catalog-store.ts";
+import { initMiniMaxCatalog } from "./lib/minimax/catalog.ts";
 import { pruneUsage } from "./lib/store/usage.ts";
 import { app } from "./lib/router/app.ts";
 import { modelsOfPlatform } from "./lib/router/catalog-routes.ts";
@@ -81,6 +82,9 @@ if (clearAt >= 0) {
 // 路由读的是内存里那一份，所以这一步要在第一个请求之前做完。库里没有的
 // 时候，留着写死的那份引导值，等第一次抓取换掉它。
 initWorkBuddyCatalog();
+// MiniMax 的模型目录同样在库里留一份（lib/minimax/catalog.ts）：启动时读回来，
+// 过期了由定时器去问上游（lib/minimax/jobs.ts）。
+initMiniMaxCatalog();
 
 // 所有平台模块都加载完了的那一刻。新接一个平台只在
 // lib/runtime/platform-modules.ts 里写一个模块、忘了登录链（或声明「没有」），

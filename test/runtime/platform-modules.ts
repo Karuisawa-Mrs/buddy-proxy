@@ -331,9 +331,9 @@ equal(
   ["minimax", "qoder", "workbuddy"],
 );
 equal(
-  "定时器上有活的只有 ZCode",
+  "定时器上有活的是 MiniMax 的模型目录与 ZCode 的领取",
   periodicJobs().map((job) => job.id),
-  ["claim"],
+  ["catalog", "claim"],
 );
 
 // 四家模拟客户端的转发适配器都住在各自的厂商目录（lib/<vendor>/deliver.ts），

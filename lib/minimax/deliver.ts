@@ -6,7 +6,7 @@ import type { Json } from "../core/json.ts";
 import type { ForwardRequest } from "../upstream/platform-plugin.ts";
 import { AuthError } from "../core/auth-error.ts";
 import { openaiToAnthropic } from "../dialect/request.ts";
-import { MINIMAX_MODELS } from "./models.ts";
+import { minimaxModelById } from "./catalog.ts";
 import { jsonAt, jsonObjectOf, type JsonObject } from "../dialect/json-value.ts";
 import { gatewayErrorMessage, minimaxChat, PING_MS } from "./transport.ts";
 import { ClientGoneError, deliverAnthropicStream, deliverJson } from "../upstream/forward/index.ts";
@@ -20,8 +20,8 @@ import { keepUpstreamTruth, settlement, underPolicy } from "../upstream/forward/
 function minimaxMaxOutput(model: string): number {
   // The catalog is the only place a limit comes from. A made-up number here
   // would be a limit the gateway never agreed to.
-  const found = MINIMAX_MODELS.find((m) => m.id === model);
-  if (!found) throw new AuthError("unknown minimax model", `没有这个 MiniMax 模型：${model}`, 400);
+  const found = minimaxModelById(model);
+  if (!found || !(found.output > 0)) throw new AuthError("unknown minimax model", `没有这个 MiniMax 模型：${model}`, 400);
   return found.output;
 }
 

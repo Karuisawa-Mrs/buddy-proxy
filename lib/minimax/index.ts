@@ -12,6 +12,7 @@ import { minimaxCredential } from "./credential.ts";
 import { minimaxSession } from "./session.ts";
 import { MINIMAX_CONFIG_GROUPS } from "./config-group.ts";
 import { toMinimax } from "./deliver.ts";
+import { minimaxCatalogJob } from "./jobs.ts";
 
 export const minimaxPlugin: PlatformPlugin = {
   id: "minimax",
@@ -33,6 +34,8 @@ export const minimaxPlugin: PlatformPlugin = {
     // 转发适配器就在本目录下（./deliver.ts）：它只往下引（lib/upstream/forward 的
     // 原语、lib/route 的路径决策），所以这一家自己登记，组合根不再替它挂。
     ctx.forward(toMinimax);
+    // 定时器上属于 MiniMax 的那一步：模型目录（./jobs.ts）。
+    ctx.job(minimaxCatalogJob);
     // 启动时没有会话就自己登录（./session.ts）；登录之后该做什么，组合根补上。
     ctx.startup(minimaxSession);
   },

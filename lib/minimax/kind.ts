@@ -28,7 +28,8 @@ import { credentialStatus as minimaxCredentialStatus, loginAtMs as minimaxLoginA
 import { CredentialState } from "../gen/agentfacade/admin/v1/admin_pb.ts";
 import { refreshSession as refreshMiniMaxSession } from "./oauth.ts";
 import { runMiniMaxBenefits } from "./checkin.ts";
-import { MINIMAX_MODELS, minimaxCatalogModels } from "./models.ts";
+import { minimaxCatalogModels } from "./models.ts";
+import { minimaxModelList } from "./catalog.ts";
 import { isLotExpired, type CreditLot } from "./points.ts";
 import type { MiniMaxQuotaWindow } from "./credits.ts";
 import { MINIMAX_UPSTREAM } from "./transport.ts";
@@ -163,7 +164,7 @@ export const minimaxKind: ProviderKind = {
     if (!minimaxRefused(provider.id)) return view;
     return { ...view, status: CredentialState.ERROR, detail: "令牌被上游拒绝，需重新登录" };
   },
-  models: () => minimaxCatalogModels(MINIMAX_MODELS),
+  models: () => minimaxCatalogModels(minimaxModelList()),
   quotas: (provider, snapshot) => minimaxQuotas(provider, snapshot),
   benefits: (provider) => runMiniMaxBenefits(provider.id),
   // 客户端自己按时间表换令牌，网关也这样（见 lib/runtime/periodic.ts）。
