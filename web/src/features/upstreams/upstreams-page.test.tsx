@@ -824,11 +824,10 @@ describe('上一次提交的失败不串到下一次打开', () => {
     await user.click(await screen.findByRole('button', { name: '新增平台' }))
 
     const first = await screen.findByRole('dialog')
-    // 新建空表单三格未填时「加上」被 blocked 禁用（platform-dialog 的
-    // platformProblems：id/label/baseUrl 缺一即拦），请求根本不发，
-    // 自然没有服务端失败的 alert。先把三格填满（id 用一个不与现有行
-    // 冲突的值），让请求真发出去，服务端才回「这个 id 已经有了」。
-    await user.type(within(first).getByLabelText('平台 id'), 'dup-id')
+    // 新建空表单必填未填时「加上」被 blocked 禁用（platform-dialog 的
+    // platformProblems：label/baseUrl 缺一即拦），请求根本不发，
+    // 自然没有服务端失败的 alert。先把必填填满，让请求真发出去，
+    // 服务端才回「这个 id 已经有了」。
     await user.type(within(first).getByLabelText('名字'), '重名平台')
     await user.type(within(first).getByLabelText('地址'), 'https://api.example.com/v1')
     await user.click(within(first).getByRole('button', { name: '加上' }))

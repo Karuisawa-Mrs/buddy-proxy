@@ -179,6 +179,8 @@ export function useUpdatePlatform() {
   return useMutation({
     mutationFn: async (input: {
       id: string
+      /** 改了平台 id 时带新值：契约里是 optional `new_id`，不给 = 不改。 */
+      newId?: string
       label: string
       baseUrl?: string
       /**
@@ -196,6 +198,8 @@ export function useUpdatePlatform() {
       const init: MessageInitShape<typeof UpdatePlatformRequestSchema> = {
         id: input.id,
         label: input.label,
+        // optional string：不给 = 不改 id；给了才换。
+        ...(input.newId !== undefined ? { newId: input.newId } : {}),
       }
       if (input.baseUrl !== undefined) init.baseUrl = input.baseUrl
       // optional string：不放 = 别动这一格；放空串 = 清空、回默认。判据与 baseUrl 同形。
@@ -224,7 +228,8 @@ export function useUpdatePlatform() {
     },
     onSettled: () => {
       // 名字、地址都是平台那一行上的字段。
-      invalidateServerData(queryClient, 'platforms')
+      // id 可能变了：账号行上挂的平台 id 跟着换，两摊一起失效。
+      invalidateServerData(queryClient, 'platforms', 'accounts')
     },
   })
 }

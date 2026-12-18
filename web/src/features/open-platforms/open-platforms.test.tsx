@@ -183,10 +183,8 @@ async function openEdit(
  */
 async function fillNewPlatform(
   user: ReturnType<typeof userEvent.setup>,
-  dialog: HTMLElement,
-  id: string
+  dialog: HTMLElement
 ) {
-  await user.type(within(dialog).getByLabelText('平台 id'), id)
   await user.type(within(dialog).getByLabelText('名字'), '我的中转站')
   await user.type(
     within(dialog).getByLabelText('地址'),
@@ -229,7 +227,6 @@ describe('面板上的开放平台', () => {
     )
 
     const dialog = await screen.findByRole('dialog')
-    await user.type(within(dialog).getByLabelText('平台 id'), 'my-gateway')
     await user.type(within(dialog).getByLabelText('名字'), '我的中转站')
     await user.type(
       within(dialog).getByLabelText('地址'),
@@ -240,7 +237,7 @@ describe('面板上的开放平台', () => {
     await waitFor(() => {
       expect(sent).toEqual([
         {
-          id: 'my-gateway',
+          id: 'api-example-com',
           label: '我的中转站',
           baseUrl: 'https://api.example.com/v1',
           kind: 'openai',
@@ -305,7 +302,6 @@ describe('面板上的开放平台', () => {
     // 类型选七牛云：地址按这一类预填；插件按地址匹配，弹窗里没有控件。
     await user.click(within(dialog).getByRole('combobox', { name: '类型' }))
     await user.click(await screen.findByRole('option', { name: '七牛云' }))
-    await user.type(within(dialog).getByLabelText('平台 id'), 'my-qiniu')
     await user.type(within(dialog).getByLabelText('名字'), '我的七牛')
     await user.click(within(dialog).getByRole('button', { name: '加上' }))
 
@@ -337,7 +333,7 @@ describe('面板上的开放平台', () => {
       await screen.findByRole('button', { name: '新增平台' })
     )
     const dialog = await screen.findByRole('dialog')
-    await fillNewPlatform(user, dialog, 'my-gateway')
+    await fillNewPlatform(user, dialog)
     await user.click(within(dialog).getByRole('button', { name: '加上' }))
 
     await waitFor(() => {
@@ -358,9 +354,9 @@ describe('面板上的开放平台', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
     await user.click(await screen.findByRole('button', { name: '新增平台' }))
     const dialog = await screen.findByRole('dialog')
-    await fillNewPlatform(user, dialog, 'my-gateway')
+    await fillNewPlatform(user, dialog)
     await user.type(
-      within(dialog).getByLabelText('模型接口 URL（可选）'),
+      within(dialog).getByLabelText('模型接口 URL'),
       'https://api.example.com/custom-models'
     )
     await user.click(within(dialog).getByRole('button', { name: '加上' }))
@@ -388,7 +384,7 @@ describe('面板上的开放平台', () => {
 
     // 第一次：填新值保存。
     const first = await openEdit(user, '我的中转站')
-    const urlInput = within(first).getByLabelText('模型接口 URL（可选）')
+    const urlInput = within(first).getByLabelText('模型接口 URL')
     await user.type(urlInput, custom)
     await user.click(within(first).getByRole('button', { name: '保存' }))
     await waitFor(() => expect(sent).toHaveLength(1))
@@ -397,7 +393,7 @@ describe('面板上的开放平台', () => {
     // 第二次：清空整格再保存。空串是「清空走默认」，不是不发这一格——
     // 不发这一格的话服务端那份旧值会留着。
     const again = await openEdit(user, '我的中转站')
-    await user.clear(within(again).getByLabelText('模型接口 URL（可选）'))
+    await user.clear(within(again).getByLabelText('模型接口 URL'))
     await user.click(within(again).getByRole('button', { name: '保存' }))
     await waitFor(() => expect(sent).toHaveLength(2))
     expect(sent[1].modelsUrl).toBe('')
@@ -419,7 +415,7 @@ describe('面板上的开放平台', () => {
       await screen.findByRole('button', { name: '新增平台' })
     )
     const dialog = await screen.findByRole('dialog')
-    await fillNewPlatform(user, dialog, 'my-gateway')
+    await fillNewPlatform(user, dialog)
     await user.click(within(dialog).getByRole('button', { name: '加上' }))
 
     // 服务端那句话原样显示。
@@ -575,8 +571,9 @@ describe('面板上的开放平台', () => {
     expect(within(dialog).getByLabelText('地址')).toHaveValue(
       'https://api.example.com/v1'
     )
-    // id 改不了。
-    expect(within(dialog).getByLabelText('平台 id')).toBeDisabled()
+    // id 在这一单里可改：没改就不带 newId（整单逐字段对时看得到）。
+    expect(within(dialog).getByLabelText('平台 id')).toHaveValue('my-gateway')
+    expect(within(dialog).getByLabelText('平台 id')).toBeEnabled()
     // 目录不由用户管：弹窗里没有开关也没有文本域。
     expect(
       within(dialog).queryByRole('switch', { name: '自动拉模型目录' })
@@ -964,7 +961,11 @@ describe('面板上的开放平台', () => {
     await user.click(within(list).getByRole('button', { name: /DeepSeek/ }))
 
     // 三格被模板填上了。
-    expect(within(dialog).getByLabelText('平台 id')).toHaveValue('deepseek')
+    // 模板填了类型/名字/地址；id 不摆，由地址生成。
+    expect(within(dialog).queryByLabelText('平台 id')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('combobox', { name: '类型' })).toHaveTextContent(
+      'OpenAI 兼容'
+    )
     expect(within(dialog).getByLabelText('名字')).toHaveValue('DeepSeek')
     expect(within(dialog).getByLabelText('地址')).toHaveValue(
       'https://api.deepseek.com/v1'
@@ -975,7 +976,7 @@ describe('面板上的开放平台', () => {
     await waitFor(() => {
       expect(sent).toEqual([
         {
-          id: 'deepseek',
+          id: 'api-deepseek-com',
           label: 'DeepSeek',
           baseUrl: 'https://api.deepseek.com/v1',
           kind: 'openai',
@@ -1016,16 +1017,19 @@ describe('面板上的开放平台', () => {
     await user.click(within(list).getByRole('button', { name: /DeepSeek/ }))
 
     // 模板填的三格都能改：模板是起点。
-    await user.clear(within(dialog).getByLabelText('平台 id'))
-    await user.type(within(dialog).getByLabelText('平台 id'), 'my-deepseek')
+    await user.clear(within(dialog).getByLabelText('地址'))
+    await user.type(
+      within(dialog).getByLabelText('地址'),
+      'https://api.my-deepseek.com/v1'
+    )
     await user.click(within(dialog).getByRole('button', { name: '加上' }))
 
     await waitFor(() => {
       expect(sent).toEqual([
         {
-          id: 'my-deepseek',
+          id: 'api-my-deepseek-com',
           label: 'DeepSeek',
-          baseUrl: 'https://api.deepseek.com/v1',
+          baseUrl: 'https://api.my-deepseek.com/v1',
           kind: 'openai',
         },
       ])
@@ -1091,7 +1095,6 @@ describe('面板上的开放平台', () => {
     )
     const dialog = await screen.findByRole('dialog')
     // 模板表在那儿，手填这条路照样走。
-    await user.type(within(dialog).getByLabelText('平台 id'), 'my-gateway')
     await user.type(within(dialog).getByLabelText('名字'), '我的中转站')
     await user.type(
       within(dialog).getByLabelText('地址'),
@@ -1102,7 +1105,7 @@ describe('面板上的开放平台', () => {
     await waitFor(() => {
       expect(sent).toEqual([
         {
-          id: 'my-gateway',
+          id: 'api-example-com',
           label: '我的中转站',
           baseUrl: 'https://api.example.com/v1',
           kind: 'openai',
@@ -1126,7 +1129,7 @@ describe('面板上的开放平台', () => {
     )
     const dialog = await screen.findByRole('dialog')
     // 面板那份清单里没有 deepseek（它是别人刚建的）：挡不住，服务端来说。
-    await fillNewPlatform(user, dialog, 'deepseek')
+    await fillNewPlatform(user, dialog)
     await user.click(within(dialog).getByRole('button', { name: '加上' }))
 
     // 服务端那句话照原样显示（describeError 给这一档加的前缀）。
@@ -1182,7 +1185,6 @@ describe('建平台时能选类型', () => {
     )
     expect(kind).toHaveTextContent('Anthropic 兼容')
 
-    await user.type(within(dialog).getByLabelText('平台 id'), 'my-gateway')
     await user.type(within(dialog).getByLabelText('名字'), '我的中转站')
     await user.type(
       within(dialog).getByLabelText('地址'),
@@ -1194,7 +1196,7 @@ describe('建平台时能选类型', () => {
     await waitFor(() => {
       expect(sent).toEqual([
         {
-          id: 'my-gateway',
+          id: 'api-example-com',
           label: '我的中转站',
           baseUrl: 'https://api.example.com/v1',
           kind: 'anthropic',
@@ -1304,7 +1306,6 @@ describe('建平台时能选类型', () => {
     expect(within(dialog).getByText(/类型清单取不到：网关不可用/)).toBeInTheDocument()
 
     // 填了别的格也不许提交：类型这一格没有值，发上去等于替用户选了一种。
-    await user.type(within(dialog).getByLabelText('平台 id'), 'my-gateway')
     const save = within(dialog).getByRole('button', { name: '加上' })
     expect(save).toBeDisabled()
     await user.click(save)
@@ -1584,7 +1585,6 @@ describe('改完平台，列表当场重取', () => {
       await screen.findByRole('button', { name: '新增平台' })
     )
     const dialog = await screen.findByRole('dialog')
-    await user.type(within(dialog).getByLabelText('平台 id'), 'my-gateway')
     await user.type(within(dialog).getByLabelText('名字'), '我的中转站')
     await user.type(
       within(dialog).getByLabelText('地址'),

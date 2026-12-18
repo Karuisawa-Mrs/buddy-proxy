@@ -29,6 +29,8 @@ export type PlatformTemplate = {
   id: string
   label: string
   baseUrl: string
+  /** 适配器类型：JSON 里没写就是方言默认的 openai。 */
+  kind: string
   /** 注入头模板：选这条模板时一起预填，用户照旧能改能删。 */
   headers?: HeaderField[]
 }
@@ -38,4 +40,6 @@ export type PlatformTemplate = {
  *
  * 类型写死在这儿：JSON 里少一个字段或写错一个字段，编译就过不去。
  */
-export const PLATFORM_TEMPLATES: PlatformTemplate[] = raw
+export const PLATFORM_TEMPLATES: PlatformTemplate[] = (
+  raw as (Omit<PlatformTemplate, 'kind'> & { kind?: string })[]
+).map((item) => ({ ...item, kind: item.kind ?? 'openai' }))

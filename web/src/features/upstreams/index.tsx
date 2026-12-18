@@ -765,7 +765,6 @@ export function UpstreamsPage() {
         platform={editingPlatform ?? undefined}
         existing={list}
         kinds={kinds}
-        plugins={allPlugins}
         pending={addPlatform.isPending || updatePlatform.isPending}
         error={addPlatform.error ?? updatePlatform.error}
         onOpenChange={(open) => {

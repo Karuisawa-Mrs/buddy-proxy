@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { PluginState as PluginStateValue, type Plugin } from '@/gen/agentfacade/admin/v1/admin_pb'
+
 import { useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -35,7 +35,15 @@ import {
   type HeaderField,
   type PlatformTemplate,
 } from './templates'
-import { platformProblems, missingText, type PlatformField } from './platform-form'
+import {
+  platformIdFromBaseUrl,
+  platformProblems,
+  missingText,
+  type PlatformField,
+} from './platform-form'
+
+/** 必填标记：视觉上跟在 label 后面一个星号，不进可访问名（测试仍按原标签查）。 */
+const requiredLabel = "after:ms-0.5 after:text-destructive after:content-['*']"
 
 export type PlatformSubmit = AddPlatformSubmit | UpdatePlatformSubmit
 
@@ -69,6 +77,11 @@ export type AddPlatformSubmit = {
  */
 export type UpdatePlatformSubmit = {
   id: string
+  /**
+   * 改 id 时带上新值：契约里 `new_id` 是 optional string，不给 = 不改。
+   * 只在真的变了的时候带，没变不带。
+   */
+  newId?: string
   label: string
   /** 插件注册平台不提交该字段。 */
   baseUrl?: string
@@ -114,7 +127,7 @@ type Draft = {
    */
   baseUrlEdited: boolean
   /**
-   * 选中的那一条（见 `platformKindValue`：方言使用 kind，插件注册平台使用 presetId）。
+   * 选中的那一条（就是 PlatformKind 的 kind）。
    * 改平台时没有这一格 —— 类型建完就改不了。
    */
   choice: string
@@ -133,41 +146,24 @@ type Draft = {
   apiKey: string
 }
 
-/**
- * 下拉条目：kind 注册表条目（方言类）＋ ListPlugins 的 platforms 条目
- * （预置平台只有在插件启用后才有行可见性，建行入口跟着 state）。
- * 不再按 category 分组渲染：一平铺，两类来源在同一张表里拼。
- */
 export type KindOption = {
-  /** 下拉身份：方言看 kind，预置条目看 platform_id。 */
+  /** 下拉身份：就是 kind。 */
   value: string
   label: string
-  /** 注册表条目（方言类才有）；预置条目靠 platforms 那份拼，kind 走插件条目。 */
-  kind?: PlatformKind
-  /** platforms 条目给出的平台行信息：platform_id/label/base_url。 */
-  preset?: { platformId: string; label: string; baseUrl: string }
+  /** 注册表条目：类型名与默认地址都从它来。 */
+  kind: PlatformKind
 }
 
-export function kindOptionsFrom(
-  kinds: PlatformKind[],
-  plugins: readonly { id: string; state: number }[]
-): KindOption[] {
-  const options: KindOption[] = []
-  for (const item of kinds) {
-    if (!item.presetId) {
-      options.push({ value: item.kind, label: item.label, kind: item })
-      continue
-    }
-    const plugin = plugins.find((p) => p.id === item.presetId)
-    if (plugin && plugin.state === PluginStateValue.OFF) continue
-    options.push({
-      value: item.presetId,
-      label: item.label,
-      kind: item,
-      preset: { platformId: item.presetId, label: item.label, baseUrl: '' },
-    })
-  }
-  return options
+/**
+ * 下拉条目：只来服务端登记的方言类型（ListPlatformKinds）。
+ *
+ * 插件注册的平台不在这里：它们是插件播种出来的行，不是建平台时能选的一类。
+ * 编辑那些行仍按 `plugin_registered` 那一位隐藏字段（见下面的 preset）。
+ */
+export function kindOptionsFrom(kinds: PlatformKind[]): KindOption[] {
+  return kinds
+    .filter((item) => !item.presetId)
+    .map((item) => ({ value: item.kind, label: item.label, kind: item }))
 }
 /**
  * 新增或修改一个开放平台。
@@ -188,7 +184,7 @@ export function PlatformDialog({
   platform,
   existing,
   kinds,
-  plugins = [],
+
   pending,
   error,
   onSubmit,
@@ -201,8 +197,6 @@ export function PlatformDialog({
   existing: readonly Upstream[]
   /** 建平台时能选的类型清单：三档（加载中 / 取不到 / 到手）。 */
   kinds: PlatformKindList
-  /** 全部插件登记表：预置条目从这里的 platforms 拼（启用中的才进下拉）。 */
-  plugins?: readonly Plugin[]
   pending: boolean
   /** 上一次提交的错误：服务端的话，原样显示。 */
   error?: unknown
@@ -214,15 +208,6 @@ export function PlatformDialog({
 }) {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<Draft>(() => toDraft(platform))
-  /**
-   * 用户碰过哪几格。
-   *
-   * 「没填」那句话只在碰过之后才摆：新开一个空表单，一行红字先骂起来没有意义。
-   * 填错了（格式、被占用）都是敲进去才有的，不用等这个标志。
-   */
-  const [touched, setTouched] = useState<Partial<Record<PlatformField, true>>>(
-    {}
-  )
   /** 模板搜索框里的字：按名字或 id 过滤模板列表。 */
   const [templateQuery, setTemplateQuery] = useState('')
   /** 选中的那条模板：只是标一下，不参与提交。 */
@@ -237,7 +222,7 @@ export function PlatformDialog({
     // 填的东西抹掉。
     if (open) {
       setDraft(toDraft(platform))
-      setTouched({})
+
       setTemplateQuery('')
       setPickedTemplate('')
     }
@@ -258,9 +243,6 @@ export function PlatformDialog({
   const patch = (part: Partial<Draft>) =>
     setDraft((prev) => ({ ...prev, ...part }))
 
-  /** 碰过这一格（敲进来的字以后清空也算碰过）。 */
-  const touch = (field: PlatformField) =>
-    setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }))
 
   /** 注入头：按序改一格。下标靠 React key 与顺序绑在一起，移动时整行跟着走。 */
   const changeHeader = (
@@ -302,32 +284,17 @@ export function PlatformDialog({
 
   const editing = platform !== undefined
   // 下拉条目：kind 注册表（方言类）＋ 启用中插件的 platforms 条目，拼成一表。
+  // 下拉条目：只来服务端登记的方言类型。
   const kindOptions = useMemo(
-    () =>
-      kindOptionsFrom(
-        kinds.status === 'ready' ? kinds.kinds : [],
-        plugins
-      ),
-    [kinds, plugins]
+    () => kindOptionsFrom(kinds.status === 'ready' ? kinds.kinds : []),
+    [kinds]
   )
   const chosen = kindOptions.find((item) => item.value === draft.choice)
-  const chosenPreset = chosen?.preset
   const seeded = platform?.pluginRegistered === true
-  const preset = platform
-    ? seeded
-      ? {
-          presetId: platform.id,
-          label: platform.label,
-          kind: platform.kind,
-        }
+  const preset =
+    platform && seeded
+      ? { presetId: platform.id, label: platform.label, kind: platform.kind }
       : undefined
-    : chosenPreset
-    ? {
-        presetId: chosenPreset.platformId,
-        label: chosenPreset.label,
-        kind: chosen?.kind?.kind ?? '',
-      }
-    : undefined
   // 插件注册的平台只展示插件提供的字段；判据来自后端的 plugin_registered。
   const pluginPlatform = preset !== undefined
   const fixedId = pluginPlatform ? (preset?.presetId || platform?.id || '') : ''
@@ -352,25 +319,33 @@ export function PlatformDialog({
     [existing]
   )
   // 提交前就能说清的那几件错：id 空/格式/自用/被占，名字空，地址空/不是网址。
+  // 新增时 id 由地址生成（界面上不摆这一格）；改平台时 id 是用户填的那一格。
+  const generatedId = editing
+    ? ''
+    : platformIdFromBaseUrl(draft.baseUrl, takenIds, accountIds)
+  // 提交前就能说清的那几件错：id 空/格式/自用/被占，名字空，地址空/不是网址。
   const problems = platformProblems({
-    // 改平台时 id 不可修改；插件注册平台的 id 由注册信息决定，同样不校验此字段。
-    id: editing || pluginPlatform ? undefined : draft.id,
+    // 插件注册平台的 id 由注册信息决定，同样不校验此字段。
+    id: pluginPlatform ? undefined : editing ? draft.id : generatedId,
     label: draft.label,
     // 插件注册平台不提交地址字段，也不校验此字段。
     baseUrl: pluginPlatform ? undefined : draft.baseUrl,
     takenIds,
     accountIds,
   })
+  /** 这一格是不是有问题：没填的必填格子也标红。 */
+  const invalid = (field: PlatformField): boolean =>
+    problems[field] !== undefined
   /**
    * 这一格下面摆不摆那句话。
    *
-   * 「没填」只在碰过之后摆（新开的空表单不先骂人）；填错了（格式、被占用）
-   * 都是敲进去才有的，一律摆。
+   * 「没填」不摆字：没填的必填格子自己标红，页脚也不再汇总。格式、被占用
+   * 这些说得出原因的照旧摆。
    */
   const shown = (field: PlatformField): string | undefined => {
     const text = problems[field]
-    if (!text) return undefined
-    return draft[field].trim() === '' && !touched[field] ? undefined : text
+    if (!text || text === missingText(field)) return undefined
+    return text
   }
   // 有一格不对就不发请求：那些错在保存前就看得见。
   // 注入头只做最轻的同步检查：name / value 非空。其余判据（token、换行、长度、
@@ -382,15 +357,6 @@ export function PlatformDialog({
       (item) => item.name.trim() === '' || item.value.trim() === ''
     )
   const blocked = Object.keys(problems).length > 0 || headersIncomplete
-  /** 还差哪几格（页脚那一行用）：只说缺哪几格，不把三句「没填」在页脚再摆一遍。 */
-  const missing = (['id', 'label', 'baseUrl'] as PlatformField[]).filter(
-    (field) => problems[field] === missingText(field)
-  )
-  const MISSING_LABEL: Record<PlatformField, string> = {
-    id: t('openPlatforms.missingFieldId'),
-    label: t('openPlatforms.missingFieldLabel'),
-    baseUrl: t('openPlatforms.missingFieldBaseUrl'),
-  }
 
   useEffect(() => {
     // 新增：清单到手后默认选第一条（顺序照服务端给的）。改的时候没有这一格。
@@ -407,16 +373,9 @@ export function PlatformDialog({
             ...prev,
             choice: first.value,
             // 地址是空的才用这一类的默认地址占位；填过的不动。
-            baseUrl: first.preset
-              ? ''
-              : prev.baseUrlEdited
-                ? prev.baseUrl
-                : (first.kind?.defaultBaseUrl ?? ''),
-            // 名字空着、选中的又是预置条目：填它的名字（能改）。
-            label:
-              first.preset && !prev.labelEdited && !prev.label.trim()
-                ? first.label
-                : prev.label,
+            baseUrl: prev.baseUrlEdited
+              ? prev.baseUrl
+              : (first.kind.defaultBaseUrl ?? ''),
           }
     )
   }, [open, editing, kindOptions])
@@ -424,36 +383,19 @@ export function PlatformDialog({
   /**
    * 换一条类型。
    *
-   * 地址为空时以该类型默认地址作为占位（插件注册平台的地址为空）。
-   * 名字没被用户改过时跟着换成这一条的名字：换一条预置却留着上一条的名字，
-   * 建出来就是一个名字对不上的平台。
-   *
-   * 离开插件注册平台切换到方言时清空 id：该字段在插件注册平台下不展示，
-   * 草稿里留着的东西跟现在选中的类型没关系 —— 提交上去就成了一个用户没填过
-   * 的 id。
+   * 地址为空时以该类型默认地址作为占位。名字没被用户改过时清掉：方言条目没有
+   * 预置名，留着上一条的名字（或模板名）跟现在选中的类型对不上。
    */
   const chooseKind = (value: string) => {
     const option = kindOptions.find((item) => item.value === value)
-    setDraft((prev) => {
-      const previous = kindOptions.find((item) => item.value === prev.choice)
-      const pluginPlatform = option?.preset !== undefined
-      const leavingPreset = !pluginPlatform && previous?.preset !== undefined
-      return {
-        ...prev,
-        choice: value,
-        id: leavingPreset ? '' : prev.id,
-        baseUrl: pluginPlatform
-          ? ''
-          : prev.baseUrlEdited
-            ? prev.baseUrl
-            : (option?.kind?.defaultBaseUrl ?? ''),
-        label: prev.labelEdited
-          ? prev.label
-          : pluginPlatform
-            ? (option?.label ?? '')
-            : '',
-      }
-    })
+    setDraft((prev) => ({
+      ...prev,
+      choice: value,
+      baseUrl: prev.baseUrlEdited
+        ? prev.baseUrl
+        : (option?.kind.defaultBaseUrl ?? ''),
+      label: prev.labelEdited ? prev.label : '',
+    }))
   }
   /**
    * 选一条模板：把 id、名字、地址三格填上。
@@ -464,7 +406,8 @@ export function PlatformDialog({
   const pickTemplate = (template: PlatformTemplate) => {
     setPickedTemplate(template.id)
     patch({
-      id: template.id,
+      // 模板也带类型：选了模板就把类型那一格一起填上。
+      choice: template.kind,
       label: template.label,
       // 模板给的名字是面板填的，不是用户敲的：换一条类型时该跟着换。
       labelEdited: false,
@@ -483,6 +426,10 @@ export function PlatformDialog({
       const shared = {
         id: draft.id.trim(),
         label: draft.label.trim(),
+        // 只有真改了才带：new_id 是 optional，没变不带。
+        ...(draft.id.trim() !== platform.id
+          ? { newId: draft.id.trim() }
+          : {}),
       }
       // 插件注册的平台不提交插件未提供的字段。
       if (pluginPlatform) {
@@ -508,19 +455,15 @@ export function PlatformDialog({
       onSubmit(update)
       return
     }
-    // 新增：kind 走注册表条目；预置条目（platforms 拼的）id 由条目定死，
-    // kind 回注册表里 presetId 对得上的那一条。api_key 选填并进这一单。
+    // 新增：kind 走注册表条目，id 由地址生成（界面上不摆这一格）。
+    // api_key 选填并进这一单。
     const add: AddPlatformSubmit = {
-      id: pluginPlatform ? fixedId : draft.id.trim(),
+      id: pluginPlatform ? fixedId : generatedId,
       label: draft.label.trim(),
       baseUrl: pluginPlatform ? '' : draft.baseUrl.trim(),
       // 模型接口：填了整段用它，空 = 后端取 baseUrl + /models；插件注册平台不提交这一格。
       ...(pluginPlatform ? {} : { modelsUrl: (draft.modelsUrl ?? '').trim() }),
-      kind:
-        chosen?.kind?.kind ??
-        (kinds.status === 'ready'
-          ? (kinds.kinds.find((item) => item.presetId === fixedId)?.kind ?? '')
-          : ''),
+      kind: chosen?.kind.kind ?? '',
       // 开放平台每次都发完整列表（空 = 没配）；插件注册平台不提交这一格。
       ...(pluginPlatform
         ? {}
@@ -563,84 +506,88 @@ export function PlatformDialog({
               </p>
             ) : null
           ) : (
-            <div className='grid gap-2'>
-              <Label htmlFor='platform-kind'>{t('openPlatforms.kindLabel')}</Label>
-              <Select
-                value={chosen ? chosen.value : ''}
-                disabled={kindOptions.length === 0}
-                onValueChange={chooseKind}
-              >
-                <SelectTrigger
-                  id='platform-kind'
-                  aria-label={t('openPlatforms.kindLabel')}
+            <>
+              {/* 模板表里是第三方厂商的地址与名字：先填几格再改。插件注册平台的
+                  id 与地址由预置定，用不上这一块。 */}
+              {pluginPlatform ? null : (
+                <div className='grid gap-2'>
+                  <Label htmlFor='platform-template-search'>
+                    {t('openPlatforms.templateSearchLabel')}
+                  </Label>
+                  <Input
+                    id='platform-template-search'
+                    value={templateQuery}
+                    placeholder={t('openPlatforms.templateSearchPlaceholder')}
+                    onChange={(event) => setTemplateQuery(event.target.value)}
+                  />
+                  {templateQuery.trim() !== '' ? (
+                    <div
+                      role='group'
+                      aria-label={t('openPlatforms.templateListLabel')}
+                      className='max-h-56 overflow-y-auto rounded-md border'
+                    >
+                      {shownTemplates.length ? (
+                        shownTemplates.map((template) => (
+                          <button
+                            key={template.id}
+                            type='button'
+                            aria-current={
+                              pickedTemplate === template.id ? 'true' : undefined
+                            }
+                            onClick={() => pickTemplate(template)}
+                            className='flex w-full flex-col items-start gap-0.5 border-b px-3 py-2 text-left last:border-b-0 hover:bg-accent aria-[current=true]:bg-accent'
+                          >
+                            <span className='text-sm font-medium'>
+                              {template.label}
+                            </span>
+                            <span className='text-xs text-muted-foreground'>
+                              {template.baseUrl}
+                            </span>
+                          </button>
+                        ))
+                      ) : (
+                        <p className='px-3 py-2 text-sm text-muted-foreground'>
+                          {t('openPlatforms.templateNone')}
+                        </p>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              <div className='grid gap-2'>
+                <Label htmlFor='platform-kind' className={requiredLabel}>
+                  {t('openPlatforms.kindLabel')}
+                </Label>
+                <Select
+                  value={chosen ? chosen.value : ''}
+                  disabled={kindOptions.length === 0}
+                  onValueChange={chooseKind}
                 >
-                  <SelectValue placeholder={platformKindPlaceholder(kinds)} />
-                </SelectTrigger>
-                <SelectContent>
-                  {kindOptions.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {/* 清单取不到的时候补上原因。其余两档（还在加载 / 一条也没有）
-                  上面那一行占位已经把话说完了，不重复一遍。 */}
-              {kindOptionHint ? (
-                <p className='text-xs text-muted-foreground'>
-                  {kindOptionHint}
-                </p>
-              ) : null}
-            </div>
+                  <SelectTrigger
+                    id='platform-kind'
+                    aria-label={t('openPlatforms.kindLabel')}
+                  >
+                    <SelectValue placeholder={platformKindPlaceholder(kinds)} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {kindOptions.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {/* 清单取不到的时候补上原因。其余两档（还在加载 / 一条也没有）
+                    上面那一行占位已经把话说完了，不重复一遍。 */}
+                {kindOptionHint ? (
+                  <p className='text-xs text-muted-foreground'>
+                    {kindOptionHint}
+                  </p>
+                ) : null}
+              </div>
+            </>
           )}
 
-          {/* 模板表里是第三方厂商的地址与名字：先填三格再改。插件注册平台的
-              id 与地址由预置定，用不上这一块。 */}
-          {editing || pluginPlatform ? null : (
-            <div className='grid gap-2'>
-              <Label htmlFor='platform-template-search'>
-                {t('openPlatforms.templateSearchLabel')}
-              </Label>
-              <Input
-                id='platform-template-search'
-                value={templateQuery}
-                placeholder={t('openPlatforms.templateSearchPlaceholder')}
-                onChange={(event) => setTemplateQuery(event.target.value)}
-              />
-              {templateQuery.trim() !== '' ? (
-                <div
-                  role='group'
-                  aria-label={t('openPlatforms.templateListLabel')}
-                  className='max-h-56 overflow-y-auto rounded-md border'
-                >
-                  {shownTemplates.length ? (
-                    shownTemplates.map((template) => (
-                      <button
-                        key={template.id}
-                        type='button'
-                        aria-current={
-                          pickedTemplate === template.id ? 'true' : undefined
-                        }
-                        onClick={() => pickTemplate(template)}
-                        className='flex w-full flex-col items-start gap-0.5 border-b px-3 py-2 text-left last:border-b-0 hover:bg-accent aria-[current=true]:bg-accent'
-                      >
-                        <span className='text-sm font-medium'>
-                          {template.label}
-                        </span>
-                        <span className='text-xs text-muted-foreground'>
-                          {template.baseUrl}
-                        </span>
-                      </button>
-                    ))
-                  ) : (
-                    <p className='px-3 py-2 text-sm text-muted-foreground'>
-                      {t('openPlatforms.templateNone')}
-                    </p>
-                  )}
-                </div>
-              ) : null}
-            </div>
-          )}
 
           {pluginPlatform ? (
             <div className='grid gap-2'>
@@ -649,22 +596,20 @@ export function PlatformDialog({
               </p>
               <p className='font-mono text-sm'>{fixedId}</p>
             </div>
-          ) : (
+          ) : editing ? (
             <div className='grid gap-2'>
-              <Label htmlFor='platform-id'>
+              <Label htmlFor='platform-id' className={requiredLabel}>
                 {t('openPlatforms.platformIdLabel')}
               </Label>
               <Input
                 id='platform-id'
                 value={draft.id}
-                disabled={editing}
                 placeholder={t('openPlatforms.platformIdPlaceholder')}
-                aria-invalid={shown('id') ? true : undefined}
-                aria-describedby={shown('id') ? 'platform-id-problem' : undefined}
-                onChange={(event) => {
-                  touch('id')
-                  patch({ id: event.target.value })
-                }}
+                aria-invalid={invalid('id') ? true : undefined}
+                aria-describedby={
+                  shown('id') ? 'platform-id-problem' : undefined
+                }
+                onChange={(event) => patch({ id: event.target.value })}
               />
               {shown('id') ? (
                 <p
@@ -674,27 +619,25 @@ export function PlatformDialog({
                   {shown('id')}
                 </p>
               ) : null}
-              {editing ? (
-                <p className='text-xs text-muted-foreground'>
-                  {t('openPlatforms.platformIdEditHint')}
-                </p>
-              ) : null}
+              <p className='text-xs text-muted-foreground'>
+                {t('openPlatforms.platformIdEditHint')}
+              </p>
             </div>
-          )}
+          ) : null}
 
           <div className='grid gap-2'>
-            <Label htmlFor='platform-label'>{t('openPlatforms.nameLabel')}</Label>
+            <Label htmlFor='platform-label' className={requiredLabel}>{t('openPlatforms.nameLabel')}</Label>
             <Input
               id='platform-label'
               value={draft.label}
               placeholder={t('openPlatforms.namePlaceholder')}
-              aria-invalid={shown('label') ? true : undefined}
+              aria-invalid={invalid('label') ? true : undefined}
               aria-describedby={
                 shown('label') ? 'platform-label-problem' : undefined
               }
               onChange={(event) => {
                 // 用户敲过的名字不再跟着类型走。
-                touch('label')
+
                 patch({ label: event.target.value, labelEdited: true })
               }}
             />
@@ -711,19 +654,19 @@ export function PlatformDialog({
           {/* 地址：插件注册平台不展示该字段。 */}
           {pluginPlatform ? null : (
             <div className='grid gap-2'>
-              <Label htmlFor='platform-base-url'>
+              <Label htmlFor='platform-base-url' className={requiredLabel}>
                 {t('openPlatforms.addressLabel')}
               </Label>
               <Input
                 id='platform-base-url'
                 value={draft.baseUrl}
                 placeholder='https://api.example.com/v1'
-                aria-invalid={shown('baseUrl') ? true : undefined}
+                aria-invalid={invalid('baseUrl') ? true : undefined}
                 aria-describedby={
                   shown('baseUrl') ? 'platform-base-url-problem' : undefined
                 }
                 onChange={(event) => {
-                  touch('baseUrl')
+
                   // 敲过的地址是用户的值：换类型时不再拿默认值盖它。
                   patch({ baseUrl: event.target.value, baseUrlEdited: true })
                 }}
@@ -901,15 +844,6 @@ export function PlatformDialog({
         </div>
 
         <DialogFooter>
-          {/* 按钮灰着的时候旁边说清差什么：新开的空表单一行红字都没敲就先骂起来
-              没有意义，这两句合到这一行里说。 */}
-          {missing.length ? (
-            <p className='me-auto text-xs text-muted-foreground'>
-              {t('openPlatforms.missingFields', {
-                fields: missing.map((field) => MISSING_LABEL[field]).join('、'),
-              })}
-            </p>
-          ) : null}
           <Button variant='outline' onClick={() => onOpenChange(false)}>
             {t('openPlatforms.cancel')}
           </Button>

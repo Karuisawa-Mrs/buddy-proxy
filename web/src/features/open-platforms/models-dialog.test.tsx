@@ -521,9 +521,14 @@ describe('自定义模型弹窗', () => {
     await waitFor(() => {
       expect(sent).toHaveLength(1)
     })
-    // 只发这一条，只写了 id：元数据沿用原来的来源。
+    // 只发这一条：id 是填的，工具调用与档位是新增行的默认值。
     expect(sent[0].overrides).toHaveLength(1)
-    expect(sentOverride(sent[0])).toEqual({ id: 'glm-9' })
+    expect(sentOverride(sent[0])).toMatchObject({
+      id: 'glm-9',
+      reasoning: true,
+      toolCall: true,
+    })
+    expect(sentEffort(sent[0])).toEqual(['low', 'medium', 'high'])
 
     // 存完弹窗关掉；再打开时它就落在下拉里了。
     await waitFor(() => {
@@ -658,7 +663,7 @@ describe('自定义模型弹窗', () => {
     })
   })
 
-  it('新增模型：只填 id 的一条，元数据一格都不写', async () => {
+  it('新增模型：只填 id 的一条，工具调用与档位带默认值', async () => {
     const user = setup()
     const sent: SaveInput[] = []
     openDialog(client({ sent }))
@@ -666,7 +671,7 @@ describe('自定义模型弹窗', () => {
     await ready()
     await user.click(screen.getByRole('button', { name: '新增模型' }))
 
-    // 新增的这一条字段是空的：只填 id 就是把模型加进目录。
+    // 新增的这一条文本格是空的：只填 id，其余走新增默认值。
     expect(manualBox()).toHaveValue('')
     expect(field('显示名')).toHaveValue('')
     expect(field('上下文')).toHaveValue('')
@@ -677,7 +682,12 @@ describe('自定义模型弹窗', () => {
     await waitFor(() => {
       expect(sent).toHaveLength(1)
     })
-    expect(sentOverride(sent[0])).toEqual({ id: 'glm-5' })
+    expect(sentOverride(sent[0])).toMatchObject({
+      id: 'glm-5',
+      reasoning: true,
+      toolCall: true,
+    })
+    expect(sentEffort(sent[0])).toEqual(['low', 'medium', 'high'])
   })
 
   it('删除：对当前这条发 DeleteModelOverride', async () => {
@@ -1587,7 +1597,7 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
       '输入 ¥8 / 输出 ¥28 / 缓存读 ¥2 每百万 token'
     )
     expect(
-      screen.queryByLabelText('输入 每百万 token')
+      screen.queryByLabelText('输入 / M tokens')
     ).not.toBeInTheDocument()
   })
 
@@ -1602,13 +1612,13 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     expect(selectOf('计费方式')).toBeVisible()
 
     await chooseBillingMode(user, '按 token')
-    expect(field('输入 每百万 token')).toHaveValue('')
-    expect(field('输出 每百万 token')).toHaveValue('')
-    expect(field('缓存读 每百万 token')).toHaveValue('')
+    expect(field('输入 / M tokens')).toHaveValue('')
+    expect(field('输出 / M tokens')).toHaveValue('')
+    expect(field('缓存读 / M tokens')).toHaveValue('')
 
-    await user.type(field('输入 每百万 token'), '16')
-    await user.type(field('输出 每百万 token'), '64')
-    await user.type(field('缓存读 每百万 token'), '3.2')
+    await user.type(field('输入 / M tokens'), '16')
+    await user.type(field('输出 / M tokens'), '64')
+    await user.type(field('缓存读 / M tokens'), '3.2')
     await user.click(saveButton())
 
     await waitFor(() => {
@@ -1632,7 +1642,7 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     await ready()
     await chooseBillingMode(user, '按 token')
     await chooseOption(user, '币种', 'USD')
-    await user.type(field('输入 每百万 token'), '0.15')
+    await user.type(field('输入 / M tokens'), '0.15')
     await user.click(saveButton())
 
     await waitFor(() => {
@@ -1650,7 +1660,7 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     await ready()
     await chooseBillingMode(user, '按倍率')
     expect(
-      screen.queryByLabelText('输入 每百万 token')
+      screen.queryByLabelText('输入 / M tokens')
     ).not.toBeInTheDocument()
 
     await user.type(field('计费倍率'), '0.15')
@@ -1688,7 +1698,7 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
 
     await ready()
     await chooseBillingMode(user, '按 token')
-    await user.type(field('输入 每百万 token'), '16')
+    await user.type(field('输入 / M tokens'), '16')
     await chooseBillingMode(user, '不设置')
     await user.click(saveButton())
 
@@ -1722,7 +1732,7 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
     await ready()
     expect(selectOf('计费方式')).toHaveTextContent('按 token')
     expect(field('币种')).toHaveTextContent('USD')
-    expect(field('输入 每百万 token')).toHaveValue('8')
+    expect(field('输入 / M tokens')).toHaveValue('8')
 
     await user.type(field('显示名'), '!')
     await user.click(saveButton())
@@ -1792,7 +1802,7 @@ describe('自定义模型弹窗：人工覆盖计费', () => {
 
     await ready()
     await chooseBillingMode(user, '按 token')
-    const input = field('输入 每百万 token')
+    const input = field('输入 / M tokens')
     await user.type(input, '-1')
 
     expect(

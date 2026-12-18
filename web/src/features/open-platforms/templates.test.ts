@@ -17,7 +17,12 @@ describe('模板的数据文件', () => {
 
     // 与类型层导出的那张表逐条对得上。
     expect(PLATFORM_TEMPLATES).toHaveLength((rows as unknown[]).length)
-    expect(PLATFORM_TEMPLATES).toEqual(rows)
+    expect(PLATFORM_TEMPLATES).toEqual(
+      (rows as Record<string, unknown>[]).map((row) => ({
+        ...row,
+        kind: (row.kind as string | undefined) ?? 'openai',
+      }))
+    )
 
     for (const row of rows as Record<string, unknown>[]) {
       expect(typeof row.id).toBe('string')

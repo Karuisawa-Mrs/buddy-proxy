@@ -15,6 +15,47 @@ const RESERVED_IDS = ['v1', 'admin', 'health', 'healthz', 'metrics']
 /** 平台 id 的字面：小写字母与数字开头，后面是它们与连字符（与 lib/platform/open-platforms.ts 同一份）。 */
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,30}$/
 
+
+/**
+ * 从平台地址生成一个能用的平台 id。
+ *
+ * 新增弹窗不摆 id 那一格：它只是请求路径里的一段，按域名起一个就够。规则与
+ * `platformIdProblem` 同一套（小写字母、数字、连字符，1..31 位，首字符是字母或
+ * 数字），并跳过网关自用、已有平台、已有账号的名字；撞上就加数字后缀。
+ *
+ * 地址解析不出域名时用稳定的兜底 `platform`（不拿随机数：同一个表单两次打开
+ * 该是同一个值）。
+ */
+export function platformIdFromBaseUrl(
+  baseUrl: string,
+  takenIds: readonly string[] = [],
+  accountIds: readonly string[] = []
+): string {
+  const used = new Set([...RESERVED_IDS, ...takenIds, ...accountIds])
+  let host = ''
+  try {
+    host = new URL(baseUrl.trim()).hostname.toLowerCase()
+  } catch {
+    host = ''
+  }
+  if (host.startsWith('www.')) host = host.slice(4)
+  let stem = host
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 31)
+    // 截断可能留下结尾的连字符。
+    .replace(/-+$/, '')
+  if (!ID_PATTERN.test(stem)) stem = 'platform'
+  if (!used.has(stem)) return stem
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`
+    const head = stem
+      .slice(0, 31 - suffix.length)
+      .replace(/-+$/, '')
+    const candidate = `${head}${suffix}`
+    if (!used.has(candidate)) return candidate
+  }
+}
 import i18n from '@/lib/i18n'
 
 /** 哪一格有问题。跟界面上的格子一一对应。 */

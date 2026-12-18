@@ -378,12 +378,12 @@ export function newRow(): ModelRow {
     key: `人工:新 ${newRowCount}`,
     id: '',
     added: true,
-    text: emptyText(),
-    thinking: 'unset',
-    toolCall: 'inherit',
+    text: { ...emptyText(), effortOptions: 'low, medium, high' },
+    thinking: 'levels',
+    toolCall: 'yes',
     billingMode: 'unset',
     billingCurrency: BILLING_CURRENCIES[0],
-    touched: [],
+    touched: ['thinking', 'toolCall'],
   }
 }
 

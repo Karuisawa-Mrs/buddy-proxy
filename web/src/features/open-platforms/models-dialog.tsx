@@ -448,7 +448,10 @@ export function PlatformModelsDialog({
           <div className='grid gap-3'>
             <div className='grid gap-1'>
               <div className='flex items-baseline gap-2'>
-                <Label htmlFor='model-id'>
+                <Label
+                  htmlFor='model-id'
+                  className="after:ms-0.5 after:text-destructive after:content-['*']"
+                >
                   {t('openPlatforms.modelIdLabel')}
                 </Label>
                 <span className='text-xs text-muted-foreground'>

@@ -6,11 +6,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
-  PluginCapability,
   PlatformKindSchema,
-  PluginPlatformSchema,
-  PluginSchema,
-  PluginState,
   UpstreamSchema,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -103,26 +99,6 @@ const allKinds: PlatformKindList = {
   ],
 }
 
-/**
- * 预置条目（现行）：来自启用中插件的 platforms，不来自 kind 注册表。
- * kind 仍由 allKinds 的 presetId 条目回查，故 allKinds 保留五条预置 kind。
- */
-const presetPlugins = [
-  create(PluginSchema, {
-    id: 'minimax',
-    label: 'MiniMax Code',
-    state: PluginState.ACTIVE,
-    // dialect 插件对前端的面：导出 forward（播种行判据 FORWARD 能力）。
-    capabilities: [PluginCapability.FORWARD],
-    platforms: [
-      create(PluginPlatformSchema, { platformId: 'minimax', label: 'MiniMax Code' }),
-      create(PluginPlatformSchema, { platformId: 'qoder', label: 'Qoder（全球区）' }),
-      create(PluginPlatformSchema, { platformId: 'qoder-cn', label: 'Qoder（中国区）' }),
-      create(PluginPlatformSchema, { platformId: 'workbuddy-cn', label: 'WorkBuddy（中国区）' }),
-      create(PluginPlatformSchema, { platformId: 'workbuddy-global', label: 'WorkBuddy（国际区）' }),
-    ],
-  }),
-]
 /**
  * 表里的一个插件注册平台。
  *
@@ -247,7 +223,6 @@ describe('平台弹窗交出去的那一单', () => {
       />
     )
 
-    await user.type(screen.getByLabelText('平台 id'), 'my-gateway')
     await user.type(screen.getByLabelText('名字'), '我的中转站')
     // 地址是必填的一格：空着保存按钮是灰的，请求不发（这是提交前的拦截）。
     await user.type(screen.getByLabelText('地址'), 'https://api.example.com/v1')
@@ -255,7 +230,7 @@ describe('平台弹窗交出去的那一单', () => {
 
     expect(submitted).toEqual([
       {
-        id: 'my-gateway',
+        id: 'api-example-com',
         label: '我的中转站',
         // 清单到手后默认选第一条。
         kind: 'openai',
@@ -267,7 +242,7 @@ describe('平台弹窗交出去的那一单', () => {
   })
 })
 
-describe('新增平台：两族类型', () => {
+describe('新增平台：类型只来方言', () => {
   /** 新增弹窗（清单是两族都在的那一份）。 */
   function renderAdd(submitted: unknown[] = []) {
     render(
@@ -275,7 +250,7 @@ describe('新增平台：两族类型', () => {
         open
         existing={[]}
         kinds={allKinds}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -284,59 +259,33 @@ describe('新增平台：两族类型', () => {
     return submitted
   }
 
-  it('类型下拉平铺：方言在前、预置条目在后，没有两族分组名', async () => {
+  it('类型下拉只有方言：插件注册平台不是能建的一类', async () => {
     const user = userEvent.setup({ delay: null })
     renderAdd()
 
     await user.click(screen.getByRole('combobox', { name: '类型' }))
 
-    // 现行：category 分组已删，一平铺；方言（kind 注册表）先、预置（插件 platforms）后。
-    expect(screen.queryByText('模拟客户端')).not.toBeInTheDocument()
-    expect(await screen.findByRole('option', { name: 'OpenAI 兼容' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('option', { name: 'OpenAI 兼容' })
+    ).toBeInTheDocument()
     expect(screen.getAllByRole('option').map((item) => item.textContent)).toEqual([
       'OpenAI 兼容',
       'Anthropic 兼容',
-      'MiniMax Code',
-      'Qoder（全球区）',
-      'Qoder（中国区）',
-      'WorkBuddy（中国区）',
-      'WorkBuddy（国际区）',
     ])
-  })
-
-  it('选到模拟客户端：id 只说不能改，没有地址、插件、模板列表', async () => {
-    const user = userEvent.setup({ delay: null })
-    renderAdd()
-
-    await pickKind(user, 'MiniMax Code')
-
-    // 预置名由选中的那一条给。
-    expect(screen.getByRole('combobox', { name: '类型' })).toHaveTextContent(
-      'MiniMax Code'
-    )
-    // id 只摆出来，不是输入框：客户端路径里那一段由预置定。
-    expect(screen.queryByLabelText('平台 id')).not.toBeInTheDocument()
-    expect(screen.getByText('minimax')).toBeInTheDocument()
-    expect(screen.queryByText(/客户端走的是/)).not.toBeInTheDocument()
-    // 地址由模拟端定，模板列表只对方言有意义。插件在弹窗里没有控件（按
-    // 地址匹配，不是能选的一格）。
-    expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
+    // 插件注册的平台是播种出来的行，不在这一张下拉里。
     expect(
-      screen.queryByRole('group', { name: '模板列表' })
+      screen.queryByRole('option', { name: 'MiniMax Code' })
     ).not.toBeInTheDocument()
   })
 
-  it('选到方言：地址、模板列表照旧，id 还是自己填', async () => {
+  it('选到方言：地址、模板列表照旧，id 那一格不摆', async () => {
     const user = userEvent.setup({ delay: null })
     renderAdd()
 
     await pickKind(user, 'OpenAI 兼容')
 
-    const id = screen.getByLabelText('平台 id')
-    expect(id).toBeEnabled()
-    await user.type(id, 'my-gateway')
-    expect(id).toHaveValue('my-gateway')
+    // id 由地址生成，界面上没有这一格。
+    expect(screen.queryByLabelText('平台 id')).not.toBeInTheDocument()
     expect(screen.getByLabelText('地址')).toBeInTheDocument()
     // 搜模板框为空时不摆候选；输入关键字才列出来。
     expect(
@@ -346,37 +295,6 @@ describe('新增平台：两族类型', () => {
     expect(
       screen.getByRole('group', { name: '模板列表' })
     ).toBeInTheDocument()
-  })
-
-  it('交模拟客户端：id 是预置那一个，地址是空的', async () => {
-    const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
-
-    await pickKind(user, 'MiniMax Code')
-    await user.click(screen.getByRole('button', { name: '加上' }))
-
-    expect(submitted).toEqual([
-      {
-        id: 'minimax',
-        // 名字默认填预置名（能改）。
-        label: 'MiniMax Code',
-        baseUrl: '',
-        kind: 'minimax',
-      },
-    ])
-  })
-
-  it('两个 Qoder 的 kind 相同：交上去的 id 是各自那一个', async () => {
-    const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
-
-    await pickKind(user, 'Qoder（中国区）')
-    await user.click(screen.getByRole('button', { name: '加上' }))
-
-    // 靠 presetId 分：拿 kind 当 id 就成了全球区那个平台。
-    expect(submitted).toEqual([
-      { id: 'qoder-cn', label: 'Qoder（中国区）', baseUrl: '', kind: 'qoder' },
-    ])
   })
 })
 
@@ -389,7 +307,7 @@ describe('改一个模拟客户端', () => {
         platform={platformMessage}
         existing={[]}
         kinds={allKinds}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -406,7 +324,7 @@ describe('改一个模拟客户端', () => {
     // 这两格的值都是空串：摆出来只会让人以为要填。
     expect(screen.queryByLabelText('地址')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('模型接口 URL（可选）')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('模型接口 URL')).not.toBeInTheDocument()
   })
 
   it('只改名字：交上去的那一单里没有 baseUrl、也没有 quotaPlugin', async () => {
@@ -450,7 +368,7 @@ describe('改一个模拟客户端', () => {
         platform={renamed}
         existing={[]}
         kinds={list}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -489,7 +407,7 @@ describe('改一个模拟客户端', () => {
         platform={platform}
         existing={[]}
         kinds={allKinds}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -529,7 +447,7 @@ describe('改平台时怎么判是不是模拟客户端', () => {
         platform={platformMessage}
         existing={[]}
         kinds={noKinds}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -602,7 +520,7 @@ describe('换一条类型：草稿里那几格跟着走', () => {
         open
         existing={[]}
         kinds={allKinds}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -635,79 +553,17 @@ describe('换一条类型：草稿里那几格跟着走', () => {
     ).toThrow()
   })
 
-  it('选预置 A、没改名、切到预置 B：名字是 B 的', async () => {
+  it('换一条类型：用户敲过的名字留着', async () => {
     const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
+    renderAdd()
 
-    await pickKind(user, 'MiniMax Code')
-    // 名字自动填成 A 的（用户没动过这一格）。
-    expect(screen.getByLabelText('名字')).toHaveValue('MiniMax Code')
+    await pickKind(user, 'OpenAI 兼容')
+    await user.type(screen.getByLabelText('名字'), '我的中转站')
 
-    await pickKind(user, 'Qoder（中国区）')
-
-    // 留着上一条的名字，建出来就是一个名字对不上的平台。
-    expect(screen.getByLabelText('名字')).toHaveValue('Qoder（中国区）')
-
-    await user.click(screen.getByRole('button', { name: '加上' }))
-    expect(submitted).toEqual([
-      { id: 'qoder-cn', label: 'Qoder（中国区）', baseUrl: '', kind: 'qoder' },
-    ])
-  })
-
-  it('选预置 A、手改名字、切到预置 B：名字留着用户输入', async () => {
-    const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
-
-    await pickKind(user, 'MiniMax Code')
-    const label = screen.getByLabelText('名字')
-    await user.clear(label)
-    await user.type(label, '我的 MiniMax')
-
-    await pickKind(user, 'Qoder（中国区）')
+    await pickKind(user, 'Anthropic 兼容')
 
     // 用户敲过的名字是用户的值：换一条类型不许盖掉。
-    expect(screen.getByLabelText('名字')).toHaveValue('我的 MiniMax')
-
-    await user.click(screen.getByRole('button', { name: '加上' }))
-    expect(submitted).toEqual([
-      { id: 'qoder-cn', label: '我的 MiniMax', baseUrl: '', kind: 'qoder' },
-    ])
-  })
-
-  it('进预置那一族再切回方言：id 是空的，不留上一个的 id', async () => {
-    const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
-
-    // 方言下 id 是自己填的那一格。
-    await pickKind(user, 'OpenAI 兼容')
-    await user.type(screen.getByLabelText('平台 id'), 'qoder-cn')
-
-    // 进预置那一族：id 那格不摆，草稿里那个 id 跟现在选中的类型没关系。
-    await pickKind(user, 'Qoder（中国区）')
-    expect(screen.queryByLabelText('平台 id')).not.toBeInTheDocument()
-
-    // 切回方言：留着的 id 会被当成用户填的提交上去。
-    await pickKind(user, 'OpenAI 兼容')
-    expect(screen.getByLabelText('平台 id')).toHaveValue('')
-
-    // id 空着就不发请求：空 id 那个错在按保存前就拦下了。
-    expect(screen.getByRole('button', { name: '加上' })).toBeDisabled()
-    expect(submitted).toEqual([])
-
-    await user.type(screen.getByLabelText('平台 id'), 'qoder-cn')
-    await user.type(screen.getByLabelText('名字'), '自己搭的')
-    await user.type(screen.getByLabelText('地址'), 'https://qoder.example.com/v1')
-    await user.click(screen.getByRole('button', { name: '加上' }))
-    expect(submitted).toEqual([
-      {
-        id: 'qoder-cn',
-        label: '自己搭的',
-        baseUrl: 'https://qoder.example.com/v1',
-        modelsUrl: '',
-        headers: [],
-        kind: 'openai',
-      },
-    ])
+    expect(screen.getByLabelText('名字')).toHaveValue('我的中转站')
   })
 
   it('清单晚一步到手：模拟客户端那两格从头就不摆，提交体也不带', async () => {
@@ -721,7 +577,7 @@ describe('换一条类型：草稿里那几格跟着走', () => {
         platform={simulatedPlatform}
         existing={[]}
         kinds={kinds}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -776,9 +632,24 @@ describe('正常操作点不出的错：提交前就拦住', () => {
     return submitted
   }
 
+  /** 编辑弹窗：id 那一格在这一单里是可改的。 */
+  function renderEdit(submitted: unknown[] = []) {
+    render(
+      <PlatformDialog
+        open
+        platform={platform}
+        existing={existing}
+        kinds={kinds}
+        pending={false}
+        onSubmit={(input) => submitted.push(input)}
+        onOpenChange={() => {}}
+      />
+    )
+    return submitted
+  }
+
   /** 把三格填成能过的那一份。 */
   async function fillValid(user: ReturnType<typeof userEvent.setup>) {
-    await user.type(screen.getByLabelText('平台 id'), 'my-other')
     await user.type(screen.getByLabelText('名字'), '另一个中转站')
     await user.type(
       screen.getByLabelText('地址'),
@@ -786,54 +657,45 @@ describe('正常操作点不出的错：提交前就拦住', () => {
     )
   }
 
-  it('id 已经被别的平台占了：保存灰着、行内说清，一个请求都不发', async () => {
+  it('编辑时 id 已经被别的平台占了：保存灰着、行内说清，一个请求都不发', async () => {
     const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
-
-    await user.type(screen.getByLabelText('平台 id'), 'my-gateway')
-    await user.type(screen.getByLabelText('名字'), '同名')
-    await user.type(
-      screen.getByLabelText('地址'),
-      'https://api.example.com/v1'
-    )
+    const submitted = renderEdit()
 
     const id = screen.getByLabelText('平台 id')
-    expect(
-      screen.getByText('这个平台 id 已经被占用')
-    ).toBeInTheDocument()
+    await user.clear(id)
+    await user.type(id, 'qoder')
+
+    expect(screen.getByText('这个平台 id 已经被占用')).toBeInTheDocument()
     // 那一格自己指着这句话：红边框之外还说得出来。
     expect(id).toHaveAttribute('aria-invalid', 'true')
-    const button = screen.getByRole('button', { name: '加上' })
+    const button = screen.getByRole('button', { name: '保存' })
     expect(button).toBeDisabled()
 
     // 判别力所在：点下去也不会有东西交出去。
     await user.click(button)
     expect(submitted).toEqual([])
 
-    // 换一个没被占用的 id：提示没了，按钮回来。
+    // 换回自己的 id：自己不跟自己重，提示没了，按钮回来。
     await user.clear(id)
-    await user.type(id, 'my-other')
+    await user.type(id, 'my-gateway')
     expect(
       screen.queryByText('这个平台 id 已经被占用')
     ).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '加上' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
   })
 
-  it('id 格式不对：保存灰着、行内说清，一个请求都不发', async () => {
+  it('编辑时 id 格式不对：保存灰着、行内说清，一个请求都不发', async () => {
     const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
+    const submitted = renderEdit()
 
-    await user.type(screen.getByLabelText('平台 id'), 'My_Gateway')
-    await user.type(screen.getByLabelText('名字'), '大写那个')
-    await user.type(
-      screen.getByLabelText('地址'),
-      'https://api.example.com/v1'
-    )
+    const id = screen.getByLabelText('平台 id')
+    await user.clear(id)
+    await user.type(id, 'My_Gateway')
 
     expect(
       screen.getByText('平台 id 只能用小写字母、数字和连字符')
     ).toBeInTheDocument()
-    const button = screen.getByRole('button', { name: '加上' })
+    const button = screen.getByRole('button', { name: '保存' })
     expect(button).toBeDisabled()
     await user.click(button)
     expect(submitted).toEqual([])
@@ -843,7 +705,6 @@ describe('正常操作点不出的错：提交前就拦住', () => {
     const user = userEvent.setup({ delay: null })
     const submitted = renderAdd()
 
-    await user.type(screen.getByLabelText('平台 id'), 'my-other')
     await user.type(screen.getByLabelText('名字'), '少了协议')
     await user.type(screen.getByLabelText('地址'), 'api.example.com/v1')
 
@@ -863,23 +724,20 @@ describe('正常操作点不出的错：提交前就拦住', () => {
     expect(screen.getByRole('button', { name: '加上' })).toBeEnabled()
   })
 
-  it('id 是某个账号的名字：两边的命名空间是同一个，先拦下', async () => {
+  it('编辑时 id 是某个账号的名字：两边的命名空间是同一个，先拦下', async () => {
     const user = userEvent.setup({ delay: null })
-    const submitted = renderAdd()
+    const submitted = renderEdit()
 
-    await user.type(screen.getByLabelText('平台 id'), 'qoder-2')
-    await user.type(screen.getByLabelText('名字'), '撞账号名')
-    await user.type(
-      screen.getByLabelText('地址'),
-      'https://api.example.com/v1'
-    )
+    const id = screen.getByLabelText('平台 id')
+    await user.clear(id)
+    await user.type(id, 'qoder-2')
 
     expect(screen.getByText('这个 id 已经是账号名')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '加上' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
     expect(submitted).toEqual([])
   })
 
-  it('三格都填对了：按钮亮着，交出去的就是这份', async () => {
+  it('名字与地址填对了：按钮亮着，交出去的就是这份', async () => {
     const user = userEvent.setup({ delay: null })
     const submitted = renderAdd()
 
@@ -888,7 +746,7 @@ describe('正常操作点不出的错：提交前就拦住', () => {
 
     expect(submitted).toEqual([
       {
-        id: 'my-other',
+        id: 'api-example-com',
         label: '另一个中转站',
         baseUrl: 'https://api.example.com/v1',
         modelsUrl: '',
@@ -898,22 +756,28 @@ describe('正常操作点不出的错：提交前就拦住', () => {
     ])
   })
 
-  it('新开的空表单：按钮灰着，旁边说清还差哪几格', async () => {
+  it('新开的空表单：按钮灰着，必填格子标红，不摆缺失文字', async () => {
+    const user = userEvent.setup({ delay: null })
     renderAdd()
 
-    // 一行红字都没敲就先骂起来没有意义：这时候差别在于「还差哪几格」，
-    // 不摆三句红字。
-    expect(screen.queryByText('平台 id 没有填')).not.toBeInTheDocument()
+    // 不再有页脚汇总，也没有「没填」的文字报错：必填格子自己标红。
+    expect(screen.queryByText(/还差/)).not.toBeInTheDocument()
     expect(screen.queryByText('平台名没有填')).not.toBeInTheDocument()
     expect(screen.queryByText('地址没有填')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '加上' })).toBeDisabled()
-    expect(screen.getByText('还差：平台 id、名字、地址')).toBeInTheDocument()
+    // 新增不摆 id 输入框：它由地址生成。
+    expect(screen.queryByLabelText('平台 id')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('名字')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByLabelText('地址')).toHaveAttribute('aria-invalid', 'true')
 
-    // 填满一格，那一格就从这句话里消失。
-    await userEvent
-      .setup({ delay: null })
-      .type(screen.getByLabelText('平台 id'), 'my-other')
-    expect(screen.getByText('还差：名字、地址')).toBeInTheDocument()
+    // 填满一格，那一格的红框就消失。
+    await user.type(
+      screen.getByLabelText('地址'),
+      'https://api.example.com/v1'
+    )
+    expect(screen.getByLabelText('地址')).not.toHaveAttribute('aria-invalid')
+    expect(screen.getByLabelText('名字')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: '加上' })).toBeDisabled()
   })
 })
 
@@ -926,7 +790,7 @@ describe('自动填充模型参数', () => {
         platform={platformMessage}
         existing={[]}
         kinds={allKinds}
-        plugins={presetPlugins}
+
         pending={false}
         onSubmit={(input) => submitted.push(input)}
         onOpenChange={() => {}}
@@ -1091,13 +955,12 @@ describe('新建平台：按类型预填地址', () => {
     // 插件按地址自动匹配：弹窗里没有选插件的控件。
     expect(screen.queryByLabelText('额度插件')).not.toBeInTheDocument()
 
-    await user.type(screen.getByLabelText('平台 id'), 'my-qiniu')
     await user.type(screen.getByLabelText('名字'), '我的七牛')
     await user.click(screen.getByRole('button', { name: '加上' }))
 
     expect(submitted).toEqual([
       {
-        id: 'my-qiniu',
+        id: 'api-qnaigc-com',
         label: '我的七牛',
         kind: 'qiniu',
         baseUrl: 'https://api.qnaigc.com/v1',
@@ -1173,14 +1036,13 @@ describe('注入头', () => {
         onOpenChange={() => {}}
       />
     )
-    await user.type(screen.getByLabelText('平台 id'), 'my-gateway')
     await user.type(screen.getByLabelText('名字'), '我的中转站')
     await user.type(screen.getByLabelText('地址'), 'https://api.example.com/v1')
 
-    await user.click(screen.getByRole('button', { name: '加一条' }))
+    await user.click(screen.getByRole('button', { name: '增加' }))
     await user.type(screen.getByLabelText('头名 1'), 'x-first')
     await user.type(screen.getByLabelText('头值 1'), 'one')
-    await user.click(screen.getByRole('button', { name: '加一条' }))
+    await user.click(screen.getByRole('button', { name: '增加' }))
     await user.type(screen.getByLabelText('头名 2'), 'x-second')
     // 花括号在 user-event 里是按键描述符，用 paste 原样塞进输入框。
     await user.click(screen.getByLabelText('头值 2'))
@@ -1375,7 +1237,7 @@ describe('注入头', () => {
   })
 })
 
-describe('模型接口 URL（可选）', () => {
+describe('模型接口 URL', () => {
   const customModelsUrl = 'https://api.example.com/custom-models'
 
   it('新建填了模型接口 URL：整段带进提交单', async () => {
@@ -1393,10 +1255,9 @@ describe('模型接口 URL（可选）', () => {
       />
     )
 
-    await user.type(screen.getByLabelText('平台 id'), 'my-gateway')
     await user.type(screen.getByLabelText('名字'), '我的中转站')
     await user.type(screen.getByLabelText('地址'), 'https://api.example.com/v1')
-    await user.type(screen.getByLabelText('模型接口 URL（可选）'), customModelsUrl)
+    await user.type(screen.getByLabelText('模型接口 URL'), customModelsUrl)
     await user.click(screen.getByRole('button', { name: '加上' }))
 
     expect(submitted).toHaveLength(1)
@@ -1431,7 +1292,7 @@ describe('模型接口 URL（可选）', () => {
       />
     )
 
-    expect(screen.getByLabelText('模型接口 URL（可选）')).toHaveValue(customModelsUrl)
+    expect(screen.getByLabelText('模型接口 URL')).toHaveValue(customModelsUrl)
 
     await user.click(screen.getByRole('button', { name: '保存' }))
     expect(submitted).toHaveLength(1)
@@ -1464,34 +1325,11 @@ describe('模型接口 URL（可选）', () => {
       />
     )
 
-    await user.clear(screen.getByLabelText('模型接口 URL（可选）'))
+    await user.clear(screen.getByLabelText('模型接口 URL'))
     await user.click(screen.getByRole('button', { name: '保存' }))
 
     expect(submitted).toHaveLength(1)
     expect(submitted[0]).toHaveProperty('modelsUrl', '')
   })
 
-  it('模拟客户端（新增选预置）不摆这一格，提交单也不带', async () => {
-    const user = userEvent.setup({ delay: null })
-    const submitted: unknown[] = []
-
-    render(
-      <PlatformDialog
-        open
-        existing={[]}
-        kinds={allKinds}
-        plugins={presetPlugins}
-        pending={false}
-        onSubmit={(input) => submitted.push(input)}
-        onOpenChange={() => {}}
-      />
-    )
-
-    await pickKind(user, 'MiniMax Code')
-    expect(screen.queryByLabelText('模型接口 URL（可选）')).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: '加上' }))
-    expect(submitted).toHaveLength(1)
-    expect(submitted[0]).not.toHaveProperty('modelsUrl')
-  })
 })
