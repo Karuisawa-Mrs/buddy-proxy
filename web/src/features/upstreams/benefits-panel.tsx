@@ -110,7 +110,7 @@ export function BenefitsPanel({
           const account = accounts.find(
             (row) => row.id === benefit.upstreamId
           )
-          const name = account?.alias || benefit.upstreamId
+          const name = account?.alias || t('upstreams.unnamedAccount')
           // ok 说的是「上次签到成不成功」。从来没签过时后端也给 ok=false，
           // 那不是失败，只是没有记录：没有记录就不标失败。
           const failed = !benefit.ok && benefit.checkedAt > 0n
@@ -122,9 +122,6 @@ export function BenefitsPanel({
               <div className='flex flex-wrap items-start justify-between gap-2'>
                 <div className='grid gap-0.5'>
                   <span className='text-sm font-medium'>{name}</span>
-                  <span className='font-mono text-xs text-muted-foreground'>
-                    {benefit.upstreamId}
-                  </span>
                 </div>
                 <div className='flex items-center gap-2'>
                   {failed ? (

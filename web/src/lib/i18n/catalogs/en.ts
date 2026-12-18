@@ -674,7 +674,10 @@ export const en: Record<keyof typeof zh, string> = {
   'balance.refresh': 'Refresh quotas',
   'balance.platformQuotas': 'Platform quotas',
   'balance.expandAll': 'Expand all {{count}} platforms',
+  'balance.expand': 'Expand',
   'balance.collapse': 'Collapse',
+  'balance.expandDetail': 'Expand quota details for {{name}}',
+  'balance.collapseDetail': 'Collapse quota details for {{name}}',
   'balance.allFailed': 'No platform could be reached',
   'balance.retryAll': 'Retry all',
   'balance.loading': 'Loading quotas…',
@@ -682,7 +685,7 @@ export const en: Record<keyof typeof zh, string> = {
   'balance.noQuotaPlatforms': 'No platforms with quota data',
   'balance.refreshed': 'Quotas refreshed',
   'balance.unknownPlatform': 'Unknown platform',
-  'balance.accountLine': 'Account {{id}}',
+  'balance.accountLabel': 'Account {{name}}',
   'balance.accountCount': '{{count}} accounts',
   'balance.noAccounts': 'No accounts',
   'balance.noQuotaData': 'No quota data yet',
@@ -735,7 +738,7 @@ export const en: Record<keyof typeof zh, string> = {
   'balance.leftMinutes': '{{count}} min left',
   'balance.leftHoursMinutes': '{{hours}} h {{minutes}} min left',
   'balance.resetAt': 'Resets at {{time}} ({{left}})',
-  'balance.noResetTime': 'The platform gave no reset time',
+
 
   'errors.unauthenticated': 'Authentication failed: {{detail}}. The access token is wrong or missing',
   'errors.permissionDenied': 'Permission denied: {{detail}}',

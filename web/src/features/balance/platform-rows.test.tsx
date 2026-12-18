@@ -1,6 +1,7 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   BalanceSummarySchema,
   GetBalanceResponseSchema,
@@ -48,7 +49,8 @@ function balanceQuota(
  * 一个平台一行，摘要与各账号明细直接平铺。
  */
 describe('一个平台一行', () => {
-  it('同一平台的两个账号收在一行里，明细直接可见', async () => {
+  it('同一平台的两个账号收在一行里，默认折叠，点开才看明细', async () => {
+    const user = userEvent.setup({ delay: null })
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('tokenrhythm')]),
       GetBalance: () =>
@@ -66,14 +68,23 @@ describe('一个平台一行', () => {
       name: 'tokenrhythm 额度行',
     })
     expect(within(row).getByText('2 个账号')).toBeInTheDocument()
+    expect(
+      within(row).queryByRole('region', { name: 'tokenrhythm 额度明细' })
+    ).toBeNull()
+    const toggle = within(row).getByRole('button', {
+      name: '展开 tokenrhythm 的额度明细',
+    })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const detail = within(row).getByRole('region', {
       name: 'tokenrhythm 额度明细',
     })
-    expect(within(detail).getByText('租户一')).toBeInTheDocument()
-    expect(within(detail).getByText('租户二')).toBeInTheDocument()
+    expect(within(detail).getByText('账号 租户一')).toBeInTheDocument()
+    expect(within(detail).getByText('账号 租户二')).toBeInTheDocument()
   })
-
-  it('明细平铺，没有手动展开按钮', async () => {
+  it('默认折叠，点展开看明细，再点收起', async () => {
+    const user = userEvent.setup({ delay: null })
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('qoder-cn')]),
       GetBalance: () =>
@@ -85,11 +96,26 @@ describe('一个平台一行', () => {
     renderWithClient({ client, children: <BalancePage /> })
 
     const row = await screen.findByRole('listitem', { name: 'qoder-cn 额度行' })
+    expect(
+      within(row).queryByRole('region', { name: 'qoder-cn 额度明细' })
+    ).toBeNull()
+    // 折叠时摘要仍然可见。
+    expect(within(row).getAllByText('1,200 点').length).toBeGreaterThan(0)
+    const toggle = within(row).getByRole('button', {
+      name: '展开 qoder-cn 的额度明细',
+    })
+    await user.click(toggle)
     const detail = within(row).getByRole('region', { name: 'qoder-cn 额度明细' })
     expect(within(detail).getByText('1,200 点')).toBeInTheDocument()
-    expect(within(row).queryByRole('button')).toBeNull()
+    const collapse = within(row).getByRole('button', {
+      name: '收起 qoder-cn 的额度明细',
+    })
+    expect(collapse).toHaveAttribute('aria-expanded', 'true')
+    await user.click(collapse)
+    expect(
+      within(row).queryByRole('region', { name: 'qoder-cn 额度明细' })
+    ).toBeNull()
   })
-
   it('摘要挑最有信息量的那一档：有套餐额度就写套餐额度', async () => {
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('minimax')]),
@@ -135,6 +161,13 @@ describe('一个平台一行', () => {
       name: 'minimax 额度行',
     })
     expect(within(row).getAllByText(/剩 72%/).length).toBeGreaterThan(0)
+    // 摘要里每个窗口都带窗口类型标签。
+    expect(
+      within(row).getAllByText('套餐额度 · 5 小时').length
+    ).toBeGreaterThan(0)
+    expect(
+      within(row).getAllByText('套餐额度 · 每周').length
+    ).toBeGreaterThan(0)
   })
 })
 
@@ -231,11 +264,12 @@ describe('没有额度数据的平台不展示', () => {
     expect(screen.queryByRole('listitem', { name: 'zcode 额度行' })).toBeNull()
   })
 
-  it('服务端给了结论：有数据，平台仍显示并写服务端给的那一句', async () => {
+  it('只有服务端结论没有数字：平台不占行', async () => {
     const noQuota = create(UpstreamQuotaSchema, {
       upstreamId: 'zcode',
       accountId: 'acc-1',
       quotaState: 'no_quota',
+      message: '还没有登录 ZCode，无法查询额度',
     })
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('zcode')]),
@@ -245,8 +279,43 @@ describe('没有额度数据的平台不展示', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    const row = await screen.findByRole('listitem', { name: 'zcode 额度行' })
-    expect(row).toHaveTextContent('额度用尽')
+    expect(
+      await screen.findByText('暂无可展示额度的平台')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'zcode 额度行' })).toBeNull()
+  })
+
+  it('平台内没有数字额度的账号不在明细里显示', async () => {
+    const client = mockAdminClient({
+      ListUpstreams: () => platformList([platform('minimax')]),
+      GetBalance: () =>
+        create(GetBalanceResponseSchema, {
+          quotas: [
+            balanceQuota('minimax', 'acc-money', 100, '有钱的'),
+            create(UpstreamQuotaSchema, {
+              upstreamId: 'minimax',
+              accountId: 'acc-empty',
+              accountName: '没数字的',
+              quotaState: 'no_quota',
+              message: '这里没额度',
+            }),
+          ],
+        }),
+    })
+
+    renderWithClient({ client, children: <BalancePage /> })
+
+    const row = await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    expect(within(row).getByText('1 个账号')).toBeInTheDocument()
+    const user = userEvent.setup({ delay: null })
+    await user.click(
+      within(row).getByRole('button', { name: '展开 minimax 的额度明细' })
+    )
+    const detail = within(row).getByRole('region', { name: 'minimax 额度明细' })
+    expect(within(detail).getByText('账号 有钱的')).toBeInTheDocument()
+    expect(within(detail).queryByText(/没数字的/)).toBeNull()
+    expect(within(detail).queryByText(/这里没额度/)).toBeNull()
+    expect(within(detail).queryByText(/额度用尽/)).toBeNull()
   })
 })
 
@@ -297,6 +366,7 @@ describe('余量是 0', () => {
                 used: 0,
                 note: '已领到「X」，23:00 生效',
               }),
+              message: '火山方舟 Agent Plan 额度已取到（3 窗）。',
             }),
           ],
         }),
@@ -304,15 +374,24 @@ describe('余量是 0', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
+    const user = userEvent.setup({ delay: null })
     const row = await screen.findByRole('listitem', { name: 'zcode 额度行' })
     await waitFor(() => {
       expect(row).toHaveTextContent('0 点')
     })
+    expect(
+      within(row).queryByRole('region', { name: 'zcode 额度明细' })
+    ).toBeNull()
+    await user.click(
+      within(row).getByRole('button', { name: '展开 zcode 的额度明细' })
+    )
     const detail = within(row).getByRole('region', { name: 'zcode 额度明细' })
     expect(detail).toHaveTextContent('可用 0 点')
     // 两句并存不矛盾：现在可用额度就是 0，且 23:00 回来。
     expect(
       within(detail).getByText('已领到「X」，23:00 生效')
     ).toBeInTheDocument()
+    // 插件自由文本不显示。
+    expect(screen.queryByText(/火山方舟/)).toBeNull()
   })
 })

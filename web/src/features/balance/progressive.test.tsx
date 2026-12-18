@@ -1,6 +1,6 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   BalanceSummarySchema,
@@ -25,6 +25,7 @@ function quotaFor(upstreamId: string, accountId: string) {
   return create(UpstreamQuotaSchema, {
     upstreamId,
     accountId,
+    accountName: `${upstreamId} 主账号`,
     balance: create(BalanceSummarySchema, {
       available: 100,
       unit: 'credits',
@@ -34,9 +35,23 @@ function quotaFor(upstreamId: string, accountId: string) {
   })
 }
 
-/** 等一个平台那一行出现，明细直接平铺。 */
+/** 等一个平台那一行出现，点开看明细。 */
 async function openPlatform(upstreamId: string) {
-  await screen.findByRole('listitem', { name: `${upstreamId} 额度行` })
+  const user = userEvent.setup({ delay: null })
+  const row = await screen.findByRole('listitem', {
+    name: `${upstreamId} 额度行`,
+  })
+  expect(
+    screen.queryByRole('region', { name: `${upstreamId} 额度明细` })
+  ).toBeNull()
+  await user.click(
+    within(row).getByRole('button', {
+      name: `展开 ${upstreamId} 的额度明细`,
+    })
+  )
+  expect(
+    screen.getByRole('region', { name: `${upstreamId} 额度明细` })
+  ).toBeInTheDocument()
 }
 /**
  * 按平台并发拉额度：谁先回来谁先渲染。
@@ -97,9 +112,9 @@ describe('额度按平台并发拉', () => {
     // 快的那家已经出数了。
     await screen.findByRole('listitem', { name: 'fast 额度行' })
     await openPlatform('fast')
-    expect(screen.getByText('acc-fast')).toBeInTheDocument()
+    expect(screen.getByText('账号 fast 主账号')).toBeInTheDocument()
     // 慢的那家还没回来：占着位置，也没报错。
-    expect(screen.queryByText('acc-slow')).toBeNull()
+    expect(screen.queryByText('账号 slow 主账号')).toBeNull()
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
     expect(
       screen.getByRole('listitem', { name: 'slow 额度行 正在读取' }),
@@ -125,7 +140,7 @@ describe('额度按平台并发拉', () => {
     // 崩的那家自己报错，可以自己重试。
     await screen.findByRole('button', { name: '重试' }, { timeout: 15000 })
     await openPlatform('good')
-    expect(screen.getByText('acc-good')).toBeInTheDocument()
+    expect(screen.getByText('账号 good 主账号')).toBeInTheDocument()
   }, 20000)
 
   it('所有平台都没问出来：给一个统一入口，点一次两家都重问', async () => {

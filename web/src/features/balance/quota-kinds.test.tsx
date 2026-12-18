@@ -1,6 +1,7 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   BalanceLotSchema,
   BalanceSummarySchema,
@@ -31,8 +32,19 @@ function clientWith(upstreamId: string, quotas: UpstreamQuota[]) {
 
 /** 摆一个平台，取它的明细区。明细区就是那一份额度。 */
 async function openPlatform(client: Client, upstreamId: string) {
+  const user = userEvent.setup({ delay: null })
   renderWithClient({ client, children: <BalancePage /> })
-  await screen.findByRole('listitem', { name: `${upstreamId} 额度行` })
+  const row = await screen.findByRole('listitem', {
+    name: `${upstreamId} 额度行`,
+  })
+  expect(
+    screen.queryByRole('region', { name: `${upstreamId} 额度明细` })
+  ).toBeNull()
+  await user.click(
+    within(row).getByRole('button', {
+      name: `展开 ${upstreamId} 的额度明细`,
+    })
+  )
   return screen.getByRole('region', { name: `${upstreamId} 额度明细` })
 }
 
@@ -226,7 +238,7 @@ describe('明细里的账号写名字', () => {
     })
   }
 
-  it('有名字：写名字，副行补账号 id', async () => {
+  it('有名字：写名字，不显示账号 id', async () => {
     const client = clientWith('minimax', [
       create(UpstreamQuotaSchema, {
         upstreamId: 'minimax',
@@ -238,14 +250,12 @@ describe('明细里的账号写名字', () => {
 
     const detail = await openPlatform(client, 'minimax')
 
-    // 名字当标题，裸 id 不当标题。
-    expect(within(detail).getByText('Token Plan')).toBeInTheDocument()
+    expect(within(detail).getByText('账号 Token Plan')).toBeInTheDocument()
     expect(within(detail).queryByText('8')).toBeNull()
-    // 副行交代这条额度属于哪个账号。
-    expect(within(detail).getByText('账号 8')).toBeInTheDocument()
+    expect(within(detail).queryByText(/账号 8/)).toBeNull()
   })
 
-  it('账号 id 与平台 id 相同：副行不重复写', async () => {
+  it('账号 id 与平台 id 相同：同样只写名字', async () => {
     const client = clientWith('qoder-cn', [
       create(UpstreamQuotaSchema, {
         upstreamId: 'qoder-cn',
@@ -257,13 +267,11 @@ describe('明细里的账号写名字', () => {
 
     const detail = await openPlatform(client, 'qoder-cn')
 
-    expect(within(detail).getByText('Sync Bot')).toBeInTheDocument()
-    // 平台 id 行上已经写过了，明细里不再写一遍。
+    expect(within(detail).getByText('账号 Sync Bot')).toBeInTheDocument()
     expect(within(detail).queryByText(/qoder-cn/)).toBeNull()
-    expect(within(detail).queryByText(/账号 qoder-cn/)).toBeNull()
   })
 
-  it('没名字：标题退回账号 id，不再补一段重复的账号 id', async () => {
+  it('没名字：写未命名账号，不显示数字 id', async () => {
     const client = clientWith('minimax', [
       create(UpstreamQuotaSchema, {
         upstreamId: 'minimax',
@@ -275,10 +283,8 @@ describe('明细里的账号写名字', () => {
 
     const detail = await openPlatform(client, 'minimax')
 
-    expect(within(detail).getByText('8')).toBeInTheDocument()
-    // 没名字就没有「账号 8」这种半截，也不会冒出空串或多余的分隔符。
+    expect(within(detail).getByText('未命名账号')).toBeInTheDocument()
+    expect(within(detail).queryByText('8')).toBeNull()
     expect(within(detail).queryByText(/账号 8/)).toBeNull()
-    expect(within(detail).queryByText(/· 账号/)).toBeNull()
-    expect(within(detail).queryByText(/^·/)).toBeNull()
   })
 })

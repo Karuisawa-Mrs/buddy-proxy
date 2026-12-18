@@ -153,15 +153,9 @@ export function primaryQuota(
 /**
  * 这个平台有没有可展示的额度数据。
  *
- * 额度页只平铺有数据的平台：没有数字、没有服务端结论、没有一句话的
- * 空平台不占行。
+ * 额度页只平铺真正有数字额度的平台：套餐窗口或余额至少有一个，
+ * 只有状态或文案的空平台不占行。
  */
 export function platformHasQuotaData(platform: PlatformQuotas): boolean {
-  return platform.accounts.some(
-    (quota) =>
-      quotaRank(quota) > 0 ||
-      Boolean((quota.quotaState ?? '').trim()) ||
-      Boolean((quota.message ?? '').trim()) ||
-      (quota.recoverAtMs ?? 0n) > 0n
-  )
+  return platform.accounts.some((quota) => quotaRank(quota) > 0)
 }

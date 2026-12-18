@@ -660,7 +660,10 @@ export const zh = {
   'balance.refresh': '刷新额度',
   'balance.platformQuotas': '平台额度',
   'balance.expandAll': '展开全部 {{count}} 个平台',
+  'balance.expand': '展开',
   'balance.collapse': '收起',
+  'balance.expandDetail': '展开 {{name}} 的额度明细',
+  'balance.collapseDetail': '收起 {{name}} 的额度明细',
   'balance.allFailed': '所有平台都没问出来',
   'balance.retryAll': '全部重试',
   'balance.loading': '正在读取额度…',
@@ -668,7 +671,7 @@ export const zh = {
   'balance.noQuotaPlatforms': '暂无可展示额度的平台',
   'balance.refreshed': '额度已刷新',
   'balance.unknownPlatform': '未知平台',
-  'balance.accountLine': '账号 {{id}}',
+  'balance.accountLabel': '账号 {{name}}',
   'balance.accountCount': '{{count}} 个账号',
   'balance.noAccounts': '没有账号',
   'balance.noQuotaData': '暂无额度数据',
@@ -721,7 +724,7 @@ export const zh = {
   'balance.leftMinutes': '剩 {{count}} 分',
   'balance.leftHoursMinutes': '剩 {{hours}} 小时 {{minutes}} 分',
   'balance.resetAt': '重置：{{time}}（{{left}}）',
-  'balance.noResetTime': '平台未给重置时间',
+
 
   'errors.unauthenticated': '鉴权未通过：{{detail}}。访问令牌填写错误或尚未填写',
   'errors.permissionDenied': '权限不足：{{detail}}',

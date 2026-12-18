@@ -9,7 +9,7 @@ import i18n from '@/lib/i18n'
  * 每周那个，monthly 是本月那个）。kind 是窗口身份证，label 是自由文本
  * （模型名 / 池名）——认 kind 不认 label。
  */
-function windowTitle(kind: string, label: string, index: number): string {
+export function windowTitle(kind: string, label: string, index: number): string {
   if (kind === 'interval') return i18n.t('balance.windowInterval')
   if (kind === 'weekly') return i18n.t('balance.windowWeekly')
   if (kind === 'monthly') return i18n.t('balance.windowMonthly')
@@ -96,18 +96,14 @@ function QuotaMeter({
         </span>
       </div>
       <Progress value={value} />
-      <span className='text-xs text-muted-foreground'>
-        {endsAt > 0n ? (
-          <>
-            {t('balance.resetAt', {
-              time: formatDateTime(endsAt),
-              left: remainingUntil(endsAt),
-            })}
-          </>
-        ) : (
-          t('balance.noResetTime')
-        )}
-      </span>
+      {endsAt > 0n ? (
+        <span className='text-xs text-muted-foreground'>
+          {t('balance.resetAt', {
+            time: formatDateTime(endsAt),
+            left: remainingUntil(endsAt),
+          })}
+        </span>
+      ) : null}
     </div>
   )
 }

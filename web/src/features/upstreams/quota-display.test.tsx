@@ -129,11 +129,11 @@ describe('账号的额度', () => {
     expect(screen.getAllByText('余额').length).toBeGreaterThan(0)
     expect(screen.getByText('1,200 点')).toBeInTheDocument()
 
-    // 套餐额度：百分比，两个窗口。
-    expect(screen.getByText('套餐额度')).toBeInTheDocument()
+    // 套餐额度：百分比，每个窗口带窗口类型标签。
+    expect(screen.getByText('套餐额度 · 5 小时')).toBeInTheDocument()
+    expect(screen.getByText('套餐额度 · 每周')).toBeInTheDocument()
     expect(screen.getByText('剩 72%')).toBeInTheDocument()
     expect(screen.getByText('剩 15%')).toBeInTheDocument()
-
     // 余额：钱。
     expect(screen.getAllByText('余额').length).toBeGreaterThan(0)
     expect(screen.getByText('¥42.50')).toBeInTheDocument()
@@ -270,7 +270,8 @@ describe('账号的额度', () => {
     await openAccounts(user)
     await screen.findByText('主账号')
 
-    expect(screen.getByText('套餐额度')).toBeInTheDocument()
+    expect(screen.getByText('套餐额度 · 5 小时')).toBeInTheDocument()
+    expect(screen.getByText('套餐额度 · 每周')).toBeInTheDocument()
     expect(screen.queryByText('余额')).not.toBeInTheDocument()
   })
 })

@@ -1,11 +1,13 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { RefreshCw } from 'lucide-react'
+import { ChevronDown, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   NoQuotaNotice,
   QuotaDetail,
   QuotaSummary,
+  hasQuota,
   quotaStateText,
 } from '@/features/balance/quota'
 import {
@@ -20,28 +22,20 @@ function detailId(upstreamId: string): string {
   return `quota-detail-${upstreamId}`
 }
 
-/** 账号叫什么：先看名字，没有名字退回账号 id，再没有就写平台。 */
-function accountLabel(account: UpstreamQuota, upstreamId: string): string {
-  return account.accountName?.trim() || account.accountId || upstreamId
+/** 账号叫什么：只写名字，没有名字写未命名账号，不把数据库 id 摆出来。 */
+function accountLabel(account: UpstreamQuota, t: TFunction): string {
+  return account.accountName?.trim() || t('upstreams.unnamedAccount')
 }
 
-/** 副行只说主行没说的那一层，同一段信息不写两遍。 */
-function accountSubtitle(
-  account: UpstreamQuota,
-  upstreamId: string,
-  t: TFunction,
-): string {
-  const label = accountLabel(account, upstreamId)
-  // 账号 id 就是标题、或者就是平台 id（行上已经写着）的时候不再重复。
-  if (!account.accountId) return ''
-  if (account.accountId === label || account.accountId === upstreamId) return ''
-  return t('balance.accountLine', { id: account.accountId })
+/** 可见标题：有名字时用「账号 名字」，没名字直接用未命名文案。 */
+function accountHeading(account: UpstreamQuota, t: TFunction): string {
+  const name = account.accountName?.trim()
+  if (!name) return t('upstreams.unnamedAccount')
+  return t('balance.accountLabel', { name })
 }
 
 /**
- * 一个平台一行，平铺展示摘要与各账号明细。
- *
- * 没有手动展开：有额度的平台全部直接摆出账号细节。
+ * 一个平台一行，默认折叠，点标题区的按钮才展开各账号明细。
  */
 export function PlatformQuotaRow({
   platform,
@@ -54,11 +48,14 @@ export function PlatformQuotaRow({
   refreshing?: boolean
 }) {
   const { t } = useTranslation()
-  const { upstreamId, accounts } = platform
+  const [expanded, setExpanded] = useState(false)
+  const { upstreamId } = platform
+  const accounts = platform.accounts.filter(hasQuota)
   const primary = primaryQuota(accounts)
   // 服务端给的结论（用尽 / 不能用 / 凭据被拒……）：行上跟着账号数一起写。
   const stateText = accounts.map(quotaStateText).find((text) => text) ?? null
   const id = detailId(upstreamId)
+  const platformTitle = title || upstreamId || t('balance.unknownPlatform')
 
   return (
     <li
@@ -68,7 +65,7 @@ export function PlatformQuotaRow({
       <div className='flex items-start justify-between gap-3 px-4 py-3'>
         <span className='grid min-w-0 gap-1'>
           <span className='flex items-center gap-2 text-sm font-medium'>
-            {title || upstreamId || t('balance.unknownPlatform')}
+            {platformTitle}
             {refreshing ? (
               <RefreshCw
                 className='size-3 animate-spin text-muted-foreground'
@@ -84,6 +81,22 @@ export function PlatformQuotaRow({
           </span>
         </span>
         <span className='flex min-w-0 items-center gap-2'>
+          <Button
+            variant='ghost'
+            size='sm'
+            aria-expanded={expanded}
+            aria-controls={id}
+            aria-label={t(
+              expanded ? 'balance.collapseDetail' : 'balance.expandDetail',
+              { name: platformTitle }
+            )}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <ChevronDown
+              className={expanded ? 'size-4' : 'size-4 -rotate-90'}
+            />
+            {t(expanded ? 'balance.collapse' : 'balance.expand')}
+          </Button>
           <span className='min-w-0'>
             {primary ? (
               <QuotaSummary quota={primary} align='start' />
@@ -96,44 +109,41 @@ export function PlatformQuotaRow({
         </span>
       </div>
 
-      <div
-        id={id}
-        role='region'
-        aria-label={t('balance.quotaDetail', {
-          id: upstreamId || t('balance.unknownPlatform'),
-        })}
-        className='border-t'
-      >
-        <ul aria-label={t('balance.accountQuotas')} className='divide-y'>
-          {accounts.length === 0 ? (
-            <li className='px-6 py-4'>
-              <NoQuotaNotice />
-            </li>
-          ) : (
-            accounts.map((account) => {
-              const label = accountLabel(account, upstreamId)
-              const subtitle = accountSubtitle(account, upstreamId, t)
-              return (
-                <li
-                  key={`${account.upstreamId}|${account.accountId}`}
-                  aria-label={t('balance.accountQuota', { label })}
-                  className='grid gap-3 py-4'
-                >
-                  <div className='grid gap-1 px-6'>
-                    <p className='text-sm font-medium'>{label}</p>
-                    {subtitle ? (
-                      <p className='text-xs text-muted-foreground'>
-                        {subtitle}
-                      </p>
-                    ) : null}
-                  </div>
-                  <QuotaDetail quota={account} />
-                </li>
-              )
-            })
-          )}
-        </ul>
-      </div>
+      {expanded ? (
+        <div
+          id={id}
+          role='region'
+          aria-label={t('balance.quotaDetail', {
+            id: upstreamId || t('balance.unknownPlatform'),
+          })}
+          className='border-t'
+        >
+          <ul aria-label={t('balance.accountQuotas')} className='divide-y'>
+            {accounts.length === 0 ? (
+              <li className='px-6 py-4'>
+                <NoQuotaNotice />
+              </li>
+            ) : (
+              accounts.map((account) => {
+                const label = accountLabel(account, t)
+                const heading = accountHeading(account, t)
+                return (
+                  <li
+                    key={`${account.upstreamId}|${account.accountId}`}
+                    aria-label={t('balance.accountQuota', { label })}
+                    className='grid gap-3 py-4'
+                  >
+                    <div className='grid gap-1 px-6'>
+                      <p className='text-sm font-medium'>{heading}</p>
+                    </div>
+                    <QuotaDetail quota={account} />
+                  </li>
+                )
+              })
+            )}
+          </ul>
+        </div>
+      ) : null}
     </li>
   )
 }

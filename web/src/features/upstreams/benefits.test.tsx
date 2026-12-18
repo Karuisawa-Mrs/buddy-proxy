@@ -186,8 +186,9 @@ describe('平台上的每日签到', () => {
     expect(within(block).getByText('连签 2 天')).toBeInTheDocument()
     // 积分有就显示。
     expect(within(block).getByText('+400 点')).toBeInTheDocument()
-    // 账号用别名，后面跟着 id。
+    // 账号只写别名，不显示数据库 id。
     expect(within(block).getByText('主账号')).toBeInTheDocument()
+    expect(within(block).queryByText('minimax')).toBeNull()
   })
 
   it('签到时间换成本地时间：今天只写时刻', async () => {

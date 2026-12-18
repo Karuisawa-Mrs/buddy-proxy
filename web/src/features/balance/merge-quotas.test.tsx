@@ -1,6 +1,7 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   BalanceLotSchema,
   BalanceSummarySchema,
@@ -173,6 +174,7 @@ describe('额度归并', () => {
             create(UpstreamQuotaSchema, {
               upstreamId: 'minimax',
               accountId: 'acc-1',
+              accountName: '主账号',
               balance: create(BalanceSummarySchema, {
                 available: 100,
                 unit: 'credits',
@@ -181,6 +183,7 @@ describe('额度归并', () => {
             create(UpstreamQuotaSchema, {
               upstreamId: 'minimax',
               accountId: 'acc-1',
+              accountName: '主账号',
               balance: create(BalanceSummarySchema, {
                 available: 200,
                 unit: 'credits',
@@ -190,12 +193,19 @@ describe('额度归并', () => {
         }),
     })
 
+    const user = userEvent.setup({ delay: null })
     renderWithClient({ client, children: <BalancePage /> })
 
-    await screen.findByRole('listitem', { name: 'minimax 额度行' })
-    await screen.findByText('acc-1')
-    // 一条：账号名只出现一次。
-    expect(screen.getAllByText('acc-1')).toHaveLength(1)
+    const row = await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    expect(
+      within(row).queryByRole('region', { name: 'minimax 额度明细' })
+    ).toBeNull()
+    await user.click(
+      within(row).getByRole('button', { name: '展开 minimax 的额度明细' })
+    )
+    // 一条：账号名只出现一次，也不显示数据库 id。
+    expect(screen.getAllByText('账号 主账号')).toHaveLength(1)
+    expect(screen.queryByText('acc-1')).toBeNull()
   })
 })
 
@@ -289,7 +299,7 @@ describe('套餐额度的重置时间', () => {
     expect(screen.getAllByText(/剩 \d+%/)).toHaveLength(1)
   })
 
-  it('平台没给重置时间的时候明说', () => {
+  it('平台没给重置时间：不渲染提示行', () => {
     render(
       <TokenPlanPanel
         windows={[
@@ -302,7 +312,8 @@ describe('套餐额度的重置时间', () => {
       />
     )
 
-    expect(screen.getAllByText('平台未给重置时间')).toHaveLength(1)
+    expect(screen.getAllByText(/剩 \d+%/)).toHaveLength(1)
+    expect(screen.queryByText('平台未给重置时间')).toBeNull()
     expect(screen.queryByText(/重置：/)).toBeNull()
   })
 })

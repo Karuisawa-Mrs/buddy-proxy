@@ -4,7 +4,7 @@ import type {
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { BalanceLotsTable } from '@/features/balance/balance-lots'
 import { formatQuotaAmount } from '@/features/balance/platform-quotas'
-import { TokenPlanPanel } from '@/features/balance/token-plan'
+import { TokenPlanPanel, windowTitle } from '@/features/balance/token-plan'
 import { formatDate, formatLocalMoment } from '@/lib/format'
 import i18n from '@/lib/i18n'
 import type { zh } from '@/lib/i18n/catalogs/zh'
@@ -46,9 +46,8 @@ export function hasQuota(quota?: UpstreamQuota): boolean {
 /**
  * 服务端给的结论（`ok` 之外）在面板上各写一句。
  *
- * 状态名在这一层定死，不只靠 `message`：那句话是插件写的，可能为空、也可能
- * 含糊，只靠它的话「没钱」「账号不能用」「凭据被拒」会挤成同一句 —— 各种不能
- * 接的原因就分不开了。
+ * 状态名在这一层定死：面板只看结构化 `quotaState`，不展示插件自由文本。
+ * 这样「没钱」「账号不能用」「凭据被拒」各有各的一句，不挤成同一句。
  *
  * 这里不限定有几种：服务端发什么就认得什么，认不出的原样显示（见下面）。
  */
@@ -102,7 +101,11 @@ function quotaLines(quota?: UpstreamQuota): QuotaLine[] {
   if (windows.length > 0) {
     windows.forEach((window, index) => {
       lines.push({
-        label: index === 0 ? i18n.t(QUOTA_LABELS.tokenPlan) : '',
+        label: `${i18n.t(QUOTA_LABELS.tokenPlan)} · ${windowTitle(
+          window.kind,
+          window.label,
+          index
+        )}`,
         value: i18n.t('balance.remainingShort', {
           value: `${window.remainingPercent}%`,
         }),
@@ -149,9 +152,9 @@ export function QuotaSummary({
   }
   return (
     <span className='grid max-w-full gap-0.5'>
-      {lines.map((line) => (
+      {lines.map((line, index) => (
         <span
-          key={line.label}
+          key={`${line.label}-${index}`}
           className={cn(
             'flex flex-wrap items-baseline gap-x-1 text-xs',
             align === 'start' ? 'justify-start' : 'justify-end',
@@ -202,15 +205,12 @@ export function QuotaDetail({ quota }: { quota: UpstreamQuota }) {
   // 没有数字的那一份（用尽 / 不能用 / 问不到）在这里也说得清，不留一个空面板。
   const state = quotaStateText(quota)
   // 连一句话都没有：说「暂无额度数据」，不留白。
-  const blank = !hasQuota(quota) && !state && !quota.message
+  const blank = !hasQuota(quota) && !state
 
   return (
     <div className='grid gap-6 px-6 pb-4'>
       {blank ? <NoQuotaNotice /> : null}
       {state ? <p className='text-sm font-medium'>{state}</p> : null}
-      {quota.message ? (
-        <p className='text-xs text-muted-foreground'>{quota.message}</p>
-      ) : null}
       {windows.length > 0 ? (
         <section className='grid gap-2'>
           <p className='text-sm font-medium'>{t(QUOTA_LABELS.tokenPlan)}</p>

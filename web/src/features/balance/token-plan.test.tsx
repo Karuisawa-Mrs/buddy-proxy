@@ -1,6 +1,7 @@
 import { create } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   BalanceSummarySchema,
   GetBalanceResponseSchema,
@@ -30,9 +31,19 @@ function clientWith(upstreamId: string, quotas: UpstreamQuota[]) {
 
 /** 等这个平台那一行的明细出现。 */
 async function openPlatform(upstreamId: string) {
-  await screen.findByRole('listitem', { name: `${upstreamId} 额度行` })
+  const user = userEvent.setup({ delay: null })
+  const row = await screen.findByRole('listitem', {
+    name: `${upstreamId} 额度行`,
+  })
+  expect(
+    screen.queryByRole('region', { name: `${upstreamId} 额度明细` })
+  ).toBeNull()
+  await user.click(
+    within(row).getByRole('button', {
+      name: `展开 ${upstreamId} 的额度明细`,
+    })
+  )
 }
-
 /** 一个带套餐额度窗口的账号：每模型两窗拆两条（kind=interval/weekly）。 */
 function planQuota(windows: { kind: string; percent: number }[]) {
   return create(UpstreamQuotaSchema, {
@@ -71,6 +82,9 @@ describe('套餐额度', () => {
     expect(screen.getByText('每周')).toBeInTheDocument()
     expect(screen.getAllByText('剩 72%').length).toBeGreaterThan(0)
     expect(screen.getAllByText('剩 15%').length).toBeGreaterThan(0)
+    // 摘要里每个窗口带窗口类型标签，不是无标签的裸百分比。
+    expect(screen.getAllByText('套餐额度 · 5 小时').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('套餐额度 · 每周').length).toBeGreaterThan(0)
     // 重置时间给出来了。
     expect(screen.getAllByText(/重置/).length).toBeGreaterThan(0)
   })
@@ -126,7 +140,7 @@ describe('套餐额度', () => {
     expect(screen.getAllByText('剩 30%').length).toBeGreaterThan(0)
   })
 
-  it('平台没给重置时间的时候明说', async () => {
+  it('平台没给重置时间：不渲染没有重置时间的提示行', async () => {
     const client = clientWith('minimax', [
       create(UpstreamQuotaSchema, {
         upstreamId: 'minimax',
@@ -151,7 +165,8 @@ describe('套餐额度', () => {
     renderWithClient({ client, children: <BalancePage /> })
     await openPlatform('minimax')
 
-    expect(screen.getAllByText('平台未给重置时间')).toHaveLength(2)
+    expect(screen.getAllByText(/剩 (80|40)%/).length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByText('平台未给重置时间')).toBeNull()
     expect(screen.queryByText(/重置：/)).toBeNull()
   })
 
