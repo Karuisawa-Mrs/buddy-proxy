@@ -167,6 +167,14 @@ func TestQuotaExhaustedJudgement(t *testing.T) {
 				{Label: "周", Kind: "weekly", RemainingPercent: 0, ResetsAt: future},
 			}},
 		}, true},
+		{"tokenPlan 任一窗见底且无 balance 判用尽", &quotaProbeRow{
+			State: "ok",
+			TokenPlan: &tokenPlanJSON{Windows: []tokenPlanWindowJSON{
+				{Label: "5 小时", Kind: "interval", RemainingPercent: 0, ResetsAt: future},
+				{Label: "本周", Kind: "weekly", RemainingPercent: 80, ResetsAt: future},
+				{Label: "本月", Kind: "monthly", RemainingPercent: 90, ResetsAt: future},
+			}},
+		}, true},
 		{"tokenPlan 有窗剩额度不判用尽", &quotaProbeRow{
 			State: "ok",
 			TokenPlan: &tokenPlanJSON{Windows: []tokenPlanWindowJSON{

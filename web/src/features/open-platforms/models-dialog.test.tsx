@@ -1148,7 +1148,7 @@ describe('自定义模型弹窗', () => {
     expect(sent).toEqual([])
   })
 
-  it('字段顺序：thinking / 档位 / tool call 最上面，计费折叠框最下面', async () => {
+  it('字段顺序：thinking / 档位 / tool call 在计费上面，计费折叠框最下面', async () => {
     const user = setup()
     openDialog(client({}))
 
@@ -1162,8 +1162,8 @@ describe('自定义模型弹窗', () => {
       Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
     expect(after(thinking, levels)).toBe(true)
     expect(after(levels, toolCall)).toBe(true)
-    expect(after(toolCall, displayName)).toBe(true)
-    expect(after(displayName, billing)).toBe(true)
+    expect(after(displayName, thinking)).toBe(true)
+    expect(after(toolCall, billing)).toBe(true)
 
     // 同一行：三个控件在同一个网格容器里。
     expect(thinking.closest('.sm\\:grid-cols-3')).toBe(

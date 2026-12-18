@@ -469,8 +469,8 @@ func accountRecoveryAtMs(accountID string, probe *quotaProbeRow, cooldowns map[s
 //
 //   - state ∈ {no_quota, blocked} → exhausted (the plugin concluded it);
 //   - tokenPlan present AND balance not positive (available <= 0 or nil) AND
-//     every window remainingPercent <= 0 → exhausted (minimax plan bottomed
-//     out with no fallback balance);
+//     any window remainingPercent <= 0 → exhausted (a token-plan window is a
+//     hard gate: once one is spent the account cannot serve until it resets);
 //   - balance present AND available <= 0 → exhausted (workbuddy/zcode empty
 //     buckets, tokenrhythm wallet drained);
 //   - everything else (including unknown/missing — "don't know" is not
@@ -485,14 +485,14 @@ func quotaExhausted(probe *quotaProbeRow) bool {
 	}
 	if probe.TokenPlan != nil {
 		balancePositive := probe.Balance != nil && probe.Balance.Available > 0
-		allWindowsEmpty := true
+		anyWindowEmpty := false
 		for _, w := range probe.TokenPlan.Windows {
-			if w.RemainingPercent > 0 {
-				allWindowsEmpty = false
+			if w.RemainingPercent <= 0 {
+				anyWindowEmpty = true
 				break
 			}
 		}
-		if !balancePositive && allWindowsEmpty {
+		if !balancePositive && anyWindowEmpty {
 			return true
 		}
 	}

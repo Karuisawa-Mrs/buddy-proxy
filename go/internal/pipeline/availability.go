@@ -116,8 +116,9 @@ func readQuotaProbeOf(ctx context.Context, reader CacheReader, accountID string)
 }
 
 // quotaExhaustedProbe is the shared out-of-credits judgement over a quota
-// probe (same rules as admin/benefits.go quotaExhausted: blocked/no_quota and
-// zero remaining balance/token-plan windows are exhausted; unknown is not).
+// probe (same rules as admin/benefits.go quotaExhausted: blocked/no_quota,
+// zero remaining balance, or any empty token-plan window are exhausted;
+// unknown is not).
 func quotaExhaustedProbe(p *quotaProbe) bool {
 	if p == nil {
 		return false
@@ -128,14 +129,14 @@ func quotaExhaustedProbe(p *quotaProbe) bool {
 	}
 	if p.TokenPlan != nil {
 		balancePositive := p.Balance != nil && p.Balance.Available > 0
-		allWindowsEmpty := true
+		anyWindowEmpty := false
 		for _, w := range p.TokenPlan.Windows {
-			if w.RemainingPercent > 0 {
-				allWindowsEmpty = false
+			if w.RemainingPercent <= 0 {
+				anyWindowEmpty = true
 				break
 			}
 		}
-		if !balancePositive && allWindowsEmpty {
+		if !balancePositive && anyWindowEmpty {
 			return true
 		}
 	}

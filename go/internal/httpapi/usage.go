@@ -150,10 +150,9 @@ func usageMetaOf(r *http.Request, requestedModel string) usageMeta {
 		return ""
 	}
 	parent := first("agentfacade-parent-session-id", "x-parent-session-id", "x-opencode-parent-session-id", "parent_session_id", "agentfacade_parent_session_id")
-	// x-agent-name is the neutral spelling both hosts write; the extension's
-	// agentfacade-session-name carries the same value (a harness/agent name,
-	// not a human session title) and is the fallback.
-	agentName := first("x-agent-name", "agentfacade-session-name")
+	// Harness/agent name is the neutral x-agent-name header (the extension's
+	// agentfacade-session-name is a session title, not the harness name).
+	agentName := first("x-agent-name")
 	sessionName := first("session_name", "agentfacade-session-name")
 	return usageMeta{
 		Agent:           detectAgentName(h),

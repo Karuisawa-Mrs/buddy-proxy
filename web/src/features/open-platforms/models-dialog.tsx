@@ -610,7 +610,53 @@ function ModelFields({
   const picked = splitLevels(row.text.effortOptions)
   return (
     <div className='grid gap-2 rounded-md border p-3'>
-      {/* 最上面一行：thinking / 档位 / tool call 并排。 */}
+
+      <div className='grid gap-2 sm:grid-cols-2'>
+        <div className='grid gap-1'>
+          <Label htmlFor='model-display-name'>
+            {t('openPlatforms.displayNameLabel')}
+          </Label>
+          <Input
+            id='model-display-name'
+            value={row.text.displayName}
+            onChange={(event) =>
+              onChangeText('displayName', event.target.value)
+            }
+          />
+        </div>
+        <div className='grid gap-1'>
+          <Label htmlFor='model-context'>
+            {t('openPlatforms.contextLabel')}
+          </Label>
+          <Input
+            id='model-context'
+            inputMode='numeric'
+            aria-invalid={contextProblem ? true : undefined}
+            aria-describedby={contextProblem}
+            value={row.text.contextWindow}
+            onChange={(event) =>
+              onChangeText('contextWindow', event.target.value)
+            }
+          />
+        </div>
+        <div className='grid gap-1'>
+          <Label htmlFor='model-output'>
+            {t('openPlatforms.maxOutputLabel')}
+          </Label>
+          <Input
+            id='model-output'
+            inputMode='numeric'
+            aria-invalid={outputProblem ? true : undefined}
+            aria-describedby={outputProblem}
+            value={row.text.maxOutputTokens}
+            onChange={(event) =>
+              onChangeText('maxOutputTokens', event.target.value)
+            }
+          />
+        </div>
+      </div>
+
+      {/* 计费上面一行：thinking / 档位 / tool call 并排。 */}
       <div className='grid gap-2 sm:grid-cols-3'>
         <div className='grid gap-1'>
           <Label htmlFor='model-thinking'>
@@ -676,51 +722,6 @@ function ModelFields({
               <SelectItem value='no'>{t('openPlatforms.no')}</SelectItem>
             </SelectContent>
           </Select>
-        </div>
-      </div>
-
-      <div className='grid gap-2 sm:grid-cols-2'>
-        <div className='grid gap-1'>
-          <Label htmlFor='model-display-name'>
-            {t('openPlatforms.displayNameLabel')}
-          </Label>
-          <Input
-            id='model-display-name'
-            value={row.text.displayName}
-            onChange={(event) =>
-              onChangeText('displayName', event.target.value)
-            }
-          />
-        </div>
-        <div className='grid gap-1'>
-          <Label htmlFor='model-context'>
-            {t('openPlatforms.contextLabel')}
-          </Label>
-          <Input
-            id='model-context'
-            inputMode='numeric'
-            aria-invalid={contextProblem ? true : undefined}
-            aria-describedby={contextProblem}
-            value={row.text.contextWindow}
-            onChange={(event) =>
-              onChangeText('contextWindow', event.target.value)
-            }
-          />
-        </div>
-        <div className='grid gap-1'>
-          <Label htmlFor='model-output'>
-            {t('openPlatforms.maxOutputLabel')}
-          </Label>
-          <Input
-            id='model-output'
-            inputMode='numeric'
-            aria-invalid={outputProblem ? true : undefined}
-            aria-describedby={outputProblem}
-            value={row.text.maxOutputTokens}
-            onChange={(event) =>
-              onChangeText('maxOutputTokens', event.target.value)
-            }
-          />
         </div>
       </div>
 

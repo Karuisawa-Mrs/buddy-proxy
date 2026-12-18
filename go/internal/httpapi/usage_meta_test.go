@@ -80,9 +80,10 @@ func TestUsageSessionNameHeaderChain(t *testing.T) {
 // x-session-affinity to the PARENT session id (so the request keeps hitting
 // the parent's prompt cache). The child's real session id only travels in
 // agentfacade-session-id; the harness/agent name only in
-// agentfacade-session-name. Reading the generic headers first — or only the
-// underscore agentfacade_session_id spelling — files the subagent's usage
-// under the parent and leaves the 用量页「Harness 名」/「按子代理统计」 empty.
+// agentfacade-session-id; agentfacade-session-name is the session title.
+// Harness/agent name still comes from x-agent-name. Reading the generic
+// headers first — or only the underscore agentfacade_session_id spelling —
+// files the subagent's usage under the parent.
 func TestUsageExtensionSessionIdentity(t *testing.T) {
 	up := aggChatFake(t, "ok")
 	st := openAggStore(t)
@@ -110,10 +111,10 @@ func TestUsageExtensionSessionIdentity(t *testing.T) {
 				"x-session-id":       "parent-session",
 				"x-session-affinity": "parent-session",
 			},
-			want: want{session: "child-session", parent: "parent-session", agentName: "coder-main", sessionName: "coder-main"},
+			want: want{session: "child-session", parent: "parent-session", agentName: "", sessionName: "coder-main"},
 		},
 		{
-			name:    "x-agent-name wins over the extension name for AgentName",
+			name:    "x-agent-name sets AgentName while agentfacade-session-name stays SessionName",
 			headers: map[string]string{"agentfacade-session-id": "s-1", "agentfacade-session-name": "coder-main", "x-agent-name": "be-match"},
 			want:    want{session: "s-1", agentName: "be-match", sessionName: "coder-main"},
 		},
