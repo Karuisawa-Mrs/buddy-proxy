@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1702,9 +1703,9 @@ func (s *Store) ListUsageEvents(ctx context.Context, upstreamID, model string, l
 	return out, nil
 }
 
-// UpstreamErrorGroupRow is one aggregated upstream-refusal group
-// (TS UpstreamErrorGroup stored rows; kind classification stays in the
-// admin face — the single table, usage.ts:306).
+// UpstreamErrorGroupRow is one aggregated upstream-refusal group.
+// Message is already normalized (volatile JSON ids stripped) before grouping;
+// kind classification was removed — callers classify by UpstreamStatus.
 type UpstreamErrorGroupRow struct {
 	UpstreamID     string
 	Model          string
@@ -1715,9 +1716,104 @@ type UpstreamErrorGroupRow struct {
 	LastTs         int64
 }
 
+// upstreamErrorVolatileKeys maps a folded JSON key (lowercase alphanumerics
+// only) to "this is a per-request id". Such ids must not split otherwise
+// identical error bodies into separate groups.
+var upstreamErrorVolatileKeys = map[string]struct{}{
+	"requestid":          {},
+	"reqid":              {},
+	"traceid":            {},
+	"tracedid":           {},
+	"logid":              {},
+	"spanid":             {},
+	"xrequestid":         {},
+	"xtraceid":           {},
+	"xlogid":             {},
+	"correlationid":      {},
+	"xcorrelationid":     {},
+	"traceparent":        {},
+	"tracestate":         {},
+	"xcloudtracecontext": {},
+	"xamznrequestid":     {},
+	"xamzcfid":           {},
+	"xgoogrequestid":     {},
+}
+
+func foldUpstreamErrorKey(key string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(key) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func isVolatileUpstreamErrorKey(key string) bool {
+	_, ok := upstreamErrorVolatileKeys[foldUpstreamErrorKey(key)]
+	return ok
+}
+
+func stripVolatileErrorFields(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, child := range v {
+			if isVolatileUpstreamErrorKey(key) {
+				continue
+			}
+			out[key] = stripVolatileErrorFields(child)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, child := range v {
+			out[i] = stripVolatileErrorFields(child)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// NormalizeUpstreamErrorMessage turns a JSON body into a stable grouping key:
+// volatile per-request ids are removed recursively and object keys are
+// re-serialized in sorted order (encoding/json sorts map keys). Non-JSON
+// bodies are trimmed only, so callers still see the upstream's own words.
+func NormalizeUpstreamErrorMessage(message string) string {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" {
+		return ""
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return trimmed
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return trimmed
+	}
+	encoded, err := json.Marshal(stripVolatileErrorFields(value))
+	if err != nil {
+		return trimmed
+	}
+	return string(encoded)
+}
+
+type upstreamErrorGroupKey struct {
+	upstreamID     string
+	model          string
+	upstreamStatus int64
+	message        string
+}
+
 // ListUpstreamErrorGroups aggregates failures (ok = 0, upstream_status
-// non-zero) by upstream/model/status/message inside the window
-// (TS listUpstreamErrorGroups: GROUP BY ... ORDER BY count DESC LIMIT).
+// non-zero) by upstream/model/status/normalized-message inside the window.
+// Normalization has to happen before grouping, so the SQL rows (already
+// grouped by raw message) are merged again in Go. Groups sort by count
+// descending; ties are broken by status/upstream/model/message. A positive
+// limit slices after aggregation; 0 means all groups (the admin face pages).
 func (s *Store) ListUpstreamErrorGroups(ctx context.Context, sinceMs int64, limit int64) ([]UpstreamErrorGroupRow, error) {
 	q := `SELECT upstream_id, upstream_model, upstream_status, upstream_message,
 		COUNT(*), MIN(ts), MAX(ts) FROM usage_event
@@ -1727,27 +1823,61 @@ func (s *Store) ListUpstreamErrorGroups(ctx context.Context, sinceMs int64, limi
 		q += " AND ts >= ?"
 		args = append(args, sinceMs)
 	}
-	q += ` GROUP BY upstream_id, upstream_model, upstream_status, upstream_message
-		ORDER BY COUNT(*) DESC, upstream_id, upstream_model, upstream_status`
-	if limit > 0 {
-		q += " LIMIT ?"
-		args = append(args, limit)
-	}
+	q += " GROUP BY upstream_id, upstream_model, upstream_status, upstream_message"
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: list upstream error groups: %w", err)
 	}
 	defer rows.Close()
-	out := []UpstreamErrorGroupRow{}
+	merged := map[upstreamErrorGroupKey]*UpstreamErrorGroupRow{}
 	for rows.Next() {
 		var r UpstreamErrorGroupRow
 		if err := rows.Scan(&r.UpstreamID, &r.Model, &r.UpstreamStatus, &r.Message, &r.Count, &r.FirstTs, &r.LastTs); err != nil {
 			return nil, fmt.Errorf("store: scan upstream error group: %w", err)
 		}
-		out = append(out, r)
+		r.Message = NormalizeUpstreamErrorMessage(r.Message)
+		key := upstreamErrorGroupKey{
+			upstreamID: r.UpstreamID, model: r.Model,
+			upstreamStatus: r.UpstreamStatus, message: r.Message,
+		}
+		if existing, ok := merged[key]; ok {
+			existing.Count += r.Count
+			if r.FirstTs < existing.FirstTs {
+				existing.FirstTs = r.FirstTs
+			}
+			if r.LastTs > existing.LastTs {
+				existing.LastTs = r.LastTs
+			}
+			continue
+		}
+		copied := r
+		merged[key] = &copied
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list upstream error groups: %w", err)
+	}
+	out := make([]UpstreamErrorGroupRow, 0, len(merged))
+	for _, r := range merged {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		if a.UpstreamStatus != b.UpstreamStatus {
+			return a.UpstreamStatus < b.UpstreamStatus
+		}
+		if a.UpstreamID != b.UpstreamID {
+			return a.UpstreamID < b.UpstreamID
+		}
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		return a.Message < b.Message
+	})
+	if limit > 0 && int64(len(out)) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }

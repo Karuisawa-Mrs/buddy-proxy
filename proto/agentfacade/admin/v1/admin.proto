@@ -1032,10 +1032,9 @@ message UpstreamErrorGroup {
   int32 upstream_status = 3;
   // 上游回的正文原文。面板拿来回答「上游到底说了什么」。
   string message = 4;
-  // 归类。机器名：region / credential / no-balance / rate-limit / timeout /
-  // server / request，也就是路由那边 UpstreamFailureKind 的值。中文标签归面板，
-  // 不放进来。
-  string kind = 5;
+  // 不再按场景归类（旧 kind 格删除）；按 upstream_status 分类，机器判定看状态码。
+  reserved 5;
+  reserved "kind";
   // 这一组出现过多少次。
   int64 count = 6;
   // 第一次与最后一次的时间，Unix 毫秒。
@@ -1043,8 +1042,10 @@ message UpstreamErrorGroup {
   int64 last_ts = 8;
 }
 
-message UpstreamErrorKindTotal {
-  string kind = 1;
+message UpstreamErrorStatusTotal {
+  // 上游回的 HTTP 状态码。
+  int32 upstream_status = 1;
+  // 整个时间窗里这个状态码合计出现过多少次。
   int64 count = 2;
 }
 
@@ -1053,13 +1054,19 @@ message ListUpstreamErrorsRequest {
   string window = 1;
   // 最多几组，从多到少。0 表示默认的 50；超过 200 按 200 算。
   int32 limit = 2;
+  // 跳过前几组（分页），必须 >= 0。
+  int32 offset = 3;
 }
 
 message ListUpstreamErrorsResponse {
-  // 按次数从多到少。
+  // 按次数从多到少；次数相同按 status / upstream / model / message 稳定排序。
   repeated UpstreamErrorGroup groups = 1;
-  // 按归类合计，也是从多到少。各组 count 之和等于这里所有 count 之和。
-  repeated UpstreamErrorKindTotal by_kind = 2;
+  reserved 2;
+  reserved "by_kind";
+  // 分页前的分组总数。
+  int64 total = 3;
+  // 按 HTTP 状态码合计（覆盖整个时间窗，不受 offset/limit 影响），从多到少。
+  repeated UpstreamErrorStatusTotal by_status = 4;
 }
 
 // ── 公布的模型（聚合路由） ────────────────────────────────────────────────
@@ -1271,6 +1278,8 @@ message ModelBilling {
   // 说的是**来源**，不是「和上游不一样」：人写了跟前一份一样的价，这里也是真。
   // 别拿「值相等」推来源 —— 那会把人的话算成上游的话。
   bool overridden = 10;
+  // 缓存维持单价（每百万 token）。
+  optional double cache_retention_per_million = 11;
 }
 
 message CatalogModel {
@@ -1321,17 +1330,20 @@ message ModelOverride {
   // 人写的计费方式：none / token / multiplier。
   //
   // 没给这一格 = 没写（沿用原来的来源，通常是上游报的那份）。给了 "none" =
-  // 明确不收费 —— 与「没写」是两件事，不拿缺键表示免费。写了这一格之后，下面
-  // 几格里与这个方式无关的那些不会写。
+  // 明确不收费 —— 与「没写」是两件事，不拿缺键表示免费。没给模式但填了价格/
+  // 倍率时按填的格推断（有 token 单价/币种/缓存维持→token，否则有倍率→multiplier）；
+  // 写了这一格就按这一格来，下面几格可以同时填写。
   optional string billing_mode = 10;
-  // token 模式的币种：CNY / USD。
+  // token 模式的币种：CNY / USD / CREDITS（积分）。
   optional string billing_currency = 11;
-  // token 模式：三个角色一律「每百万 token」的单价，0 是免费。
+  // token 模式的单价，一律「每百万 token」，0 是免费。
   optional double billing_input_per_million = 12;
   optional double billing_output_per_million = 13;
   optional double billing_cache_read_per_million = 14;
-  // multiplier 模式的倍率（×0.15 这种）。
+  // 倍率模式的倍率（×0.15 这种）。与 token 单价可以同时填写。
   optional double billing_multiplier = 15;
+  // 缓存维持单价（每百万 token），与上面几格可以同时填写。
+  optional double billing_cache_retention_per_million = 16;
 }
 
 // 看某个平台当前「人写的」那部分：哪些模型是人工加的、各自写了哪些字段。

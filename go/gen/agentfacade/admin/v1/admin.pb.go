@@ -6337,10 +6337,6 @@ type UpstreamErrorGroup struct {
 	UpstreamStatus int32 `protobuf:"varint,3,opt,name=upstream_status,json=upstreamStatus,proto3" json:"upstream_status,omitempty"`
 	// 上游回的正文原文。面板拿来回答「上游到底说了什么」。
 	Message string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
-	// 归类。机器名：region / credential / no-balance / rate-limit / timeout /
-	// server / request，也就是路由那边 UpstreamFailureKind 的值。中文标签归面板，
-	// 不放进来。
-	Kind string `protobuf:"bytes,5,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 这一组出现过多少次。
 	Count int64 `protobuf:"varint,6,opt,name=count,proto3" json:"count,omitempty"`
 	// 第一次与最后一次的时间，Unix 毫秒。
@@ -6408,13 +6404,6 @@ func (x *UpstreamErrorGroup) GetMessage() string {
 	return ""
 }
 
-func (x *UpstreamErrorGroup) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
 func (x *UpstreamErrorGroup) GetCount() int64 {
 	if x != nil {
 		return x.Count
@@ -6436,28 +6425,30 @@ func (x *UpstreamErrorGroup) GetLastTs() int64 {
 	return 0
 }
 
-type UpstreamErrorKindTotal struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	Count         int64                  `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+type UpstreamErrorStatusTotal struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 上游回的 HTTP 状态码。
+	UpstreamStatus int32 `protobuf:"varint,1,opt,name=upstream_status,json=upstreamStatus,proto3" json:"upstream_status,omitempty"`
+	// 整个时间窗里这个状态码合计出现过多少次。
+	Count         int64 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *UpstreamErrorKindTotal) Reset() {
-	*x = UpstreamErrorKindTotal{}
+func (x *UpstreamErrorStatusTotal) Reset() {
+	*x = UpstreamErrorStatusTotal{}
 	mi := &file_agentfacade_admin_v1_admin_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *UpstreamErrorKindTotal) String() string {
+func (x *UpstreamErrorStatusTotal) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*UpstreamErrorKindTotal) ProtoMessage() {}
+func (*UpstreamErrorStatusTotal) ProtoMessage() {}
 
-func (x *UpstreamErrorKindTotal) ProtoReflect() protoreflect.Message {
+func (x *UpstreamErrorStatusTotal) ProtoReflect() protoreflect.Message {
 	mi := &file_agentfacade_admin_v1_admin_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -6469,19 +6460,19 @@ func (x *UpstreamErrorKindTotal) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use UpstreamErrorKindTotal.ProtoReflect.Descriptor instead.
-func (*UpstreamErrorKindTotal) Descriptor() ([]byte, []int) {
+// Deprecated: Use UpstreamErrorStatusTotal.ProtoReflect.Descriptor instead.
+func (*UpstreamErrorStatusTotal) Descriptor() ([]byte, []int) {
 	return file_agentfacade_admin_v1_admin_proto_rawDescGZIP(), []int{80}
 }
 
-func (x *UpstreamErrorKindTotal) GetKind() string {
+func (x *UpstreamErrorStatusTotal) GetUpstreamStatus() int32 {
 	if x != nil {
-		return x.Kind
+		return x.UpstreamStatus
 	}
-	return ""
+	return 0
 }
 
-func (x *UpstreamErrorKindTotal) GetCount() int64 {
+func (x *UpstreamErrorStatusTotal) GetCount() int64 {
 	if x != nil {
 		return x.Count
 	}
@@ -6493,7 +6484,9 @@ type ListUpstreamErrorsRequest struct {
 	// 时间窗，跟 GetUsageSummaryRequest 一样：空 = 全部，today = 本地零点起。
 	Window string `protobuf:"bytes,1,opt,name=window,proto3" json:"window,omitempty"`
 	// 最多几组，从多到少。0 表示默认的 50；超过 200 按 200 算。
-	Limit         int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	Limit int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	// 跳过前几组（分页），必须 >= 0。
+	Offset        int32 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6542,12 +6535,21 @@ func (x *ListUpstreamErrorsRequest) GetLimit() int32 {
 	return 0
 }
 
+func (x *ListUpstreamErrorsRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
 type ListUpstreamErrorsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 按次数从多到少。
+	// 按次数从多到少；次数相同按 status / upstream / model / message 稳定排序。
 	Groups []*UpstreamErrorGroup `protobuf:"bytes,1,rep,name=groups,proto3" json:"groups,omitempty"`
-	// 按归类合计，也是从多到少。各组 count 之和等于这里所有 count 之和。
-	ByKind        []*UpstreamErrorKindTotal `protobuf:"bytes,2,rep,name=by_kind,json=byKind,proto3" json:"by_kind,omitempty"`
+	// 分页前的分组总数。
+	Total int64 `protobuf:"varint,3,opt,name=total,proto3" json:"total,omitempty"`
+	// 按 HTTP 状态码合计（覆盖整个时间窗，不受 offset/limit 影响），从多到少。
+	ByStatus      []*UpstreamErrorStatusTotal `protobuf:"bytes,4,rep,name=by_status,json=byStatus,proto3" json:"by_status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6589,9 +6591,16 @@ func (x *ListUpstreamErrorsResponse) GetGroups() []*UpstreamErrorGroup {
 	return nil
 }
 
-func (x *ListUpstreamErrorsResponse) GetByKind() []*UpstreamErrorKindTotal {
+func (x *ListUpstreamErrorsResponse) GetTotal() int64 {
 	if x != nil {
-		return x.ByKind
+		return x.Total
+	}
+	return 0
+}
+
+func (x *ListUpstreamErrorsResponse) GetByStatus() []*UpstreamErrorStatusTotal {
+	if x != nil {
+		return x.ByStatus
 	}
 	return nil
 }
@@ -7582,9 +7591,11 @@ type ModelBilling struct {
 	//
 	// 说的是**来源**，不是「和上游不一样」：人写了跟前一份一样的价，这里也是真。
 	// 别拿「值相等」推来源 —— 那会把人的话算成上游的话。
-	Overridden    bool `protobuf:"varint,10,opt,name=overridden,proto3" json:"overridden,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Overridden bool `protobuf:"varint,10,opt,name=overridden,proto3" json:"overridden,omitempty"`
+	// 缓存维持单价（每百万 token）。
+	CacheRetentionPerMillion *float64 `protobuf:"fixed64,11,opt,name=cache_retention_per_million,json=cacheRetentionPerMillion,proto3,oneof" json:"cache_retention_per_million,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *ModelBilling) Reset() {
@@ -7678,6 +7689,13 @@ func (x *ModelBilling) GetOverridden() bool {
 		return x.Overridden
 	}
 	return false
+}
+
+func (x *ModelBilling) GetCacheRetentionPerMillion() float64 {
+	if x != nil && x.CacheRetentionPerMillion != nil {
+		return *x.CacheRetentionPerMillion
+	}
+	return 0
 }
 
 type CatalogModel struct {
@@ -7902,19 +7920,22 @@ type ModelOverride struct {
 	// 人写的计费方式：none / token / multiplier。
 	//
 	// 没给这一格 = 没写（沿用原来的来源，通常是上游报的那份）。给了 "none" =
-	// 明确不收费 —— 与「没写」是两件事，不拿缺键表示免费。写了这一格之后，下面
-	// 几格里与这个方式无关的那些不会写。
+	// 明确不收费 —— 与「没写」是两件事，不拿缺键表示免费。没给模式但填了价格/
+	// 倍率时按填的格推断（有 token 单价/币种/缓存维持→token，否则有倍率→multiplier）；
+	// 写了这一格就按这一格来，下面几格可以同时填写。
 	BillingMode *string `protobuf:"bytes,10,opt,name=billing_mode,json=billingMode,proto3,oneof" json:"billing_mode,omitempty"`
-	// token 模式的币种：CNY / USD。
+	// token 模式的币种：CNY / USD / CREDITS（积分）。
 	BillingCurrency *string `protobuf:"bytes,11,opt,name=billing_currency,json=billingCurrency,proto3,oneof" json:"billing_currency,omitempty"`
-	// token 模式：三个角色一律「每百万 token」的单价，0 是免费。
+	// token 模式的单价，一律「每百万 token」，0 是免费。
 	BillingInputPerMillion     *float64 `protobuf:"fixed64,12,opt,name=billing_input_per_million,json=billingInputPerMillion,proto3,oneof" json:"billing_input_per_million,omitempty"`
 	BillingOutputPerMillion    *float64 `protobuf:"fixed64,13,opt,name=billing_output_per_million,json=billingOutputPerMillion,proto3,oneof" json:"billing_output_per_million,omitempty"`
 	BillingCacheReadPerMillion *float64 `protobuf:"fixed64,14,opt,name=billing_cache_read_per_million,json=billingCacheReadPerMillion,proto3,oneof" json:"billing_cache_read_per_million,omitempty"`
-	// multiplier 模式的倍率（×0.15 这种）。
+	// 倍率模式的倍率（×0.15 这种）。与 token 单价可以同时填写。
 	BillingMultiplier *float64 `protobuf:"fixed64,15,opt,name=billing_multiplier,json=billingMultiplier,proto3,oneof" json:"billing_multiplier,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 缓存维持单价（每百万 token），与上面几格可以同时填写。
+	BillingCacheRetentionPerMillion *float64 `protobuf:"fixed64,16,opt,name=billing_cache_retention_per_million,json=billingCacheRetentionPerMillion,proto3,oneof" json:"billing_cache_retention_per_million,omitempty"`
+	unknownFields                   protoimpl.UnknownFields
+	sizeCache                       protoimpl.SizeCache
 }
 
 func (x *ModelOverride) Reset() {
@@ -8041,6 +8062,13 @@ func (x *ModelOverride) GetBillingCacheReadPerMillion() float64 {
 func (x *ModelOverride) GetBillingMultiplier() float64 {
 	if x != nil && x.BillingMultiplier != nil {
 		return *x.BillingMultiplier
+	}
+	return 0
+}
+
+func (x *ModelOverride) GetBillingCacheRetentionPerMillion() float64 {
+	if x != nil && x.BillingCacheRetentionPerMillion != nil {
+		return *x.BillingCacheRetentionPerMillion
 	}
 	return 0
 }
@@ -10225,26 +10253,27 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"agent_name\x18\x10 \x01(\tR\tagentName\"S\n" +
 	"\x17ListUsageEventsResponse\x128\n" +
-	"\x06events\x18\x01 \x03(\v2 .agentfacade.admin.v1.UsageEventR\x06events\"\xec\x01\n" +
+	"\x06events\x18\x01 \x03(\v2 .agentfacade.admin.v1.UsageEventR\x06events\"\xe4\x01\n" +
 	"\x12UpstreamErrorGroup\x12\x1f\n" +
 	"\vupstream_id\x18\x01 \x01(\tR\n" +
 	"upstreamId\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\x12'\n" +
 	"\x0fupstream_status\x18\x03 \x01(\x05R\x0eupstreamStatus\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\x12\x12\n" +
-	"\x04kind\x18\x05 \x01(\tR\x04kind\x12\x14\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\x12\x14\n" +
 	"\x05count\x18\x06 \x01(\x03R\x05count\x12\x19\n" +
 	"\bfirst_ts\x18\a \x01(\x03R\afirstTs\x12\x17\n" +
-	"\alast_ts\x18\b \x01(\x03R\x06lastTs\"B\n" +
-	"\x16UpstreamErrorKindTotal\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\x03R\x05count\"I\n" +
+	"\alast_ts\x18\b \x01(\x03R\x06lastTsJ\x04\b\x05\x10\x06R\x04kind\"Y\n" +
+	"\x18UpstreamErrorStatusTotal\x12'\n" +
+	"\x0fupstream_status\x18\x01 \x01(\x05R\x0eupstreamStatus\x12\x14\n" +
+	"\x05count\x18\x02 \x01(\x03R\x05count\"a\n" +
 	"\x19ListUpstreamErrorsRequest\x12\x16\n" +
 	"\x06window\x18\x01 \x01(\tR\x06window\x12\x14\n" +
-	"\x05limit\x18\x02 \x01(\x05R\x05limit\"\xa5\x01\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x03 \x01(\x05R\x06offset\"\xd0\x01\n" +
 	"\x1aListUpstreamErrorsResponse\x12@\n" +
-	"\x06groups\x18\x01 \x03(\v2(.agentfacade.admin.v1.UpstreamErrorGroupR\x06groups\x12E\n" +
-	"\aby_kind\x18\x02 \x03(\v2,.agentfacade.admin.v1.UpstreamErrorKindTotalR\x06byKind\"\xbc\x05\n" +
+	"\x06groups\x18\x01 \x03(\v2(.agentfacade.admin.v1.UpstreamErrorGroupR\x06groups\x12\x14\n" +
+	"\x05total\x18\x03 \x01(\x03R\x05total\x12K\n" +
+	"\tby_status\x18\x04 \x03(\v2..agentfacade.admin.v1.UpstreamErrorStatusTotalR\bbyStatusJ\x04\b\x02\x10\x03R\aby_kind\"\xbc\x05\n" +
 	"\x0ePublishedModel\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x18\n" +
@@ -10329,7 +10358,7 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x05lines\x18\x02 \x03(\tR\x05lines\"4\n" +
 	"\x11ListModelsRequest\x12\x1f\n" +
 	"\vupstream_id\x18\x01 \x01(\tR\n" +
-	"upstreamId\"\xab\x03\n" +
+	"upstreamId\"\x8f\x04\n" +
 	"\fModelBilling\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x1a\n" +
 	"\bcurrency\x18\x02 \x01(\tR\bcurrency\x12/\n" +
@@ -10342,12 +10371,14 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"overridden\x18\n" +
 	" \x01(\bR\n" +
-	"overriddenB\x14\n" +
+	"overridden\x12B\n" +
+	"\x1bcache_retention_per_million\x18\v \x01(\x01H\x04R\x18cacheRetentionPerMillion\x88\x01\x01B\x14\n" +
 	"\x12_input_per_millionB\x15\n" +
 	"\x13_output_per_millionB\x19\n" +
 	"\x17_cache_read_per_millionB\n" +
 	"\n" +
-	"\b_credits\"\xf0\x02\n" +
+	"\b_creditsB\x1e\n" +
+	"\x1c_cache_retention_per_million\"\xf0\x02\n" +
 	"\fCatalogModel\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12%\n" +
@@ -10366,7 +10397,7 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x06models\x18\x01 \x03(\v2\".agentfacade.admin.v1.CatalogModelR\x06models\"$\n" +
 	"\n" +
 	"EffortList\x12\x16\n" +
-	"\x06levels\x18\x01 \x03(\tR\x06levels\"\xc5\a\n" +
+	"\x06levels\x18\x01 \x03(\tR\x06levels\"\xc0\b\n" +
 	"\rModelOverride\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12&\n" +
 	"\fdisplay_name\x18\x02 \x01(\tH\x00R\vdisplayName\x88\x01\x01\x12*\n" +
@@ -10383,7 +10414,8 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x1abilling_output_per_million\x18\r \x01(\x01H\n" +
 	"R\x17billingOutputPerMillion\x88\x01\x01\x12G\n" +
 	"\x1ebilling_cache_read_per_million\x18\x0e \x01(\x01H\vR\x1abillingCacheReadPerMillion\x88\x01\x01\x122\n" +
-	"\x12billing_multiplier\x18\x0f \x01(\x01H\fR\x11billingMultiplier\x88\x01\x01B\x0f\n" +
+	"\x12billing_multiplier\x18\x0f \x01(\x01H\fR\x11billingMultiplier\x88\x01\x01\x12Q\n" +
+	"#billing_cache_retention_per_million\x18\x10 \x01(\x01H\rR\x1fbillingCacheRetentionPerMillion\x88\x01\x01B\x0f\n" +
 	"\r_display_nameB\x11\n" +
 	"\x0f_context_windowB\x14\n" +
 	"\x12_max_output_tokensB\f\n" +
@@ -10399,7 +10431,8 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x1a_billing_input_per_millionB\x1d\n" +
 	"\x1b_billing_output_per_millionB!\n" +
 	"\x1f_billing_cache_read_per_millionB\x15\n" +
-	"\x13_billing_multiplierJ\x04\b\b\x10\t\"<\n" +
+	"\x13_billing_multiplierB&\n" +
+	"$_billing_cache_retention_per_millionJ\x04\b\b\x10\t\"<\n" +
 	"\x19ListModelOverridesRequest\x12\x1f\n" +
 	"\vplatform_id\x18\x01 \x01(\tR\n" +
 	"platformId\"_\n" +
@@ -10780,7 +10813,7 @@ var file_agentfacade_admin_v1_admin_proto_goTypes = []any{
 	(*UsageEvent)(nil),                    // 88: agentfacade.admin.v1.UsageEvent
 	(*ListUsageEventsResponse)(nil),       // 89: agentfacade.admin.v1.ListUsageEventsResponse
 	(*UpstreamErrorGroup)(nil),            // 90: agentfacade.admin.v1.UpstreamErrorGroup
-	(*UpstreamErrorKindTotal)(nil),        // 91: agentfacade.admin.v1.UpstreamErrorKindTotal
+	(*UpstreamErrorStatusTotal)(nil),      // 91: agentfacade.admin.v1.UpstreamErrorStatusTotal
 	(*ListUpstreamErrorsRequest)(nil),     // 92: agentfacade.admin.v1.ListUpstreamErrorsRequest
 	(*ListUpstreamErrorsResponse)(nil),    // 93: agentfacade.admin.v1.ListUpstreamErrorsResponse
 	(*PublishedModel)(nil),                // 94: agentfacade.admin.v1.PublishedModel
@@ -10887,7 +10920,7 @@ var file_agentfacade_admin_v1_admin_proto_depIdxs = []int32{
 	83,  // 52: agentfacade.admin.v1.UsageBucket.summary:type_name -> agentfacade.admin.v1.UsageSummary
 	88,  // 53: agentfacade.admin.v1.ListUsageEventsResponse.events:type_name -> agentfacade.admin.v1.UsageEvent
 	90,  // 54: agentfacade.admin.v1.ListUpstreamErrorsResponse.groups:type_name -> agentfacade.admin.v1.UpstreamErrorGroup
-	91,  // 55: agentfacade.admin.v1.ListUpstreamErrorsResponse.by_kind:type_name -> agentfacade.admin.v1.UpstreamErrorKindTotal
+	91,  // 55: agentfacade.admin.v1.ListUpstreamErrorsResponse.by_status:type_name -> agentfacade.admin.v1.UpstreamErrorStatusTotal
 	7,   // 56: agentfacade.admin.v1.PublishedModel.unpublished_reason:type_name -> agentfacade.admin.v1.UnpublishedReason
 	96,  // 57: agentfacade.admin.v1.PublishedModel.targets:type_name -> agentfacade.admin.v1.PublishedTarget
 	95,  // 58: agentfacade.admin.v1.PublishedModel.effective:type_name -> agentfacade.admin.v1.ModelMetadata

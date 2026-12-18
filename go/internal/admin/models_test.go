@@ -261,7 +261,7 @@ func TestAccountRecoveryAtMsThreeLevels(t *testing.T) {
 func TestPluginCatalogModelsBillingWiring(t *testing.T) {
 	svc := &service{deps: Server{Token: "test"}}
 	raw := json.RawMessage(`[
-		{"id":"m1","displayName":"M1","billing":{"mode":"token","currency":"CNY","inputPerMillion":1.5,"credits":0.5,"multipliers":[0.5]},"credits":0.5},
+		{"id":"m1","displayName":"M1","billing":{"mode":"token","currency":"CNY","inputPerMillion":1.5,"cacheRetentionPerMillion":0.75,"credits":0.5,"multipliers":[0.5]},"credits":0.5},
 		{"id":"m2","displayName":"M2"}
 	]`)
 	// The catalog face calls the plugin hook through deps.Plugins; a nil
@@ -280,6 +280,9 @@ func TestPluginCatalogModelsBillingWiring(t *testing.T) {
 	}
 	if m1.Billing.InputPerMillion == nil || *m1.Billing.InputPerMillion != 1.5 {
 		t.Fatalf("inputPerMillion 没接上：%+v", m1.Billing.InputPerMillion)
+	}
+	if m1.Billing.CacheRetentionPerMillion == nil || *m1.Billing.CacheRetentionPerMillion != 0.75 {
+		t.Fatalf("cacheRetentionPerMillion 没接上：%+v", m1.Billing.CacheRetentionPerMillion)
 	}
 	if m1.Billing.Credits == nil || *m1.Billing.Credits != 0.5 {
 		t.Fatalf("billing.credits 倍率没接上：%+v", m1.Billing.Credits)

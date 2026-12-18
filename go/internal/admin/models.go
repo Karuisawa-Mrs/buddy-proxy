@@ -110,15 +110,16 @@ type catalogModel struct {
 // billingShape is the loose billing carrier (TS ModelBilling): mode +
 // optional prices. Multipliers stay raw factors.
 type billingShape struct {
-	Mode                string
-	Currency            string
-	InputPerMillion     *float64
-	OutputPerMillion    *float64
-	CacheReadPerMillion *float64
-	Credits             *float64
-	Multipliers         []float64
-	Unknown             bool
-	Overridden          bool
+	Mode                     string
+	Currency                 string
+	InputPerMillion          *float64
+	OutputPerMillion         *float64
+	CacheReadPerMillion      *float64
+	CacheRetentionPerMillion *float64
+	Credits                  *float64
+	Multipliers              []float64
+	Unknown                  bool
+	Overridden               bool
 }
 
 // effectivePlatformCatalog computes the platform's model catalog in the
@@ -398,6 +399,10 @@ func billingFromTraits(t modelTraits) *billingShape {
 	b.InputPerMillion = num("inputPerMillion")
 	b.OutputPerMillion = num("outputPerMillion")
 	b.CacheReadPerMillion = num("cacheReadPerMillion")
+	b.CacheRetentionPerMillion = num("cacheRetentionPerMillion")
+	if b.CacheRetentionPerMillion == nil {
+		b.CacheRetentionPerMillion = num("cache_retention_per_million")
+	}
 	b.Credits = num("credits")
 	if arr, ok := raw["multipliers"].([]any); ok {
 		for _, e := range arr {
@@ -449,12 +454,6 @@ func readOverrideRow(id, data string) overrideFields {
 		}
 		return ""
 	}
-	num := func(key string) float64 {
-		if v, ok := raw[key].(float64); ok {
-			return v
-		}
-		return 0
-	}
 	has := func(key string) bool { _, ok := raw[key]; return ok }
 	if v := text("displayName"); v != "" {
 		out["displayName"] = v
@@ -490,29 +489,27 @@ func readOverrideRow(id, data string) overrideFields {
 	mode := text("billingMode")
 	if mode == "none" || mode == "token" || mode == "multiplier" {
 		out["billingMode"] = mode
-		currency := strings.ToUpper(text("billingCurrency"))
-		if currency == "CNY" || currency == "USD" {
-			out["billingCurrency"] = currency
-		}
-		if v := num("billingInputPerMillion"); has("billingInputPerMillion") {
-			out["billingInputPerMillion"] = v
-		}
-		if v := num("billingOutputPerMillion"); has("billingOutputPerMillion") {
-			out["billingOutputPerMillion"] = v
-		}
-		if v := num("billingCacheReadPerMillion"); has("billingCacheReadPerMillion") {
-			out["billingCacheReadPerMillion"] = v
-		}
-		if v := num("billingMultiplier"); has("billingMultiplier") {
-			out["billingMultiplier"] = v
+	}
+	currency := strings.ToUpper(text("billingCurrency"))
+	if currency == "CNY" || currency == "USD" || currency == "CREDITS" {
+		out["billingCurrency"] = currency
+	}
+	for _, key := range []string{
+		"billingInputPerMillion", "billingOutputPerMillion",
+		"billingCacheReadPerMillion", "billingCacheRetentionPerMillion",
+		"billingMultiplier",
+	} {
+		if v, ok := raw[key].(float64); ok {
+			out[key] = v
 		}
 	}
-	_ = mode
 	return cleanOverrideRow(out)
 }
 
-// cleanOverrideRow is TS cleanRow: blank displayName reads unwritten;
-// billing fields outside the chosen mode are dropped.
+// cleanOverrideRow is TS cleanRow, adjusted for the panel's new billing
+// contract: a person may fill multiplier, token prices, cache readings and
+// currency together, so every billing cell present is kept. A missing
+// billing_mode is inferred from the cells instead of dropping them.
 func cleanOverrideRow(row overrideFields) overrideFields {
 	out := overrideFields{"id": row["id"]}
 	if v, ok := row["displayName"].(string); ok && strings.TrimSpace(v) != "" {
@@ -523,22 +520,49 @@ func cleanOverrideRow(row overrideFields) overrideFields {
 			out[k] = v
 		}
 	}
-	if mode, ok := row["billingMode"].(string); ok {
+	mode, _ := row["billingMode"].(string)
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		mode = inferBillingMode(row)
+	}
+	if mode != "" {
 		out["billingMode"] = mode
-		switch mode {
-		case "token":
-			for _, k := range []string{"billingCurrency", "billingInputPerMillion", "billingOutputPerMillion", "billingCacheReadPerMillion"} {
-				if v, ok := row[k]; ok {
-					out[k] = v
-				}
-			}
-		case "multiplier":
-			if v, ok := row["billingMultiplier"]; ok {
-				out["billingMultiplier"] = v
-			}
+	}
+	if v, ok := row["billingCurrency"].(string); ok && strings.TrimSpace(v) != "" {
+		out["billingCurrency"] = strings.ToUpper(strings.TrimSpace(v))
+	}
+	for _, k := range []string{
+		"billingInputPerMillion", "billingOutputPerMillion",
+		"billingCacheReadPerMillion", "billingCacheRetentionPerMillion",
+		"billingMultiplier",
+	} {
+		if v, ok := row[k]; ok && v != nil {
+			out[k] = v
 		}
 	}
 	return out
+}
+
+// inferBillingMode is the no-mode fallback: token prices/currency/cache
+// retention say token billing; otherwise a multiplier says multiplier billing.
+func inferBillingMode(row overrideFields) string {
+	for _, k := range []string{
+		"billingCurrency", "billingInputPerMillion", "billingOutputPerMillion",
+		"billingCacheReadPerMillion", "billingCacheRetentionPerMillion",
+	} {
+		v, ok := row[k]
+		if !ok || v == nil {
+			continue
+		}
+		if s, isString := v.(string); isString && strings.TrimSpace(s) == "" {
+			continue
+		}
+		return "token"
+	}
+	if v, ok := row["billingMultiplier"]; ok && v != nil {
+		return "multiplier"
+	}
+	return ""
 }
 
 // writeOverrideRow is TS writeRow: only written fields, id on the column.
@@ -661,41 +685,48 @@ func catalogFromOverride(o overrideFields, id string) catalogModel {
 	return m
 }
 
-// billingFromOverrideFields is TS overrideBilling: no mode → no
-// override; none → none+overridden; multiplier → credits=multiplier;
-// token → currency + prices.
+// billingFromOverrideFields is the override-side billing shape. Missing
+// billing_mode is inferred (token cells first, then multiplier); explicit
+// mode is respected, including "none" = not charged. Every present cell is
+// carried, so simultaneous price and multiplier fields are not dropped.
 func billingFromOverrideFields(o overrideFields) *billingShape {
+	if o == nil {
+		return nil
+	}
 	mode, _ := o["billingMode"].(string)
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		mode = inferBillingMode(o)
+	}
 	if mode == "" {
 		return nil
 	}
-	b := &billingShape{Mode: mode, Overridden: true}
 	switch mode {
-	case "none":
-		return b
-	case "multiplier":
-		if v, ok := o["billingMultiplier"].(float64); ok {
-			f := v
-			b.Credits = &f
-		}
-		return b
-	case "token":
-		if c, ok := o["billingCurrency"].(string); ok {
-			b.Currency = strings.ToUpper(strings.TrimSpace(c))
-		}
-		num := func(key string) *float64 {
-			if v, ok := o[key].(float64); ok {
-				f := v
-				return &f
-			}
-			return nil
-		}
-		b.InputPerMillion = num("billingInputPerMillion")
-		b.OutputPerMillion = num("billingOutputPerMillion")
-		b.CacheReadPerMillion = num("billingCacheReadPerMillion")
-		return b
+	case "none", "token", "multiplier":
+	default:
+		return nil
 	}
-	return nil
+	b := &billingShape{Mode: mode, Overridden: true}
+	if c, ok := o["billingCurrency"].(string); ok {
+		b.Currency = strings.ToUpper(strings.TrimSpace(c))
+	}
+	num := func(key string) *float64 {
+		switch v := o[key].(type) {
+		case float64:
+			f := v
+			return &f
+		case int64:
+			f := float64(v)
+			return &f
+		}
+		return nil
+	}
+	b.InputPerMillion = num("billingInputPerMillion")
+	b.OutputPerMillion = num("billingOutputPerMillion")
+	b.CacheReadPerMillion = num("billingCacheReadPerMillion")
+	b.CacheRetentionPerMillion = num("billingCacheRetentionPerMillion")
+	b.Credits = num("billingMultiplier")
+	return b
 }
 
 // ── checkRow validation (model-overrides.ts) ──
@@ -758,11 +789,15 @@ func billingOverrideProblem(o overrideFields) string {
 	}
 	if cur, ok := o["billingCurrency"].(string); ok && cur != "" {
 		c := strings.ToUpper(strings.TrimSpace(cur))
-		if c != "CNY" && c != "USD" {
-			return fmt.Sprintf("billing currency is not CNY/USD: %s", cur)
+		if c != "CNY" && c != "USD" && c != "CREDITS" {
+			return fmt.Sprintf("billing currency is not CNY/USD/CREDITS: %s", cur)
 		}
 	}
-	for _, field := range []string{"billingInputPerMillion", "billingOutputPerMillion", "billingCacheReadPerMillion", "billingMultiplier"} {
+	for _, field := range []string{
+		"billingInputPerMillion", "billingOutputPerMillion",
+		"billingCacheReadPerMillion", "billingCacheRetentionPerMillion",
+		"billingMultiplier",
+	} {
 		if v, present := o[field]; present {
 			f, ok := v.(float64)
 			if !ok || f < 0 {
@@ -820,6 +855,9 @@ func overrideMessageToRow(msg *adminv1.ModelOverride) overrideFields {
 	if msg.BillingCacheReadPerMillion != nil {
 		row["billingCacheReadPerMillion"] = *msg.BillingCacheReadPerMillion
 	}
+	if msg.BillingCacheRetentionPerMillion != nil {
+		row["billingCacheRetentionPerMillion"] = *msg.BillingCacheRetentionPerMillion
+	}
 	if msg.BillingMultiplier != nil {
 		row["billingMultiplier"] = *msg.BillingMultiplier
 	}
@@ -868,6 +906,9 @@ func overrideRowToMessage(row overrideFields) *adminv1.ModelOverride {
 	if v, ok := row["billingCacheReadPerMillion"].(float64); ok {
 		out.BillingCacheReadPerMillion = &v
 	}
+	if v, ok := row["billingCacheRetentionPerMillion"].(float64); ok {
+		out.BillingCacheRetentionPerMillion = &v
+	}
 	if v, ok := row["billingMultiplier"].(float64); ok {
 		out.BillingMultiplier = &v
 	}
@@ -891,10 +932,34 @@ func billingToProto(b *billingShape) *adminv1.ModelBilling {
 	if b.CacheReadPerMillion != nil {
 		out.CacheReadPerMillion = b.CacheReadPerMillion
 	}
+	if b.CacheRetentionPerMillion != nil {
+		out.CacheRetentionPerMillion = b.CacheRetentionPerMillion
+	}
 	if b.Credits != nil {
 		out.Credits = b.Credits
 	}
 	return out
+}
+
+// billingFromProto converts the wire billing shape back to the internal one.
+// Exists so every field (including the cache-retention cell) survives a
+// proto round trip instead of only surviving proto generation.
+func billingFromProto(p *adminv1.ModelBilling) *billingShape {
+	if p == nil {
+		return nil
+	}
+	return &billingShape{
+		Mode:                     p.GetMode(),
+		Currency:                 p.GetCurrency(),
+		InputPerMillion:          p.InputPerMillion,
+		OutputPerMillion:         p.OutputPerMillion,
+		CacheReadPerMillion:      p.CacheReadPerMillion,
+		CacheRetentionPerMillion: p.CacheRetentionPerMillion,
+		Credits:                  p.Credits,
+		Multipliers:              append([]float64(nil), p.GetMultipliers()...),
+		Unknown:                  p.GetUnknown(),
+		Overridden:               p.GetOverridden(),
+	}
 }
 
 // ── platform availability (blockers reduced) ──

@@ -302,7 +302,11 @@ func (s *service) GetUsageSummary(
 	for _, e := range events {
 		addToTotals(total, e)
 		addToTotals(get(upstreams, e.UpstreamID), e)
-		addToTotals(get(models, e.UpstreamModel), e)
+		provider := e.UpstreamID
+		if provider == "" {
+			provider = e.UpstreamModel
+		}
+		addToTotals(get(models, provider+"/"+e.UpstreamModel), e)
 		addToTotals(get(days, e.Day), e)
 		addToTotals(get(agents, e.Agent), e)
 		sessionKey := e.SessionID
@@ -428,31 +432,58 @@ const (
 	upstreamErrorLimitMax     = 200
 )
 
-// upstreamErrorKindOf is TS upstreamErrorKind (failure.ts:306).
-func upstreamErrorKindOf(status int64, message string) string {
-	if status == 403 {
-		text := strings.ToLower(message)
-		for _, marker := range []string{"regionerror", "not available in your country"} {
-			if strings.Contains(text, marker) {
-				return "region"
-			}
+// mergeUpstreamErrorRows normalizes raw messages and merges rows that differ
+// only by a normalized message. The store does this before returning, but
+// fake stores and future re-aggregation paths may hand raw rows in; merging
+// here keeps total/by_status honest either way.
+func mergeUpstreamErrorRows(rows []store.UpstreamErrorGroupRow) []store.UpstreamErrorGroupRow {
+	type groupKey struct {
+		upstreamID string
+		model      string
+		status     int64
+		message    string
+	}
+	merged := map[groupKey]store.UpstreamErrorGroupRow{}
+	for _, row := range rows {
+		row.Message = store.NormalizeUpstreamErrorMessage(row.Message)
+		key := groupKey{
+			upstreamID: row.UpstreamID, model: row.Model,
+			status: row.UpstreamStatus, message: row.Message,
 		}
-		return "credential"
+		if existing, ok := merged[key]; ok {
+			existing.Count += row.Count
+			if row.FirstTs < existing.FirstTs {
+				existing.FirstTs = row.FirstTs
+			}
+			if row.LastTs > existing.LastTs {
+				existing.LastTs = row.LastTs
+			}
+			merged[key] = existing
+			continue
+		}
+		merged[key] = row
 	}
-	switch {
-	case status == 401:
-		return "credential"
-	case status == 402:
-		return "no-balance"
-	case status == 429:
-		return "rate-limit"
-	case status == 408:
-		return "timeout"
-	case status >= 500:
-		return "server"
-	default:
-		return "request"
+	out := make([]store.UpstreamErrorGroupRow, 0, len(merged))
+	for _, row := range merged {
+		out = append(out, row)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		if a.UpstreamStatus != b.UpstreamStatus {
+			return a.UpstreamStatus < b.UpstreamStatus
+		}
+		if a.UpstreamID != b.UpstreamID {
+			return a.UpstreamID < b.UpstreamID
+		}
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		return a.Message < b.Message
+	})
+	return out
 }
 
 func (s *service) ListUpstreamErrors(
@@ -463,6 +494,11 @@ func (s *service) ListUpstreamErrors(
 	if st == nil {
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin: usage face not wired"))
 	}
+	offset := int64(req.Msg.GetOffset())
+	if offset < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			errors.New("offset must be >= 0"))
+	}
 	limit := int64(req.Msg.GetLimit())
 	if limit <= 0 {
 		limit = upstreamErrorLimitDefault
@@ -471,32 +507,49 @@ func (s *service) ListUpstreamErrors(
 		limit = upstreamErrorLimitMax
 	}
 	since := windowSinceMs(req.Msg.GetWindow())
-	rows, err := st.ListUpstreamErrorGroups(ctx, since, limit)
+	// 0 = all groups: total/by_status cover the whole window, pagination is
+	// applied only after aggregation.
+	rows, err := st.ListUpstreamErrorGroups(ctx, since, 0)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	all := mergeUpstreamErrorRows(rows)
+	total := int64(len(all))
+
+	statusCounts := map[int64]int64{}
+	for _, r := range all {
+		statusCounts[r.UpstreamStatus] += r.Count
+	}
+	byStatus := make([]*adminv1.UpstreamErrorStatusTotal, 0, len(statusCounts))
+	for status, count := range statusCounts {
+		byStatus = append(byStatus, &adminv1.UpstreamErrorStatusTotal{
+			UpstreamStatus: int32(status), Count: count,
+		})
+	}
+	sort.Slice(byStatus, func(i, j int) bool {
+		if byStatus[i].Count != byStatus[j].Count {
+			return byStatus[i].Count > byStatus[j].Count
+		}
+		return byStatus[i].UpstreamStatus < byStatus[j].UpstreamStatus
+	})
+
+	start := int(offset)
+	if start > len(all) {
+		start = len(all)
+	}
+	end := start + int(limit)
+	if end > len(all) {
+		end = len(all)
+	}
 	groups := []*adminv1.UpstreamErrorGroup{}
-	counts := map[string]int64{}
-	for _, r := range rows {
-		kind := upstreamErrorKindOf(r.UpstreamStatus, r.Message)
+	for _, r := range all[start:end] {
 		groups = append(groups, &adminv1.UpstreamErrorGroup{
 			UpstreamId: r.UpstreamID, Model: r.Model,
 			UpstreamStatus: int32(r.UpstreamStatus), Message: r.Message,
-			Kind: kind, Count: r.Count, FirstTs: r.FirstTs, LastTs: r.LastTs,
+			Count: r.Count, FirstTs: r.FirstTs, LastTs: r.LastTs,
 		})
-		counts[kind] += r.Count
 	}
-	byKind := []*adminv1.UpstreamErrorKindTotal{}
-	for kind, count := range counts {
-		byKind = append(byKind, &adminv1.UpstreamErrorKindTotal{Kind: kind, Count: count})
-	}
-	sort.Slice(byKind, func(i, j int) bool {
-		if byKind[i].Count != byKind[j].Count {
-			return byKind[i].Count > byKind[j].Count
-		}
-		return byKind[i].Kind < byKind[j].Kind
-	})
 	return connect.NewResponse(&adminv1.ListUpstreamErrorsResponse{
-		Groups: groups, ByKind: byKind,
+		Groups: groups, Total: total, ByStatus: byStatus,
 	}), nil
 }

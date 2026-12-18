@@ -167,53 +167,11 @@ func traitsFor(traits map[string]modelTraits, model string) modelTraits {
 	return nil
 }
 
+// overrideBillingOf keeps the aggregate-catalog seam on the same billing
+// conversion as the override surface: inferred modes and every price cell
+// (including cache retention) must agree between the two reads.
 func overrideBillingOf(o overrideFields) *billingShape {
-	if o == nil {
-		return nil
-	}
-	mode, _ := o["billingMode"].(string)
-	switch mode {
-	case "none":
-		// A person stated the model is not charged: non-nil override blocks
-		// the upstream traits billing (costOf emits nothing for non-token).
-		return &billingShape{Mode: "none", Overridden: true}
-	case "multiplier":
-		b := &billingShape{Mode: "multiplier", Overridden: true}
-		switch v := o["billingMultiplier"].(type) {
-		case float64:
-			f := v
-			b.Credits = &f
-		case int64:
-			f := float64(v)
-			b.Credits = &f
-		}
-		return b
-	case "token":
-	default:
-		// mode undefined: no override, fall back to upstream traits billing.
-		return nil
-	}
-	num := func(k string) *float64 {
-		switch v := o[k].(type) {
-		case float64:
-			return &v
-		case int64:
-			f := float64(v)
-			return &f
-		}
-		return nil
-	}
-	b := &billingShape{
-		Mode:                "token",
-		Overridden:          true,
-		InputPerMillion:     num("billingInputPerMillion"),
-		OutputPerMillion:    num("billingOutputPerMillion"),
-		CacheReadPerMillion: num("billingCacheReadPerMillion"),
-	}
-	if v, ok := o["billingCurrency"].(string); ok {
-		b.Currency = v
-	}
-	return b
+	return billingFromOverrideFields(o)
 }
 
 // costMapOf is TS costOf(billing): only token-priced billing with an explicit
