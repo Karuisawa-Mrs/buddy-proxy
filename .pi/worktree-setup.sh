@@ -44,7 +44,10 @@ install_one web
 # 构建产物目录先建出来。子代理的沙箱只能授权**已经存在**的路径：写范围里写了
 # `web/.gen` 而它不存在时，那条授权被跳过（Landlock 授权的是 inode），于是第一次
 # 构建就死在 `EACCES: /…/web/.gen`。空目录先摆好，授权就落得下来。
-mkdir -p web/.gen web/.tanstack web/dist .e2e/tmp .e2e/logs .e2e/results
+mkdir -p web/.gen web/.tanstack web/dist .e2e/tmp .e2e/logs .e2e/results ts-server/.e2e/tmp ts-server/.e2e/logs ts-server/.e2e/results
+# 面板 e2e 的 tsconfig 与构建都要这份路由树生成物；它被 gitignore，新工作树里
+# 不存在，沙箱里再生成又会被写范围判成未授权路径。趁 preExec 先生成好。
+( cd web && pnpm run routes:gen ) >/dev/null
 
 # pnpm 的 verify-deps-before-run：依赖树与 lockfile 一旦对不上，任何 `mise run`
 # 都会先自己 install 一次。沙箱里 store 不可写、网络被切，那一步不报错、只挂住
