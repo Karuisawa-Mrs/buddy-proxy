@@ -164,10 +164,9 @@ host.crypto.randomBytes(n) -> base64url（n 字节）
 - 宿主只提供第 3 节列出的原语；插件不要依赖 moejs/Node 的其他全局对象或模块。
 - `quotaProbe` 视图目前只解析第一个非空 `balance` / `tokenPlan`，更复杂的多视图
   合并需要宿主继续扩展。
-- 火山方舟插件（`plugins/volcengine-ark`）的以下行为只按离线文档与 SDK 对拍实现，
-  尚未用真实账号在线核实：粘贴的 base64 授权码内部结构（按 JSON / query /
-  `code#state` 三种形态尝试解析）、控制面 `GetAFPUsage` / `GetCodingPlanUsage`
-  真实响应字段、AK/SK 的额度控制面签名在真实账号上的行为、数据面 `/responses`
-  尚未接线（只实现 `/chat/completions`）。
+- 火山方舟插件（`plugins/volcengine-ark`）只提供控制面 AK/SK 签名额度查询
+  （`GetAFPUsage` / `GetCodingPlanUsage`），不导出 `loginFlow` / `credential`；
+  数据面推理走开放平台通用 OpenAI 兼容转发（平台行 Base URL + 推理 API Key）。
+  控制面真实响应字段与签名仍待真实账号在线复核。
 - 登录会话的持久化与并发隔离已由 `loginId` + `ticket` 契约覆盖；旧插件若仍使用
   账号级单键 pending，只会在并发登录时互相覆盖，需要自行升级。
