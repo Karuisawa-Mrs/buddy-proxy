@@ -88,9 +88,9 @@ test('刷新模型目录：按一下真的去上游拉，条数与具体 id 都�
 
     const row = rowOf(screen, label);
     await expect(row).toBeVisible();
-    // 还没拉过：条数是 0，时刻说「没拉过」（不是 1970）。
-    await expect(row).toContainText('模型目录：0 个模型');
-    await expect(row).toContainText('上次拉取：没拉过');
+    // 还没拉过：条数是 0，更新时间用占位横线（不是 1970，也不是「没拉过」）。
+    await expect(row).toContainText('0 个模型');
+    await expect(row).toContainText('更新时间：—');
 
     // 按一下「刷新模型目录」。
     await row.getByRole('button', { name: '刷新模型目录' }).click();
@@ -98,9 +98,9 @@ test('刷新模型目录：按一下真的去上游拉，条数与具体 id 都�
     // 面板自己按拉回来的条数说这一句（答复里的 models）。
     await expect(row).toContainText(`刷新：已刷新，${ids.length} 个模型`);
     // 平台那一行的目录也跟着变成同一个数（这颗数据来自服务端，面板不自己留）。
-    await expect(row).toContainText(`模型目录：${ids.length} 个模型`);
-    // 时刻不再是「没拉过」：这一次真的拉到了。
-    await expect(row).not.toContainText('上次拉取：没拉过');
+    await expect(row).toContainText(`${ids.length} 个模型`);
+    // 更新时间不再是占位横线：这一次真的拉到了。
+    await expect(row).not.toContainText('更新时间：—');
 
     // 假上游收到的就是一次 /v1/models，带的是账号上那把 key。
     const calls = upstream.hits.filter((hit) => hit.path === '/v1/models');
@@ -109,7 +109,7 @@ test('刷新模型目录：按一下真的去上游拉，条数与具体 id 都�
     expect(calls[0]?.authorization).toContain(ACCOUNT_KEY);
 
     // 目录里的东西真的到了面板上：自定义模型那个弹窗里摆着这一份。
-    await row.getByRole('button', { name: '自定义模型' }).click();
+    await row.getByRole('button', { name: new RegExp(`${ids.length} 个模型`) }).click();
     const dialog = screen.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText(`共 ${ids.length} 个模型`)).toBeVisible();
