@@ -66,8 +66,8 @@ func TestForwardNonStream(t *testing.T) {
 		}
 		// What the upstream received should be a chat request for model m
 		// carrying the user text, at the dialect default path.
-		if fake.path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions", fake.path)
+		if fake.path != "/chat/completions" {
+			t.Fatalf("upstream path = %q, want /chat/completions", fake.path)
 		}
 		if fake.contentType != "application/json" {
 			t.Fatalf("upstream Content-Type = %q, want application/json", fake.contentType)
@@ -385,14 +385,17 @@ func eventKinds(events []ir.Event) []ir.EventKind {
 
 func kindsOf(events []ir.Event) []ir.EventKind { return eventKinds(events) }
 
-// TestTargetURLVersionFold pins the /v1 (and gemini /v1beta) fold in
-// targetURL: a platform row whose base already ends in the dialect's version
-// segment must not get it twice (e.g. base .../openai/v1 + responses ->
-// .../openai/v1/responses, never .../openai/v1/v1/responses). An explicit
-// Upstream.Path is NOT folded (caller override semantics unchanged).
-func TestTargetURLVersionFold(t *testing.T) {
+// TestTargetURLBasePlusPath pins the gateway's base_url rule: append the
+// dialect path verbatim, never guess /v1 or fold an existing version/endpoint
+// segment. OpenAI chat is {base}/chat/completions, Responses is
+// {base}/responses, Anthropic is {base}/v1/messages, Gemini is
+// {base}/v1beta/models/{model}:generateContent. An explicit Upstream.Path is
+// appended verbatim as the caller's override.
+func TestTargetURLBasePlusPath(t *testing.T) {
 	const responsesRespBody = `{"id":"resp_1","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"好"}]}` + `],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`
 	const geminiRespBody = `{"candidates":[{"content":{"role":"model","parts":[{"text":"好"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}`
+	const anthropicRespBody = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"好"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+	const anthropicReqBody = `{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
 
 	cases := []struct {
 		name       string
@@ -406,7 +409,7 @@ func TestTargetURLVersionFold(t *testing.T) {
 		wantPath   string
 	}{
 		{
-			name:       "responses: base ends /v1 folds to single /v1",
+			name:       "responses: base with /v1 appends /responses directly",
 			baseSuffix: "/openai/v1",
 			client:     dialect.DialectResponses,
 			upstream:   Upstream{Dialect: dialect.DialectResponses},
@@ -415,25 +418,25 @@ func TestTargetURLVersionFold(t *testing.T) {
 			wantPath:   "/openai/v1/responses",
 		},
 		{
-			name:       "responses: base ends full /v1/responses does not double",
+			name:       "responses: complete endpoint base still appends /responses",
 			baseSuffix: "/v1/responses",
 			client:     dialect.DialectResponses,
 			upstream:   Upstream{Dialect: dialect.DialectResponses},
 			body:       []byte(`{"model":"m","input":"你好"}`),
 			respBody:   responsesRespBody,
-			wantPath:   "/v1/responses",
+			wantPath:   "/v1/responses/responses",
 		},
 		{
-			name:       "chat: base ends full /v1/chat/completions does not double",
+			name:       "chat: complete endpoint base still appends /chat/completions",
 			baseSuffix: "/v1/chat/completions",
 			client:     dialect.DialectChat,
 			upstream:   Upstream{Dialect: dialect.DialectChat},
 			body:       []byte(chatReqBody),
 			respBody:   chatRespBody,
-			wantPath:   "/v1/chat/completions",
+			wantPath:   "/v1/chat/completions/chat/completions",
 		},
 		{
-			name:       "chat: base ends /v1 folds to single /v1",
+			name:       "chat: base with /v1 appends /chat/completions directly",
 			baseSuffix: "/v1",
 			client:     dialect.DialectChat,
 			upstream:   Upstream{Dialect: dialect.DialectChat},
@@ -442,26 +445,71 @@ func TestTargetURLVersionFold(t *testing.T) {
 			wantPath:   "/v1/chat/completions",
 		},
 		{
-			name:       "responses: base without /v1 appends /v1 as before",
+			name:       "responses: base without /v1 does not invent /v1",
 			baseSuffix: "",
 			client:     dialect.DialectResponses,
 			upstream:   Upstream{Dialect: dialect.DialectResponses},
 			body:       []byte(`{"model":"m","input":"你好"}`),
 			respBody:   responsesRespBody,
-			wantPath:   "/v1/responses",
+			wantPath:   "/responses",
 		},
 		{
-			name:       "gemini: base ends /v1beta folds to single /v1beta",
+			name:       "chat: base without /v1 does not invent /v1",
+			baseSuffix: "",
+			client:     dialect.DialectChat,
+			upstream:   Upstream{Dialect: dialect.DialectChat},
+			body:       []byte(chatReqBody),
+			respBody:   chatRespBody,
+			wantPath:   "/chat/completions",
+		},
+		{
+			name:       "chat: Volcengine Ark plan base appends chat endpoint directly",
+			baseSuffix: "/api/plan/v3",
+			client:     dialect.DialectChat,
+			upstream:   Upstream{Dialect: dialect.DialectChat},
+			body:       []byte(chatReqBody),
+			respBody:   chatRespBody,
+			wantPath:   "/api/plan/v3/chat/completions",
+		},
+		{
+			name:       "responses: Volcengine Ark plan base appends responses endpoint directly",
+			baseSuffix: "/api/plan/v3",
+			client:     dialect.DialectResponses,
+			upstream:   Upstream{Dialect: dialect.DialectResponses},
+			body:       []byte(`{"model":"m","input":"你好"}`),
+			respBody:   responsesRespBody,
+			wantPath:   "/api/plan/v3/responses",
+		},
+		{
+			name:       "anthropic: base without /v1 appends /v1/messages",
+			baseSuffix: "/anthropic",
+			client:     dialect.DialectAnthropic,
+			upstream:   Upstream{Dialect: dialect.DialectAnthropic},
+			body:       []byte(anthropicReqBody),
+			respBody:   anthropicRespBody,
+			wantPath:   "/anthropic/v1/messages",
+		},
+		{
+			name:       "anthropic: base with /v1 still appends /v1/messages",
+			baseSuffix: "/anthropic/v1",
+			client:     dialect.DialectAnthropic,
+			upstream:   Upstream{Dialect: dialect.DialectAnthropic},
+			body:       []byte(anthropicReqBody),
+			respBody:   anthropicRespBody,
+			wantPath:   "/anthropic/v1/v1/messages",
+		},
+		{
+			name:       "gemini: base with /v1beta appends the full path directly",
 			baseSuffix: "/v1beta",
 			client:     dialect.DialectChat,
 			upstream:   Upstream{Dialect: dialect.DialectGemini},
 			ctxModel:   "gemini-m",
 			body:       []byte(chatReqBody),
 			respBody:   geminiRespBody,
-			wantPath:   "/v1beta/models/gemini-m:generateContent",
+			wantPath:   "/v1beta/v1beta/models/gemini-m:generateContent",
 		},
 		{
-			name:       "explicit Path is not folded",
+			name:       "explicit Path is appended verbatim",
 			baseSuffix: "/v1",
 			client:     dialect.DialectResponses,
 			upstream:   Upstream{Dialect: dialect.DialectResponses, Path: "/v1/responses"},
@@ -470,7 +518,7 @@ func TestTargetURLVersionFold(t *testing.T) {
 			wantPath:   "/v1/v1/responses",
 		},
 		{
-			name:       "trailing slash on base still folds once",
+			name:       "trailing slash on base is trimmed before appending",
 			baseSuffix: "/openai/v1",
 			baseTrail:  "/",
 			client:     dialect.DialectResponses,

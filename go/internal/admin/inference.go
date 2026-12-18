@@ -10,7 +10,7 @@ package admin
 //     plugin and never get hand-rolled here;
 //   - open platforms go through pipeline Forward with the platform dialect
 //     and base_url (the same request construction/targetURL logic real
-//     traffic uses, including complete-endpoint-base folding).
+//     traffic uses: base URL plus dialect path appended verbatim).
 //
 // The credential id must resolve to an inference credential of that account
 // (Credential.inference); a non-inference slot, a missing credential, an
@@ -20,6 +20,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -111,12 +112,17 @@ func (s *service) testAccountInference(ctx context.Context, credentialID, model,
 		durationMs = 1
 	}
 	if perr != nil {
-		detail := scrubCredentialText(perr.Error(), values)
-		if res.Status > 0 &&
-			!strings.Contains(detail, fmt.Sprintf("status=%d", res.Status)) &&
-			!strings.Contains(detail, fmt.Sprintf("status %d", res.Status)) {
-			detail = fmt.Sprintf("HTTP %d: %s", res.Status, detail)
+		detail := perr.Error()
+		var ue *pipeline.UpstreamError
+		if errors.As(perr, &ue) {
+			detail = string(ue.Body)
+			if strings.TrimSpace(detail) == "" {
+				detail = fmt.Sprintf("HTTP %d", ue.Status)
+			}
+		} else if strings.TrimSpace(detail) == "" && res.Status > 0 {
+			detail = fmt.Sprintf("HTTP %d", res.Status)
 		}
+		detail = scrubCredentialText(detail, values)
 		return &adminv1.TestAccountInferenceResponse{
 			Ok: false, Message: detail,
 			Model: model, DurationMs: durationMs, CheckedAt: time.Now().UnixMilli(),

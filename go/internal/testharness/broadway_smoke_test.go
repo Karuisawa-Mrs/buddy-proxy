@@ -192,8 +192,8 @@ func TestSmokeChatNonStreamForward(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("upstream got %d requests, want 1", len(reqs))
 	}
-	if reqs[0].Path != "/v1/chat/completions" {
-		t.Fatalf("upstream path = %q, want /v1/chat/completions", reqs[0].Path)
+	if reqs[0].Path != "/chat/completions" {
+		t.Fatalf("upstream path = %q, want /chat/completions", reqs[0].Path)
 	}
 	if !strings.Contains(reqs[0].Body, "你好") {
 		t.Fatalf("upstream body = %s, want user text forwarded", reqs[0].Body)

@@ -184,8 +184,8 @@ func TestChatNonStreamForward(t *testing.T) {
 	if ct := header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", ct)
 	}
-	if fake.path != "/v1/chat/completions" {
-		t.Fatalf("upstream path = %q, want /v1/chat/completions", fake.path)
+	if fake.path != "/chat/completions" {
+		t.Fatalf("upstream path = %q, want /chat/completions", fake.path)
 	}
 	if !strings.Contains(string(fake.bodyBytes), "你好") {
 		t.Fatalf("upstream body = %s, want user text forwarded", fake.bodyBytes)
@@ -477,8 +477,8 @@ func TestFamilyOpenAIChat(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("POST /openai/v1/chat/completions = %d, want 200 (body %s)", status, body)
 	}
-	if fake.path != "/v1/chat/completions" {
-		t.Fatalf("upstream path = %q, want /v1/chat/completions", fake.path)
+	if fake.path != "/chat/completions" {
+		t.Fatalf("upstream path = %q, want /chat/completions", fake.path)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -496,8 +496,8 @@ func TestFamilyOpenAIResponses(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("POST /openai/v1/responses = %d, want 200 (body %s)", status, body)
 	}
-	if fake.path != "/v1/responses" {
-		t.Fatalf("upstream path = %q, want /v1/responses", fake.path)
+	if fake.path != "/responses" {
+		t.Fatalf("upstream path = %q, want /responses", fake.path)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -791,8 +791,8 @@ export async function quotaProbe(accountRef) {
 	if !strings.Contains(string(body), "direct-ok") {
 		t.Fatalf("reply = %s, want the direct path's text", body)
 	}
-	if gotPath != "/v1/responses" {
-		t.Fatalf("upstream path = %q, want /v1/responses", gotPath)
+	if gotPath != "/responses" {
+		t.Fatalf("upstream path = %q, want /responses", gotPath)
 	}
 	if gotAuth != "Bearer "+directKey {
 		t.Fatalf("upstream Authorization = %q, want the account's stored inference key (direct path)", gotAuth)

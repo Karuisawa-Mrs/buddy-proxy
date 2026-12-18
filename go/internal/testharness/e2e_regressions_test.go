@@ -259,8 +259,8 @@ func TestE2EResponsesSSELifecycle(t *testing.T) {
 	}
 	if n := len(up.Requests()); n != 1 {
 		t.Fatalf("fake upstream got %d requests, want 1", n)
-	} else if up.Requests()[0].Path != "/v1/responses" {
-		t.Fatalf("upstream path = %q, want /v1/responses", up.Requests()[0].Path)
+	} else if up.Requests()[0].Path != "/responses" {
+		t.Fatalf("upstream path = %q, want /responses", up.Requests()[0].Path)
 	}
 
 	frames := e2eParseSSE(t, string(body))
@@ -389,8 +389,8 @@ func TestE2EResponsesRequestContentArray(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("fake upstream got %d requests, want 1", len(reqs))
 	}
-	if reqs[0].Path != "/v1/responses" {
-		t.Fatalf("upstream path = %q, want /v1/responses", reqs[0].Path)
+	if reqs[0].Path != "/responses" {
+		t.Fatalf("upstream path = %q, want /responses", reqs[0].Path)
 	}
 	var sent map[string]any
 	if err := json.Unmarshal([]byte(reqs[0].Body), &sent); err != nil {
@@ -838,10 +838,10 @@ func TestE2EHealthAuthSwitches(t *testing.T) {
 	}
 }
 
-// ── 7) targetURL 版本段折叠 ─────────────────────────────────────────────────
+// ── 7) targetURL base + 路径直接拼接 ─────────────────────────────────────────
 
-func TestE2ETargetURLVersionFold(t *testing.T) {
-	t.Run("responses base ends /openai/v1 folds to single /v1", func(t *testing.T) {
+func TestE2ETargetURLBasePlusPath(t *testing.T) {
+	t.Run("responses base ends /openai/v1 appends /responses directly", func(t *testing.T) {
 		up := e2eResponsesFake(t)
 		dataDir := t.TempDir()
 		e2eSeedPlatforms(t, dataDir, []e2ePlatform{
@@ -858,11 +858,11 @@ func TestE2ETargetURLVersionFold(t *testing.T) {
 			t.Fatalf("fake upstream got %d requests, want 1", len(reqs))
 		}
 		if reqs[0].Path != "/openai/v1/responses" {
-			t.Fatalf("upstream path = %q, want /openai/v1/responses (version segment folded once)", reqs[0].Path)
+			t.Fatalf("upstream path = %q, want /openai/v1/responses (appended directly)", reqs[0].Path)
 		}
 	})
 
-	t.Run("chat base ends /v1 folds to single /v1", func(t *testing.T) {
+	t.Run("chat base ends /v1 appends /chat/completions directly", func(t *testing.T) {
 		up := e2eChatFake(t, "chat-ok", "m")
 		dataDir := t.TempDir()
 		e2eSeedPlatforms(t, dataDir, []e2ePlatform{
@@ -879,7 +879,7 @@ func TestE2ETargetURLVersionFold(t *testing.T) {
 			t.Fatalf("fake upstream got %d requests, want 1", len(reqs))
 		}
 		if reqs[0].Path != "/v1/chat/completions" {
-			t.Fatalf("upstream path = %q, want /v1/chat/completions (version segment folded once)", reqs[0].Path)
+			t.Fatalf("upstream path = %q, want /v1/chat/completions (appended directly)", reqs[0].Path)
 		}
 	})
 }

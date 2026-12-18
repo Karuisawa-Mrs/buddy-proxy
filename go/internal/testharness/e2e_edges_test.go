@@ -117,13 +117,13 @@ export async function benefits(accountRef) {
 	}
 }
 
-// ── 2) gemini / anthropic 版本段折叠（真二进制 + 平台行 base） ───────────────
+// ── 2) gemini / anthropic base + 路径直接拼接（真二进制 + 平台行 base） ─────────
 
-func TestE2ETargetURLVersionFoldGeminiAnthropic(t *testing.T) {
+func TestE2ETargetURLBasePlusPathGeminiAnthropic(t *testing.T) {
 	const geminiRespBody = `{"candidates":[{"content":{"role":"model","parts":[{"text":"gem-ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}`
 	const anthRespBody = `{"id":"msg_1","type":"message","role":"assistant","model":"anth-m","content":[{"type":"text","text":"anth-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`
 
-	t.Run("gemini base ends /v1beta folds to single /v1beta", func(t *testing.T) {
+	t.Run("gemini base ends /v1beta appends the full path directly", func(t *testing.T) {
 		up := fakeupstream.StartWithHandler(t, func(req fakeupstream.CapturedRequest) *fakeupstream.Response {
 			return &fakeupstream.Response{Status: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: geminiRespBody}
 		})
@@ -145,7 +145,7 @@ func TestE2ETargetURLVersionFoldGeminiAnthropic(t *testing.T) {
 		if len(reqs) != 1 {
 			t.Fatalf("fake upstream got %d requests, want 1", len(reqs))
 		}
-		if d := cmp.Diff("/v1beta/models/gemini-m:generateContent", reqs[0].Path); d != "" {
+		if d := cmp.Diff("/v1beta/v1beta/models/gemini-m:generateContent", reqs[0].Path); d != "" {
 			t.Fatalf("gemini upstream path mismatch (-want +got):\n%s", d)
 		}
 		if d := cmp.Diff("Bearer "+e2eCredToken, e2eHeader(reqs[0].Headers, "Authorization")); d != "" {
@@ -158,9 +158,9 @@ func TestE2ETargetURLVersionFoldGeminiAnthropic(t *testing.T) {
 		baseSuffix string
 		wantPath   string
 	}{
-		{name: "base ends /v1 folds to single /v1/messages", baseSuffix: "/v1", wantPath: "/v1/messages"},
-		{name: "base without version appends /v1/messages once", baseSuffix: "", wantPath: "/v1/messages"},
-		{name: "base ends /v1/messages does not double", baseSuffix: "/v1/messages", wantPath: "/v1/messages"},
+		{name: "base ends /v1 still appends /v1/messages", baseSuffix: "/v1", wantPath: "/v1/v1/messages"},
+		{name: "base without version appends /v1/messages", baseSuffix: "", wantPath: "/v1/messages"},
+		{name: "base ends /v1/messages still appends /v1/messages", baseSuffix: "/v1/messages", wantPath: "/v1/messages/v1/messages"},
 	}
 	for _, tc := range anthropicCases {
 		t.Run(tc.name, func(t *testing.T) {

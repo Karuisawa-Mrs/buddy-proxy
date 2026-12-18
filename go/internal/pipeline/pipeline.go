@@ -136,23 +136,25 @@ func (e *UpstreamError) Error() string {
 // configured). The http layer maps it to 502.
 var errNoUpstream = fmt.Errorf("pipeline: no upstream base configured (FACADE_UPSTREAM_BASE unset)")
 
-// upstreamPath is the default request path per dialect. Chat and responses
-// hang off /v1; anthropic is /v1/messages; gemini is the generateContent
-// endpoint whose model segment rides in the PATH (the gemini codec does
-// not carry it in ir.Model for the wire path — its decoder reads
-// body["model"] only, and the model still travels in the body where the
+// upstreamPath is the default request path per dialect. OpenAI chat and
+// Responses open platforms send {base}/chat/completions and {base}/responses:
+// their base URL already carries the dialect's own path/version segment
+// (e.g. https://api.openai.com/v1 or Volcengine Ark .../api/plan/v3), so the
+// gateway must not invent an extra /v1. Anthropic keeps /v1/messages; gemini
+// is the generateContent endpoint whose model segment rides in the PATH (the
+// gemini codec does not carry it in ir.Model for the wire path — its decoder
+// reads body["model"] only, and the model still travels in the body where the
 // dialect has a model field). The default keeps the {model} placeholder;
 // targetURL substitutes it from ctx's WithPathModel (set by the httpapi
 // gemini entry from the client path), or the caller sets Upstream.Path
-// explicitly. The stream flag selects the gemini wire variant: a
-// streaming forward speaks :streamGenerateContent, non-streaming
-// :generateContent.
+// explicitly. The stream flag selects the gemini wire variant: a streaming
+// forward speaks :streamGenerateContent, non-streaming :generateContent.
 func upstreamPath(d dialect.Dialect, stream bool) string {
 	switch d {
 	case dialect.DialectResponses:
-		return "/v1/responses"
+		return "/responses"
 	case dialect.DialectChat:
-		return "/v1/chat/completions"
+		return "/chat/completions"
 	case dialect.DialectAnthropic:
 		return "/v1/messages"
 	case dialect.DialectGemini:
@@ -161,7 +163,7 @@ func upstreamPath(d dialect.Dialect, stream bool) string {
 		}
 		return "/v1beta/models/{model}:generateContent"
 	}
-	return "/v1/chat/completions"
+	return "/chat/completions"
 }
 
 func (u Upstream) client() *http.Client {
@@ -189,21 +191,8 @@ func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 	}
 	base := strings.TrimRight(u.Base, "/")
 	path := u.Path
-	defaultPath := path == ""
-	if defaultPath {
+	if path == "" {
 		path = upstreamPath(u.Dialect, stream)
-		// A platform row's base may already carry the dialect's version
-		// segment (e.g. ".../openai/v1"); the default path must not stack
-		// a second one (".../openai/v1/v1/responses" 404s upstream). Fold
-		// exactly once when base ends with the path's version segment and
-		// the path starts with it. An explicit Upstream.Path never folds:
-		// it is the caller's override, appended verbatim as before.
-		for _, seg := range []string{"/v1", "/v1beta"} {
-			if strings.HasSuffix(base, seg) && strings.HasPrefix(path, seg+"/") {
-				path = strings.TrimPrefix(path, seg)
-				break
-			}
-		}
 	} else if stream && strings.HasSuffix(path, ":generateContent") {
 		// Gemini streaming selects the :streamGenerateContent suffix;
 		// an explicit Path (a routing target's) still carrying the
@@ -222,13 +211,6 @@ func (u Upstream) targetURL(ctx context.Context, stream bool) (string, error) {
 			return "", fmt.Errorf("pipeline: upstream path still contains {model} placeholder (no model in ctx; set WithPathModel or substitute Upstream.Path)")
 		}
 		path = strings.Replace(path, "{model}", model, 1)
-	}
-	if defaultPath && path != "" && strings.HasSuffix(base, path) {
-		// A platform row's base may already be the complete endpoint
-		// (e.g. anthropic ".../v1/messages", responses ".../v1/responses",
-		// or a substituted gemini generateContent path). Do not append the
-		// default endpoint a second time.
-		path = ""
 	}
 	return base + path, nil
 }

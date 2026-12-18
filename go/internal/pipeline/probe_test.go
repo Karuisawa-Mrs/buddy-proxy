@@ -14,7 +14,7 @@ import (
 	"agentfacade/internal/pluginrt"
 )
 
-func TestProbeInferenceUpstreamErrorCarriesFullBodyAndContext(t *testing.T) {
+func TestProbeInferenceUpstreamErrorReturnsRawBody(t *testing.T) {
 	const modelName = "probe-model"
 	body := `{"error":{"message":"model probe-model not found","code":"model_not_found"},"detail":"` + strings.Repeat("tail-", 2048) + `"}`
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,31 +41,16 @@ func TestProbeInferenceUpstreamErrorCarriesFullBodyAndContext(t *testing.T) {
 	if res.Status != http.StatusNotFound {
 		t.Fatalf("ProbeResult.Status = %d, want 404", res.Status)
 	}
-	msg := err.Error()
-	for _, want := range []string{
-		body,
-		"status=404",
-		"method=POST",
-		"url=" + up.URL + "/v1/chat/completions",
-		"model=" + modelName,
-		"platform=probeplat",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("probe error = %q, want substring %q", msg, want)
-		}
-	}
-	// The original *UpstreamError stays reachable through the probe wrapper.
 	var ue *UpstreamError
 	if !errors.As(err, &ue) {
-		t.Fatalf("probe error %T %v does not wrap *UpstreamError", err, err)
+		t.Fatalf("probe error %T %v is not *UpstreamError", err, err)
 	}
 	if ue.Status != http.StatusNotFound || string(ue.Body) != body {
-		t.Fatalf("wrapped UpstreamError = {%d %q}, want {%d %q}", ue.Status, ue.Body, http.StatusNotFound, body)
+		t.Fatalf("UpstreamError = {%d %q}, want {%d %q}", ue.Status, ue.Body, http.StatusNotFound, body)
 	}
 }
 
-func TestProbeInferenceEmptyUpstreamBodyOmitsBodyFact(t *testing.T) {
-	const modelName = "probe-empty"
+func TestProbeInferenceEmptyUpstreamBodyKeepsStatus(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
@@ -80,27 +65,19 @@ func TestProbeInferenceEmptyUpstreamBodyOmitsBodyFact(t *testing.T) {
 		APIKey:     "sk-empty",
 	}
 	pipe := &Pipe{}
-	res, err := pipe.ProbeInference(context.Background(), target, modelName, "hi", "", 16)
+	res, err := pipe.ProbeInference(context.Background(), target, "probe-empty", "hi", "", 16)
 	if err == nil {
 		t.Fatalf("ProbeInference err = nil, want upstream 404 failure")
 	}
 	if res.Status != http.StatusNotFound {
 		t.Fatalf("ProbeResult.Status = %d, want 404", res.Status)
 	}
-	msg := err.Error()
-	for _, want := range []string{
-		"status=404",
-		"method=POST",
-		"url=" + up.URL + "/v1/chat/completions",
-		"model=" + modelName,
-		"platform=emptyplat",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("probe error = %q, want substring %q", msg, want)
-		}
+	var ue *UpstreamError
+	if !errors.As(err, &ue) {
+		t.Fatalf("probe error %T %v is not *UpstreamError", err, err)
 	}
-	if strings.Contains(msg, "body=") {
-		t.Fatalf("probe error = %q, must not fabricate body for an empty upstream body", msg)
+	if ue.Status != http.StatusNotFound || len(ue.Body) != 0 {
+		t.Fatalf("UpstreamError = {%d %q}, want status 404 with empty body", ue.Status, ue.Body)
 	}
 }
 
@@ -162,16 +139,12 @@ func TestProbeInferencePluginForwardKeepsFullPluginError(t *testing.T) {
 		t.Fatalf("plugin forward calls = %d, want 1", host.calls)
 	}
 	msg := err.Error()
-	for _, want := range []string{
-		raw,
-		"plugin=simtest",
-		"platform=simtest",
-		"model=sim-model",
-		"method=POST",
-		"url=http://plugin-manifest.example/v1/chat/completions",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("probe error = %q, want substring %q", msg, want)
+	if !strings.Contains(msg, raw) {
+		t.Fatalf("probe error = %q, want raw plugin error %q", msg, raw)
+	}
+	for _, banned := range []string{"probe inference failed", "method=", "url=", "platform=", "plugin="} {
+		if strings.Contains(msg, banned) {
+			t.Fatalf("probe error = %q, must not add synthetic %q", msg, banned)
 		}
 	}
 }
@@ -200,10 +173,7 @@ func TestProbeInferencePluginDeclarativeErrorKeepsFullMessage(t *testing.T) {
 	if res.Status != http.StatusTooManyRequests {
 		t.Fatalf("ProbeResult.Status = %d, want 429", res.Status)
 	}
-	msg := err.Error()
-	for _, want := range []string{raw, "plugin=simtest", "status=429", "model=sim-model"} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("probe error = %q, want substring %q", msg, want)
-		}
+	if err.Error() != raw {
+		t.Fatalf("probe error = %q, want raw plugin message %q", err.Error(), raw)
 	}
 }

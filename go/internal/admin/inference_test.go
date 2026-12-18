@@ -6,7 +6,7 @@ package admin
 //   - TestAccountInference sends one short non-streaming request with the
 //     selected model/credential, default and custom prompts, returns
 //     reply/duration/usage/tps, and never crosses accounts;
-//   - complete endpoint bases do not get the dialect path appended twice;
+//   - base URL + dialect path are appended verbatim, with no /v1 guessing;
 //   - empty model, non-inference credential, missing credential/account are
 //     readable ok=false failures with zero upstream requests;
 //   - upstream errors are scrubbed of keys/cookies/tokens (direct and plugin
@@ -167,8 +167,8 @@ func TestTestAccountInferenceOpenPlatformDefaultAndCustomPrompt(t *testing.T) {
 	defer up.Close()
 
 	st, ctx := openHealthTestStore(t)
-	// Complete endpoint base: the probe must not append /v1/chat/completions twice.
-	base := up.URL + "/v1/chat/completions"
+	// Base URL already carries /v1; the dialect path is appended verbatim.
+	base := up.URL + "/v1"
 	seedInferencePlatformAccount(t, st, ctx, "openplat", "openai", base, "oa1", nil)
 	seedInferenceAccount(t, st, ctx, "openplat", "oa2")
 	if err := st.UpsertSecret(ctx, "key:provider:oa1:key", "key", `{"apiKey":"key-oa1"}`); err != nil {
@@ -230,7 +230,7 @@ func TestTestAccountInferenceOpenPlatformDefaultAndCustomPrompt(t *testing.T) {
 		t.Fatalf("upstream requests = %d, want 2", len(reqs))
 	}
 	if reqs[0].Path != "/v1/chat/completions" {
-		t.Fatalf("upstream path = %q, want /v1/chat/completions (no double path)", reqs[0].Path)
+		t.Fatalf("upstream path = %q, want /v1/chat/completions (appended verbatim)", reqs[0].Path)
 	}
 	if reqs[0].Auth != "Bearer key-oa1" {
 		t.Fatalf("first request auth = %q, want Bearer key-oa1", reqs[0].Auth)
@@ -289,7 +289,7 @@ func TestTestAccountInferenceAnthropicDialect(t *testing.T) {
 	defer up.Close()
 
 	st, ctx := openHealthTestStore(t)
-	base := up.URL + "/v1/messages"
+	base := up.URL
 	seedInferencePlatformAccount(t, st, ctx, "anthplat", "anthropic", base, "aa1", nil)
 	if err := st.UpsertSecret(ctx, "key:provider:aa1:key", "key", `{"apiKey":"key-aa1"}`); err != nil {
 		t.Fatalf("seed aa1 key: %v", err)
@@ -317,7 +317,7 @@ func TestTestAccountInferenceAnthropicDialect(t *testing.T) {
 	}
 	reqs := capture.snapshot()
 	if len(reqs) != 1 || reqs[0].Path != "/v1/messages" {
-		t.Fatalf("upstream requests = %+v, want one /v1/messages (no double path)", reqs)
+		t.Fatalf("upstream requests = %+v, want one /v1/messages (appended verbatim)", reqs)
 	}
 	var body struct {
 		Model     string `json:"model"`
@@ -454,9 +454,14 @@ func TestTestAccountInferenceUpstreamFailureScrubsCredentials(t *testing.T) {
 		t.Fatalf("response leaked credential: %+v", got)
 	}
 	msg := got.GetMessage()
-	for _, want := range []string{"[redacted]", "bad key", "status=401", "url=" + up.URL + "/v1/chat/completions", "model=m", "method=POST"} {
+	for _, want := range []string{"[redacted]", "bad key"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("scrubbed message = %q, want remaining context %q", msg, want)
+		}
+	}
+	for _, banned := range []string{"probe inference failed", "status=", "url=", "method=", "model=m", "推理请求失败"} {
+		if strings.Contains(msg, banned) {
+			t.Fatalf("scrubbed message = %q, must be the raw upstream error without %q", msg, banned)
 		}
 	}
 }
@@ -653,20 +658,8 @@ func TestTestAccountInferenceUpstreamFailureReportsFullBodyAndContext(t *testing
 		t.Fatalf("ok=true, want false on upstream 404")
 	}
 	msg := got.GetMessage()
-	for _, want := range []string{
-		upstreamBody,
-		"status=404",
-		"method=POST",
-		"url=" + up.URL + "/v1/chat/completions",
-		"model=" + modelName,
-		"platform=diagplat",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("message = %q, want substring %q", msg, want)
-		}
-	}
-	if strings.Contains(msg, "推理请求失败") || strings.Contains(msg, "请求失败") {
-		t.Fatalf("message = %q, must not carry failure prefix", msg)
+	if msg != upstreamBody {
+		t.Fatalf("message = %q, want raw upstream body %q", msg, upstreamBody)
 	}
 }
 
@@ -698,21 +691,7 @@ func TestTestAccountInferenceUpstreamEmptyBodyStillLocatesRequest(t *testing.T) 
 		t.Fatalf("ok=true, want false on upstream 404")
 	}
 	msg := got.GetMessage()
-	for _, want := range []string{
-		"status=404",
-		"method=POST",
-		"url=" + up.URL + "/v1/chat/completions",
-		"model=" + modelName,
-		"platform=emptyplat",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("message = %q, want substring %q", msg, want)
-		}
-	}
-	if strings.Contains(msg, "body=") {
-		t.Fatalf("message = %q, must not fabricate body for empty upstream body", msg)
-	}
-	if strings.Contains(msg, "推理请求失败") || strings.Contains(msg, "请求失败") {
-		t.Fatalf("message = %q, must not carry failure prefix", msg)
+	if msg != "HTTP 404" {
+		t.Fatalf("message = %q, want HTTP 404 for an empty upstream body", msg)
 	}
 }
