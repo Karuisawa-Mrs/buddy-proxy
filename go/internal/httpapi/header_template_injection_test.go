@@ -71,8 +71,8 @@ func newHeaderTemplateGateway(t *testing.T, fake *headerTemplateFakeUpstream, he
 	t.Cleanup(up.Close)
 	if err := st.InsertPlatform(ctx, store.PlatformRow{
 		ID: "opencode-go", Label: "opencode-go", BaseURL: up.URL, Kind: "responses",
-		Models: `{"items":["m"]}`,
-		Headers: headersJSON,
+		Models:    `{"items":["m"]}`,
+		Headers:   headersJSON,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed platform: %v", err)
@@ -171,11 +171,11 @@ func TestHeaderTemplateConstantAndForwarding(t *testing.T) {
 	gw := newHeaderTemplateGateway(t, fake, `[{"name":"x-static-header","value":"from-template"}]`)
 
 	status, _, body := doReq(t, http.MethodPost, gw.URL+"/v1/responses", headerTemplateResponsesBody, map[string]string{
-		"x-static-header":       "from-client",
-		"x-client-custom":       "keep-me",
-		"Cookie":                "secret-cookie",
+		"x-static-header":        "from-client",
+		"x-client-custom":        "keep-me",
+		"Cookie":                 "secret-cookie",
 		"agentfacade_session_id": "internal",
-		"Authorization":         "Bearer client-key-must-not-leak",
+		"Authorization":          "Bearer client-key-must-not-leak", // privacy:allow — 编造的样例
 	})
 	if status != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200 (constant template needs no session)", status, body)
