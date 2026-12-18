@@ -208,9 +208,15 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 		// probes, credential slots, snapshot round state) comes through
 		// the adapter; auth mirrors TS requireApiKey(). Nil Store/Admin
 		// answer honest empties.
-		Store:               st,
-		Admin:               healthAdminOf(svc),
-		RequireAPIKeyOf:     func(context.Context) bool { return requireAPIKeyOf(st) },
+		Store:           st,
+		Admin:           healthAdminOf(svc),
+		RequireAPIKeyOf: func(context.Context) bool { return requireAPIKeyOf(st) },
+		GatewayAPIKeysOf: func(ctx context.Context) []string {
+			if st == nil {
+				return nil
+			}
+			return admin.GatewayAPIKeys(ctx, st)
+		},
 		HealthCacheMaxAgeMs: healthCacheIntervalOf(st).Milliseconds(),
 		// Routing injection point: catalog candidates + Selector
 		// resolve per request in httpapi; the static Upstream above

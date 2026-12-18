@@ -227,6 +227,10 @@ type Server struct {
 	// changes show up in /health auth.
 	RequireAPIKey   bool
 	RequireAPIKeyOf func(ctx context.Context) bool
+	// GatewayAPIKeysOf resolves the stored front-door API key values per
+	// request (TS loadKeys() keys:clients secret), so panel key edits apply
+	// to the next request. Nil/empty means no accepted key while the gate is on.
+	GatewayAPIKeysOf func(ctx context.Context) []string
 
 	// HealthCacheMaxAgeMs is the freshness window for snapshot.stale, in
 	// milliseconds. Zero falls back to 300000ms (TS HEALTH_CACHE_MS
@@ -315,8 +319,8 @@ func (s *Server) Handler() http.Handler {
 	r.Use(requestLogger(s.logger()))
 	r.Get("/health", s.handleHealth)
 	r.Get("/v1/models", s.modelsRoot)
-	r.Post("/v1/chat/completions", s.forward(dialect.DialectChat))
-	r.Post("/v1/responses", s.forward(dialect.DialectResponses))
+	r.Post("/v1/chat/completions", s.requireGatewayAPIKey(s.forward(dialect.DialectChat)))
+	r.Post("/v1/responses", s.requireGatewayAPIKey(s.forward(dialect.DialectResponses)))
 	// Family-prefixed bases (opencode inference API shape,
 	// https://opencode.ai/docs/console/api/inference/ — ours drops the
 	// upstream /inference segment): OpenAI keeps BOTH bases (/v1 above
@@ -332,11 +336,11 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/openai/v1/models", s.models)
 	r.Get("/anthropic/v1/models", s.models)
 	r.Get("/google/v1beta/models", s.models)
-	r.Post("/openai/v1/chat/completions", s.forward(dialect.DialectChat))
-	r.Post("/openai/v1/responses", s.forward(dialect.DialectResponses))
-	r.Post("/anthropic/v1/messages", s.forward(dialect.DialectAnthropic))
-	r.Post("/google/v1beta/models/{model}:generateContent", s.geminiForward(false))
-	r.Post("/google/v1beta/models/{model}:streamGenerateContent", s.geminiForward(true))
+	r.Post("/openai/v1/chat/completions", s.requireGatewayAPIKey(s.forward(dialect.DialectChat)))
+	r.Post("/openai/v1/responses", s.requireGatewayAPIKey(s.forward(dialect.DialectResponses)))
+	r.Post("/anthropic/v1/messages", s.requireGatewayAPIKey(s.forward(dialect.DialectAnthropic)))
+	r.Post("/google/v1beta/models/{model}:generateContent", s.requireGatewayAPIKey(s.geminiForward(false)))
+	r.Post("/google/v1beta/models/{model}:streamGenerateContent", s.requireGatewayAPIKey(s.geminiForward(true)))
 	// testharness ownership probe (judgement ②): our token → 404
 	// "unimplemented"; anything else → 401. Replaced by the real Connect
 	// admin service in a later order.
