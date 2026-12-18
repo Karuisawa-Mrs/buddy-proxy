@@ -57,6 +57,15 @@ const (
 	AdminServiceListConfigProcedure = "/agentfacade.admin.v1.AdminService/ListConfig"
 	// AdminServiceSetConfigProcedure is the fully-qualified name of the AdminService's SetConfig RPC.
 	AdminServiceSetConfigProcedure = "/agentfacade.admin.v1.AdminService/SetConfig"
+	// AdminServiceGetGatewayAPIKeyProcedure is the fully-qualified name of the AdminService's
+	// GetGatewayAPIKey RPC.
+	AdminServiceGetGatewayAPIKeyProcedure = "/agentfacade.admin.v1.AdminService/GetGatewayAPIKey"
+	// AdminServiceSetGatewayAPIKeyProcedure is the fully-qualified name of the AdminService's
+	// SetGatewayAPIKey RPC.
+	AdminServiceSetGatewayAPIKeyProcedure = "/agentfacade.admin.v1.AdminService/SetGatewayAPIKey"
+	// AdminServiceGenerateGatewayAPIKeyProcedure is the fully-qualified name of the AdminService's
+	// GenerateGatewayAPIKey RPC.
+	AdminServiceGenerateGatewayAPIKeyProcedure = "/agentfacade.admin.v1.AdminService/GenerateGatewayAPIKey"
 	// AdminServiceListAccountsProcedure is the fully-qualified name of the AdminService's ListAccounts
 	// RPC.
 	AdminServiceListAccountsProcedure = "/agentfacade.admin.v1.AdminService/ListAccounts"
@@ -188,6 +197,9 @@ type AdminServiceClient interface {
 	SetAccountEnabled(context.Context, *connect.Request[v1.SetAccountEnabledRequest]) (*connect.Response[v1.SetAccountEnabledResponse], error)
 	ListConfig(context.Context, *connect.Request[v1.ListConfigRequest]) (*connect.Response[v1.ListConfigResponse], error)
 	SetConfig(context.Context, *connect.Request[v1.SetConfigRequest]) (*connect.Response[v1.SetConfigResponse], error)
+	GetGatewayAPIKey(context.Context, *connect.Request[v1.GetGatewayAPIKeyRequest]) (*connect.Response[v1.GetGatewayAPIKeyResponse], error)
+	SetGatewayAPIKey(context.Context, *connect.Request[v1.SetGatewayAPIKeyRequest]) (*connect.Response[v1.SetGatewayAPIKeyResponse], error)
+	GenerateGatewayAPIKey(context.Context, *connect.Request[v1.GenerateGatewayAPIKeyRequest]) (*connect.Response[v1.GenerateGatewayAPIKeyResponse], error)
 	ListAccounts(context.Context, *connect.Request[v1.ListAccountsRequest]) (*connect.Response[v1.ListAccountsResponse], error)
 	ListCredentials(context.Context, *connect.Request[v1.ListCredentialsRequest]) (*connect.Response[v1.ListCredentialsResponse], error)
 	TestCredential(context.Context, *connect.Request[v1.TestCredentialRequest]) (*connect.Response[v1.TestCredentialResponse], error)
@@ -288,6 +300,24 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceSetConfigProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("SetConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		getGatewayAPIKey: connect.NewClient[v1.GetGatewayAPIKeyRequest, v1.GetGatewayAPIKeyResponse](
+			httpClient,
+			baseURL+AdminServiceGetGatewayAPIKeyProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetGatewayAPIKey")),
+			connect.WithClientOptions(opts...),
+		),
+		setGatewayAPIKey: connect.NewClient[v1.SetGatewayAPIKeyRequest, v1.SetGatewayAPIKeyResponse](
+			httpClient,
+			baseURL+AdminServiceSetGatewayAPIKeyProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetGatewayAPIKey")),
+			connect.WithClientOptions(opts...),
+		),
+		generateGatewayAPIKey: connect.NewClient[v1.GenerateGatewayAPIKeyRequest, v1.GenerateGatewayAPIKeyResponse](
+			httpClient,
+			baseURL+AdminServiceGenerateGatewayAPIKeyProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GenerateGatewayAPIKey")),
 			connect.WithClientOptions(opts...),
 		),
 		listAccounts: connect.NewClient[v1.ListAccountsRequest, v1.ListAccountsResponse](
@@ -553,6 +583,9 @@ type adminServiceClient struct {
 	setAccountEnabled       *connect.Client[v1.SetAccountEnabledRequest, v1.SetAccountEnabledResponse]
 	listConfig              *connect.Client[v1.ListConfigRequest, v1.ListConfigResponse]
 	setConfig               *connect.Client[v1.SetConfigRequest, v1.SetConfigResponse]
+	getGatewayAPIKey        *connect.Client[v1.GetGatewayAPIKeyRequest, v1.GetGatewayAPIKeyResponse]
+	setGatewayAPIKey        *connect.Client[v1.SetGatewayAPIKeyRequest, v1.SetGatewayAPIKeyResponse]
+	generateGatewayAPIKey   *connect.Client[v1.GenerateGatewayAPIKeyRequest, v1.GenerateGatewayAPIKeyResponse]
 	listAccounts            *connect.Client[v1.ListAccountsRequest, v1.ListAccountsResponse]
 	listCredentials         *connect.Client[v1.ListCredentialsRequest, v1.ListCredentialsResponse]
 	testCredential          *connect.Client[v1.TestCredentialRequest, v1.TestCredentialResponse]
@@ -625,6 +658,21 @@ func (c *adminServiceClient) ListConfig(ctx context.Context, req *connect.Reques
 // SetConfig calls agentfacade.admin.v1.AdminService.SetConfig.
 func (c *adminServiceClient) SetConfig(ctx context.Context, req *connect.Request[v1.SetConfigRequest]) (*connect.Response[v1.SetConfigResponse], error) {
 	return c.setConfig.CallUnary(ctx, req)
+}
+
+// GetGatewayAPIKey calls agentfacade.admin.v1.AdminService.GetGatewayAPIKey.
+func (c *adminServiceClient) GetGatewayAPIKey(ctx context.Context, req *connect.Request[v1.GetGatewayAPIKeyRequest]) (*connect.Response[v1.GetGatewayAPIKeyResponse], error) {
+	return c.getGatewayAPIKey.CallUnary(ctx, req)
+}
+
+// SetGatewayAPIKey calls agentfacade.admin.v1.AdminService.SetGatewayAPIKey.
+func (c *adminServiceClient) SetGatewayAPIKey(ctx context.Context, req *connect.Request[v1.SetGatewayAPIKeyRequest]) (*connect.Response[v1.SetGatewayAPIKeyResponse], error) {
+	return c.setGatewayAPIKey.CallUnary(ctx, req)
+}
+
+// GenerateGatewayAPIKey calls agentfacade.admin.v1.AdminService.GenerateGatewayAPIKey.
+func (c *adminServiceClient) GenerateGatewayAPIKey(ctx context.Context, req *connect.Request[v1.GenerateGatewayAPIKeyRequest]) (*connect.Response[v1.GenerateGatewayAPIKeyResponse], error) {
+	return c.generateGatewayAPIKey.CallUnary(ctx, req)
 }
 
 // ListAccounts calls agentfacade.admin.v1.AdminService.ListAccounts.
@@ -845,6 +893,9 @@ type AdminServiceHandler interface {
 	SetAccountEnabled(context.Context, *connect.Request[v1.SetAccountEnabledRequest]) (*connect.Response[v1.SetAccountEnabledResponse], error)
 	ListConfig(context.Context, *connect.Request[v1.ListConfigRequest]) (*connect.Response[v1.ListConfigResponse], error)
 	SetConfig(context.Context, *connect.Request[v1.SetConfigRequest]) (*connect.Response[v1.SetConfigResponse], error)
+	GetGatewayAPIKey(context.Context, *connect.Request[v1.GetGatewayAPIKeyRequest]) (*connect.Response[v1.GetGatewayAPIKeyResponse], error)
+	SetGatewayAPIKey(context.Context, *connect.Request[v1.SetGatewayAPIKeyRequest]) (*connect.Response[v1.SetGatewayAPIKeyResponse], error)
+	GenerateGatewayAPIKey(context.Context, *connect.Request[v1.GenerateGatewayAPIKeyRequest]) (*connect.Response[v1.GenerateGatewayAPIKeyResponse], error)
 	ListAccounts(context.Context, *connect.Request[v1.ListAccountsRequest]) (*connect.Response[v1.ListAccountsResponse], error)
 	ListCredentials(context.Context, *connect.Request[v1.ListCredentialsRequest]) (*connect.Response[v1.ListCredentialsResponse], error)
 	TestCredential(context.Context, *connect.Request[v1.TestCredentialRequest]) (*connect.Response[v1.TestCredentialResponse], error)
@@ -941,6 +992,24 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceSetConfigProcedure,
 		svc.SetConfig,
 		connect.WithSchema(adminServiceMethods.ByName("SetConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetGatewayAPIKeyHandler := connect.NewUnaryHandler(
+		AdminServiceGetGatewayAPIKeyProcedure,
+		svc.GetGatewayAPIKey,
+		connect.WithSchema(adminServiceMethods.ByName("GetGatewayAPIKey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSetGatewayAPIKeyHandler := connect.NewUnaryHandler(
+		AdminServiceSetGatewayAPIKeyProcedure,
+		svc.SetGatewayAPIKey,
+		connect.WithSchema(adminServiceMethods.ByName("SetGatewayAPIKey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGenerateGatewayAPIKeyHandler := connect.NewUnaryHandler(
+		AdminServiceGenerateGatewayAPIKeyProcedure,
+		svc.GenerateGatewayAPIKey,
+		connect.WithSchema(adminServiceMethods.ByName("GenerateGatewayAPIKey")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceListAccountsHandler := connect.NewUnaryHandler(
@@ -1209,6 +1278,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListConfigHandler.ServeHTTP(w, r)
 		case AdminServiceSetConfigProcedure:
 			adminServiceSetConfigHandler.ServeHTTP(w, r)
+		case AdminServiceGetGatewayAPIKeyProcedure:
+			adminServiceGetGatewayAPIKeyHandler.ServeHTTP(w, r)
+		case AdminServiceSetGatewayAPIKeyProcedure:
+			adminServiceSetGatewayAPIKeyHandler.ServeHTTP(w, r)
+		case AdminServiceGenerateGatewayAPIKeyProcedure:
+			adminServiceGenerateGatewayAPIKeyHandler.ServeHTTP(w, r)
 		case AdminServiceListAccountsProcedure:
 			adminServiceListAccountsHandler.ServeHTTP(w, r)
 		case AdminServiceListCredentialsProcedure:
@@ -1324,6 +1399,18 @@ func (UnimplementedAdminServiceHandler) ListConfig(context.Context, *connect.Req
 
 func (UnimplementedAdminServiceHandler) SetConfig(context.Context, *connect.Request[v1.SetConfigRequest]) (*connect.Response[v1.SetConfigResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.SetConfig is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetGatewayAPIKey(context.Context, *connect.Request[v1.GetGatewayAPIKeyRequest]) (*connect.Response[v1.GetGatewayAPIKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.GetGatewayAPIKey is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetGatewayAPIKey(context.Context, *connect.Request[v1.SetGatewayAPIKeyRequest]) (*connect.Response[v1.SetGatewayAPIKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.SetGatewayAPIKey is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GenerateGatewayAPIKey(context.Context, *connect.Request[v1.GenerateGatewayAPIKeyRequest]) (*connect.Response[v1.GenerateGatewayAPIKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentfacade.admin.v1.AdminService.GenerateGatewayAPIKey is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListAccounts(context.Context, *connect.Request[v1.ListAccountsRequest]) (*connect.Response[v1.ListAccountsResponse], error) {

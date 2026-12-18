@@ -429,6 +429,30 @@ message SetConfigResponse {
   string message = 3;
 }
 
+// 网关前门的 API KEY：调用方在 Authorization: Bearer 或 x-api-key 里携带。
+// 设置页在「是否开启 API KEY 验证」下面填写/生成这一个 KEY。
+message GetGatewayAPIKeyRequest {}
+
+message GetGatewayAPIKeyResponse {
+  // 当前保存的 API KEY；空串表示还没配置。
+  string api_key = 1;
+}
+
+message SetGatewayAPIKeyRequest {
+  string api_key = 1;
+}
+
+message SetGatewayAPIKeyResponse {
+  bool ok = 1;
+}
+
+message GenerateGatewayAPIKeyRequest {}
+
+message GenerateGatewayAPIKeyResponse {
+  // 新生成的随机候选值；不落库，调用方点保存后再 SetGatewayAPIKey。
+  string api_key = 1;
+}
+
 // ── 账号与凭据 ────────────────────────────────────────────────────────────
 
 // 一个账号：provider 表里的一行，也就是一份登录身份。
@@ -1649,6 +1673,9 @@ service AdminService {
 
   rpc ListConfig(ListConfigRequest) returns (ListConfigResponse);
   rpc SetConfig(SetConfigRequest) returns (SetConfigResponse);
+  rpc GetGatewayAPIKey(GetGatewayAPIKeyRequest) returns (GetGatewayAPIKeyResponse);
+  rpc SetGatewayAPIKey(SetGatewayAPIKeyRequest) returns (SetGatewayAPIKeyResponse);
+  rpc GenerateGatewayAPIKey(GenerateGatewayAPIKeyRequest) returns (GenerateGatewayAPIKeyResponse);
 
   rpc ListAccounts(ListAccountsRequest) returns (ListAccountsResponse);
   rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
