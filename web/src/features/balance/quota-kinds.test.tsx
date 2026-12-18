@@ -24,7 +24,11 @@ function clientWith(upstreamId: string, quotas: UpstreamQuota[]) {
   return mockAdminClient({
     ListUpstreams: () =>
       create(ListUpstreamsResponseSchema, {
-        upstreams: [create(UpstreamSchema, { id: upstreamId, label: upstreamId })],
+        upstreams: [create(UpstreamSchema, {
+          id: upstreamId,
+          label: upstreamId,
+          quotaPluginId: 'quota',
+        })],
       }),
     GetBalance: () => create(GetBalanceResponseSchema, { quotas }),
   })

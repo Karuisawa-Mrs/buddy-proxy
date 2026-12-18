@@ -23,7 +23,7 @@ function clientWith(upstreamId: string, quotas: UpstreamQuota[]) {
   return mockAdminClient({
     ListUpstreams: () =>
       create(ListUpstreamsResponseSchema, {
-        upstreams: [create(UpstreamSchema, { id: upstreamId })],
+        upstreams: [create(UpstreamSchema, { id: upstreamId, quotaPluginId: 'quota' })],
       }),
     GetBalance: () => create(GetBalanceResponseSchema, { quotas }),
   })
@@ -78,13 +78,13 @@ describe('套餐额度', () => {
     await openPlatform('minimax')
 
     // 窗口行按 kind 给标题。
-    expect(await screen.findByText('5 小时')).toBeInTheDocument()
-    expect(screen.getByText('每周')).toBeInTheDocument()
+    expect((await screen.findAllByText('5 小时')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('每周').length).toBeGreaterThan(0)
     expect(screen.getAllByText('剩 72%').length).toBeGreaterThan(0)
     expect(screen.getAllByText('剩 15%').length).toBeGreaterThan(0)
     // 摘要里每个窗口带窗口类型标签，不是无标签的裸百分比。
-    expect(screen.getAllByText('套餐额度 · 5 小时').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('套餐额度 · 每周').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('5 小时').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('每周').length).toBeGreaterThan(0)
     // 重置时间给出来了。
     expect(screen.getAllByText(/重置/).length).toBeGreaterThan(0)
   })
@@ -101,9 +101,9 @@ describe('套餐额度', () => {
     renderWithClient({ client, children: <BalancePage /> })
     await openPlatform('minimax')
 
-    expect(await screen.findByText('5 小时')).toBeInTheDocument()
-    expect(screen.getByText('每周')).toBeInTheDocument()
-    expect(screen.getByText('本月窗')).toBeInTheDocument()
+    expect((await screen.findAllByText('5 小时')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('每周').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('本月窗').length).toBeGreaterThan(0)
   })
 
   it('未知 kind 按 label 原样显示，没 label 用「窗口 N」兜底', async () => {
@@ -133,10 +133,10 @@ describe('套餐额度', () => {
     await openPlatform('minimax')
 
     // 未知 kind：label 原样当标题。
-    expect(await screen.findByText('自定义池')).toBeInTheDocument()
+    expect((await screen.findAllByText('自定义池')).length).toBeGreaterThan(0)
     expect(screen.getAllByText('剩 50%').length).toBeGreaterThan(0)
     // 没 label：「窗口 2」兜底。
-    expect(screen.getByText('窗口 2')).toBeInTheDocument()
+    expect(screen.getAllByText('窗口 2').length).toBeGreaterThan(0)
     expect(screen.getAllByText('剩 30%').length).toBeGreaterThan(0)
   })
 

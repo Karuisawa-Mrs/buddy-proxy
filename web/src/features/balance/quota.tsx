@@ -101,11 +101,7 @@ function quotaLines(quota?: UpstreamQuota): QuotaLine[] {
   if (windows.length > 0) {
     windows.forEach((window, index) => {
       lines.push({
-        label: `${i18n.t(QUOTA_LABELS.tokenPlan)} · ${windowTitle(
-          window.kind,
-          window.label,
-          index
-        )}`,
+        label: windowTitle(window.kind, window.label, index),
         value: i18n.t('balance.remainingShort', {
           value: `${window.remainingPercent}%`,
         }),

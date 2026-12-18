@@ -134,7 +134,23 @@ function trim(n: number): string {
   const rounded = Math.round(n * 10) / 10
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
 }
-
+/**
+ * token 上限的数：上下文窗口与最大输出。
+ *
+ * 面板只留 K / M 两个单位，小数直接丢掉（128000 → 128K，1000000 → 1M）：
+ * 这两个数是对外的规格，写成 1.5K 反而看不清量级。0 与没有值都写 0。
+ */
+export function formatTokenCount(
+  value: bigint | number | undefined | null
+): string {
+  if (value === undefined || value === null) return '0'
+  const n = typeof value === 'bigint' ? Number(value) : value
+  if (!Number.isFinite(n)) return '0'
+  const abs = Math.abs(n)
+  if (abs < 1000) return String(Math.trunc(n))
+  if (abs < 1_000_000) return `${Math.trunc(n / 1000)}K`
+  return `${Math.trunc(n / 1_000_000)}M`
+}
 export function formatCny(value: number | undefined | null): string {
   if (value === undefined || value === null || !Number.isFinite(value)) {
     return '¥0.00'

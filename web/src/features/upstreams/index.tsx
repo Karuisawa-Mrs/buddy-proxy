@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useIsFetching } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus } from 'lucide-react'
+import { Pencil, Plus } from 'lucide-react'
 import { ExpandableRow, useSingleExpanded } from '@/components/expandable-row'
 import { PageShell } from '@/components/layout/page-shell'
 import { Badge } from '@/components/ui/badge'
@@ -54,10 +54,7 @@ import {
   useRefreshPlatformModels,
   useUpdatePlatform,
 } from '@/features/open-platforms/api'
-import {
-  platformKindsFrom,
-  refreshModelsControl,
-} from '@/features/open-platforms/platform-kinds'
+import { platformKindsFrom } from '@/features/open-platforms/platform-kinds'
 import { DeletePlatformButton } from '@/features/open-platforms/platform-delete'
 import {
   OpenPlatformFacts,
@@ -71,10 +68,7 @@ import {
 import { PlatformModelsButton } from '@/features/open-platforms/models-dialog'
 import { useBenefitStatus, useRunBenefitNow } from '@/features/upstreams/benefits'
 import { BenefitsPanel } from '@/features/upstreams/benefits-panel'
-import {
-  cooldownReasonLabel,
-  ProviderAccounts,
-} from '@/features/upstreams/provider-accounts'
+import { ProviderAccounts } from '@/features/upstreams/provider-accounts'
 import { ProviderPolicySelect } from '@/features/upstreams/provider-policy'
 import { ProviderKeysDialog } from '@/features/accounts/provider-keys-dialog'
 import { DragSortList } from '@/components/drag-sort-list'
@@ -86,7 +80,6 @@ import {
   useCreateAccountWithKeys,
   useSetProviderKeys,
 } from '@/features/accounts/api'
-import { formatLocalMoment } from '@/lib/format'
 import { describeErrorText } from '@/lib/errors'
 import {
   movePlatformOrder,
@@ -100,107 +93,12 @@ import {
 import { useAccountLogin } from '@/features/login/use-account-login'
 import { LoginDialog } from '@/features/login/login-dialog'
 import {
-  UpstreamState,
   type Account,
   type RunBenefitNowResponse,
   type Upstream,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 
 
-/**
- * 平台行上「为什么现在接不了」那一句。
- *
- * 后端只给事实（state、计数、时刻），句子在这里按语言拼。认不出的机器词用
- * cooldownReasonLabel 原样透出，不在这里再抄一份映射。
- */
-function upstreamStateReason(upstream: Upstream, t: TFunction): string {
-  let reason = ''
-  switch (upstream.state) {
-    case UpstreamState.COOLING:
-      if (upstream.cooldownUntilMs > 0n) {
-        reason = t('upstreams.cooldownUntil', {
-          time: formatLocalMoment(upstream.cooldownUntilMs),
-        })
-        if (upstream.cooldownReason) {
-          reason += t('upstreams.cooldownReason', {
-            reason: cooldownReasonLabel(upstream.cooldownReason, t),
-          })
-        }
-      }
-      break
-    case UpstreamState.OUT_OF_CREDITS:
-      reason = t('upstreams.stateReasonOutOfCredits')
-      if (upstream.creditsRecoverAtMs > 0n) {
-        reason += t('upstreams.creditsWindowEnds', {
-          time: formatLocalMoment(upstream.creditsRecoverAtMs),
-        })
-      }
-      break
-    case UpstreamState.NO_CREDENTIAL:
-      // 有账号但没凭据时原因句留空：缺哪条凭据由账号行自己说，平台行不重复。
-      reason =
-        upstream.accountCount === 0
-          ? t('upstreams.stateReasonNoAccount')
-          : ''
-      break
-    case UpstreamState.DISABLED:
-      reason = t('upstreams.stateReasonDisabled')
-      break
-    case UpstreamState.CREDENTIAL_EXPIRED:
-      reason = t('upstreams.stateReasonExpired')
-      break
-    case UpstreamState.CREDENTIAL_REJECTED:
-      reason = t('upstreams.stateReasonRejected')
-      break
-    case UpstreamState.QUEUED:
-      reason = t('upstreams.stateReasonQueued')
-      break
-    case UpstreamState.LOGGING_IN:
-      // 徽标已经说了「正在登录」，原因句不再重复同一句话。
-      break
-    case UpstreamState.READY:
-      reason = readyAccountsReason(upstream, t)
-      break
-    default:
-      break
-  }
-  // 熔断是另一件事：平台本来能接，但这会儿被跳过了；跟原因并排说。
-  if (upstream.breakerSkipped && upstream.breakerUntilMs > 0n) {
-    const skipped = t('upstreams.breakerSkipped', {
-      time: formatLocalMoment(upstream.breakerUntilMs),
-    })
-    reason = reason
-      ? `${reason}${t('upstreams.reasonBreak')}${skipped}`
-      : skipped
-  }
-  return reason
-}
-
-/**
- * 平台还能接，但名下账号有冷却或用尽时把数说出来。
- * 一段都没有时不编话；哪一段计数是 0 就不出现那一段。
- */
-function readyAccountsReason(upstream: Upstream, t: TFunction): string {
-  const details: string[] = []
-  if (upstream.coolingAccounts > 0 && upstream.cooldownUntilMs > 0n) {
-    details.push(
-      t('upstreams.accountsCooling', {
-        count: upstream.coolingAccounts,
-        time: formatLocalMoment(upstream.cooldownUntilMs),
-      })
-    )
-  }
-  if (upstream.exhaustedAccounts > 0) {
-    details.push(
-      t('upstreams.accountsExhausted', { count: upstream.exhaustedAccounts })
-    )
-  }
-  if (details.length === 0) return ''
-  return t('upstreams.enabledAccounts', {
-    count: upstream.enabledAccounts,
-    detail: details.join(t('upstreams.reasonJoin')),
-  })
-}
 
 /**
  * 上游页：平台列表 + 账号管理。
@@ -368,6 +266,36 @@ export function UpstreamsPage() {
     setAdding(upstream)
   }
 
+  /** 拉一次这个开放平台的模型目录：成功按条数说，失败把原因留在行下面。 */
+  const refreshCatalog = (upstream: Upstream) => {
+    refreshModels.mutate(
+      { platformId: upstream.id },
+      {
+        onSuccess: (result) => {
+          setRefreshOutcomes((prev) => ({
+            ...prev,
+            [upstream.id]: {
+              ok: true,
+              message: t('upstreams.refreshedModels', {
+                count: result.models.length,
+              }),
+              models: [...result.models],
+            },
+          }))
+        },
+        onError: (error) => {
+          setRefreshOutcomes((prev) => ({
+            ...prev,
+            [upstream.id]: {
+              ok: false,
+              message: describeErrorText(error, t),
+              models: [],
+            },
+          }))
+        },
+      }
+    )
+  }
   return (
     <PageShell
       title={t('upstreams.title')}
@@ -420,10 +348,8 @@ export function UpstreamsPage() {
                 {list.map((upstream) => {
                   const isExpanded = expandedRows.isExpanded(upstream.id)
                   // 刷新模型目录摆不摆：开放平台（非 dialect 播种行）目录从上游拉；
-                  // dialect 播种行的目录归插件，不摆。
-                  const refreshControl = refreshModelsControl(
-                    !platformPluginFacts(upstream, allPlugins).pluginPlatform
-                  )
+                  const isOpenPlatform = !platformPluginFacts(upstream, allPlugins)
+                    .pluginPlatform
                   return (
                     <ExpandableRow
                       key={upstream.id}
@@ -473,10 +399,16 @@ export function UpstreamsPage() {
                               </span>
                               {/* 开放平台的配置：模型目录。额度在账号表的额度列，
                                   不写在平台名字下面。 */}
-                              {!platformPluginFacts(upstream, allPlugins).pluginPlatform ? (
+                              {isOpenPlatform ? (
                                 <OpenPlatformFacts
                                   upstream={upstream}
                                   refresh={refreshOutcomes[upstream.id]}
+                                  onRefreshModels={() => refreshCatalog(upstream)}
+                                  refreshing={
+                                    refreshModels.isPending &&
+                                    refreshModels.variables?.platformId ===
+                                      upstream.id
+                                  }
                                 />
                               ) : null}
                             </div>
@@ -502,12 +434,6 @@ export function UpstreamsPage() {
                                     })
                                   : t('upstreams.claimable')}
                               </Badge>
-                            ) : null}
-                            {/* 为什么接不了：后端给事实，这里按语言渲染。 */}
-                            {upstreamStateReason(upstream, t) ? (
-                              <span className='text-xs text-muted-foreground'>
-                                {upstreamStateReason(upstream, t)}
-                              </span>
                             ) : null}
                           </div>
                         </TableCell>
@@ -537,59 +463,16 @@ export function UpstreamsPage() {
                             {/* 能改能删看的是表里有没有它这一行：开放平台与模拟客户
                                 端都有行，只有代码没有行的才只能开关（在账号上）。 */}
                             <Button
-                              size='sm'
-                              variant='outline'
+                              size='icon-sm'
+                              variant='ghost'
+                              title={t('upstreams.edit')}
+                              aria-label={t('upstreams.edit')}
                               onClick={() => openEditPlatform(upstream)}
                             >
-                              {t('upstreams.edit')}
+                              <Pencil />
                             </Button>
-                            {/* 刷新模型目录只给开放平台：开放平台的目录一律从
-                                上游拉取，插件注册平台的目录由插件提供。 */}
-                            {refreshControl ? (
-                              <Button
-                                size='sm'
-                                variant='outline'
-                                onClick={() =>
-                                  refreshModels.mutate(
-                                    { platformId: upstream.id },
-                                    {
-                                      // 成功那句由面板自己说：拉回来几个模型。
-                                      onSuccess: (result) => {
-                                        setRefreshOutcomes((prev) => ({
-                                          ...prev,
-                                          [upstream.id]: {
-                                            ok: true,
-                                            message: t(
-                                              'upstreams.refreshedModels',
-                                              { count: result.models.length }
-                                            ),
-                                            models: [...result.models],
-                                          },
-                                        }))
-                                      },
-                                      // 失败（拉不到、服务端说 ok=false）都走
-                                      // `describeError`：原因写在平台那一行下面，
-                                      // 不再弹 toast 说一遍。
-                                      onError: (error) => {
-                                        setRefreshOutcomes((prev) => ({
-                                          ...prev,
-                                          [upstream.id]: {
-                                            ok: false,
-                                            message: describeErrorText(error, t),
-                                            models: [],
-                                          },
-                                        }))
-                                      },
-                                    }
-                                  )
-                                }
-                              >
-                                {t('upstreams.refreshModels')}
-                              </Button>
-                            ) : null}
                             {/* 删平台之前要先扫主路由模型：指向它的那些
                                 模型会跟着一起删，这事得在弹框里说清楚。 */}
-                            <DeletePlatformButton platform={upstream} />
                             <Button
                               size='sm'
                               onClick={() => startAddAccount(upstream)}
@@ -597,6 +480,9 @@ export function UpstreamsPage() {
                               <Plus />
                               {t('upstreams.addAccount')}
                             </Button>
+                            {/* 删平台之前要先扫主路由模型：指向它的那些
+                                模型会跟着一起删，这事得在弹框里说清楚。 */}
+                            <DeletePlatformButton platform={upstream} />
                           </div>
                         </TableCell>
                       </TableRow>

@@ -45,7 +45,7 @@ function setup(options: Options = {}) {
   const client = mockAdminClient({
     ListUpstreams: () =>
       create(ListUpstreamsResponseSchema, {
-        upstreams: [create(UpstreamSchema, { id: 'minimax' })],
+        upstreams: [create(UpstreamSchema, { id: 'minimax', quotaPluginId: 'quota' })],
       }),
     GetBalance: (input) => {
       const force = Boolean(input.force)
@@ -78,13 +78,13 @@ describe('刷新额度', () => {
     toastError.mockClear()
   })
 
-  it('平时打开面板不强制问上游', async () => {
+  it('平时打开面板不发 GetBalance', async () => {
     const { client, calls } = setup()
 
     renderWithClient({ client, children: <BalancePage /> })
     await ready()
 
-    expect(calls).toEqual([{ upstreamId: 'minimax', force: false }])
+    expect(calls).toEqual([])
   })
 
   it('点「刷新额度」：带 force 去问一趟上游', async () => {

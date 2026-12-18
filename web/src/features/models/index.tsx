@@ -49,7 +49,12 @@ import { UNPUBLISHED_REASON_LABELS } from '@/features/upstreams/state'
 import { UnpublishedReason } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { ModelDialog } from '@/features/models/model-dialog'
 import { cooldownReasonLabel } from '@/features/upstreams/provider-accounts'
-import { formatCount, formatDate, formatLocalMoment } from '@/lib/format'
+import {
+  formatCount,
+  formatDate,
+  formatLocalMoment,
+  formatTokenCount,
+} from '@/lib/format'
 
 
 /**
@@ -307,13 +312,13 @@ export function PublishedModelsPage() {
                           时取最小的那个。库里存的是另一样东西（effective
                           那个字段是现算的）。 */}
                       <span className='font-mono text-xs'>
-                        {formatCount(
+                        {formatTokenCount(
                           model.effective?.contextWindow ??
                             model.contextWindow ??
                             0
                         )}
                         {' / '}
-                        {formatCount(
+                        {formatTokenCount(
                           model.effective?.maxOutputTokens ??
                             model.maxOutputTokens ??
                             0
@@ -358,23 +363,21 @@ export function PublishedModelsPage() {
                                 ) : null}
                               </div>
                               <span className='text-xs text-muted-foreground'>
-                                {t('models.requestCount', {
-                                  count: formatCount(target.requests),
-                                })}
-                                {target.failed > 0n
-                                  ? t('models.failedCount', {
-                                      count: formatCount(target.failed),
-                                    })
-                                  : ''}
-                                {!target.enabled ? t('models.targetDisabled') : ''}
-                                {target.blocked &&
-                                target.recoversAtMs > 0n &&
-                                target.blocker !== TargetBlocker.OUT_OF_CREDITS &&
-                                target.blocker !== TargetBlocker.COOLING
-                                  ? t('models.recoversAt', {
-                                      at: formatLocalMoment(target.recoversAtMs),
-                                    })
-                                  : ''}
+                                {[
+                                  !target.enabled
+                                    ? t('models.targetDisabled')
+                                    : '',
+                                  target.blocked &&
+                                  target.recoversAtMs > 0n &&
+                                  target.blocker !== TargetBlocker.OUT_OF_CREDITS &&
+                                  target.blocker !== TargetBlocker.COOLING
+                                    ? t('models.recoversAt', {
+                                        at: formatLocalMoment(target.recoversAtMs),
+                                      })
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' ')}
                               </span>
                             </div>
                             )
@@ -418,7 +421,7 @@ export function PublishedModelsPage() {
                         )}
                         <Button
                           variant='outline'
-                          size='icon'
+                          size='icon-sm'
                           title={t('models.edit')}
                           aria-label={t('models.edit')}
                           onClick={() => openEdit(model)}
@@ -428,6 +431,7 @@ export function PublishedModelsPage() {
                         <Button
                           variant='ghost'
                           size='icon'
+                          className='text-destructive hover:text-destructive'
                           title={t('models.delete')}
                           aria-label={t('models.delete')}
                           onClick={() => setDeleting(model)}

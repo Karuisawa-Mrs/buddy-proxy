@@ -9,6 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useDeletePlatform } from '@/features/open-platforms/api'
 import { modelsReferencingPlatform } from '@/features/open-platforms/platform-references'
@@ -112,10 +113,12 @@ export function DeletePlatformButton({ platform }: { platform: Upstream }) {
           外面那个 span 上才看得见。 */}
       <span className='inline-flex flex-col items-end gap-0.5'>
         <Button
-          size='sm'
-          variant='outline'
-          className='text-destructive'
+          size='icon-sm'
+          variant='ghost'
+          className='text-destructive hover:text-destructive'
           disabled={!scanned}
+          aria-label={t('openPlatforms.delete')}
+          title={t('openPlatforms.delete')}
           onClick={() => {
             setError(null)
             // 队列 = 扫到的那些里还没删掉的。已经删成功过的那些不再回来：
@@ -124,7 +127,7 @@ export function DeletePlatformButton({ platform }: { platform: Upstream }) {
             setOpen(true)
           }}
         >
-          {t('openPlatforms.delete')}
+          <Trash2 />
         </Button>
         {!scanned && !scanFailed ? (
           <span className='text-xs text-muted-foreground'>

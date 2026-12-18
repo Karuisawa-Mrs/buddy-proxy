@@ -166,7 +166,7 @@ describe('额度归并', () => {
       // 行集合来自平台清单：这一家一定有行。
       ListUpstreams: () =>
         create(ListUpstreamsResponseSchema, {
-          upstreams: [create(UpstreamSchema, { id: 'minimax' })],
+          upstreams: [create(UpstreamSchema, { id: 'minimax', quotaPluginId: 'quota' })],
         }),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {

@@ -139,7 +139,11 @@ describe('上游页的状态徽章', () => {
     // 冷却中是黄色。额度用尽现在也标黄，但两档含义不同（这里只钉冷却）。
     expect(screen.getByText('冷却中').className).toContain('amber')
     // 后端给的是 state + 时刻 + 机器词；面板按语言渲染成一句。
-    expect(screen.getByText(/^冷却到 .+（上游拒绝服务）$/)).toBeInTheDocument()
+    // 状态列只留徽章：原因与恢复时刻不再另写一句。
+    const tableRow = screen.getByText('Qoder 全球区').closest('tr') as HTMLElement
+    const stateCell = within(tableRow).getByText('冷却中').closest('td') as HTMLElement
+    expect(stateCell).toHaveTextContent(/^冷却中$/)
+    expect(screen.queryByText(/冷却到/)).not.toBeInTheDocument()
     expect(screen.queryByText(/refused/)).not.toBeInTheDocument()
   })
 
@@ -165,7 +169,7 @@ describe('上游页的状态徽章', () => {
     expect(badge?.className).not.toContain('bg-destructive')
   })
 
-  it('额度用尽：窗口结束时刻跟着说', async () => {
+  it('额度用尽：状态列只留徽章，不写窗口结束时刻', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>
         create(ListUpstreamsResponseSchema, {
@@ -180,9 +184,8 @@ describe('上游页的状态徽章', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    expect(
-      await screen.findByText(/^额度用尽，窗口 .+ 结束$/)
-    ).toBeInTheDocument()
+    expect(await screen.findByText('额度用尽')).toBeInTheDocument()
+    expect(screen.queryByText(/窗口 .+ 结束/)).not.toBeInTheDocument()
   })
 
   it('平台能接，但名下账号有冷却与用尽：两种计数一起说', async () => {
@@ -202,12 +205,14 @@ describe('上游页的状态徽章', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    expect(
-      await screen.findByText(/^3 个账号里 1 个冷却到 .+，2 个额度用尽$/)
-    ).toBeInTheDocument()
+    const label = await screen.findByText('账号有状况的')
+    const tableRow = label.closest('tr') as HTMLElement
+    const stateCell = within(tableRow).getByText('就绪').closest('td') as HTMLElement
+    expect(stateCell).toHaveTextContent(/^就绪$/)
+    expect(screen.queryByText(/3 个账号里/)).not.toBeInTheDocument()
   })
 
-  it('熔断跳过另起一句，用分号连在原因后面', async () => {
+  it('熔断跳过的原因不再写在状态列', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>
         create(ListUpstreamsResponseSchema, {
@@ -224,12 +229,11 @@ describe('上游页的状态徽章', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    expect(
-      await screen.findByText(/个冷却到 .+；已跳过，恢复时间 .+$/)
-    ).toBeInTheDocument()
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    expect(screen.queryByText(/已跳过，恢复时间/)).not.toBeInTheDocument()
   })
 
-  it('没有账号与有账号没凭据分别说明', async () => {
+  it('没有账号与有账号没凭据都只显示未登录徽章', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>
         create(ListUpstreamsResponseSchema, {
@@ -249,20 +253,15 @@ describe('上游页的状态徽章', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    expect(
-      await screen.findByText('这个平台还没有账号：在「平台」页新增一个账号并登录')
-    ).toBeInTheDocument()
-    // 有账号只是没凭据：原因句留空，由账号行自己说缺什么。
-    expect(
-      screen.queryByText('没有可用凭据：在「平台」页填写 API Key 或登录')
-    ).not.toBeInTheDocument()
-    // 有账号只是没凭据：原因区留空，状态格里除了徽标没有第二句话。
+    expect(await screen.findAllByText('未登录')).toHaveLength(2)
+    expect(screen.queryByText('这个平台还没有账号：在「平台」页新增一个账号并登录')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有可用凭据/)).not.toBeInTheDocument()
     const tableRow = screen.getByText('没有凭据的').closest('tr') as HTMLElement
     const stateCell = within(tableRow).getByText('未登录').closest('td') as HTMLElement
     expect(stateCell).toHaveTextContent(/^未登录$/)
   })
 
-  it('其余不能接的状态各有自己的原句', async () => {
+  it('其余不能接的状态各有自己的徽章，原因句不再写', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>
         create(ListUpstreamsResponseSchema, {
@@ -282,20 +281,15 @@ describe('上游页的状态徽章', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    expect(
-      await screen.findByText('这个平台的账号均已关闭：在「平台」页启用一个')
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('凭据已过期：等待自动刷新，或重新登录')
-    ).toBeInTheDocument()
-    expect(screen.getByText('凭据被拒绝：重新登录')).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        '上游将模型排入队列，暂时无法发送，需等待上游放行。'
-      )
-    ).toBeInTheDocument()
-    // 徽标说「正在登录」一次；原因句不再重复同一句。
-    expect(screen.getAllByText('正在登录')).toHaveLength(1)
+    expect(await screen.findByText('已停用')).toBeInTheDocument()
+    expect(screen.getByText('登录过期了')).toBeInTheDocument()
+    expect(screen.getByText('登录被拒了')).toBeInTheDocument()
+    expect(screen.getByText('排队中')).toBeInTheDocument()
+    expect(screen.getByText('正在登录')).toBeInTheDocument()
+    expect(screen.queryByText(/这个平台的账号均已关闭/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/凭据已过期/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/凭据被拒绝/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/上游将模型排入队列/)).not.toBeInTheDocument()
   })
 
   it('面板不自己拼状态：后端说没登录，就显示没登录', async () => {

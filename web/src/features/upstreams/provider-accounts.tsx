@@ -539,18 +539,6 @@ export function ProviderAccounts({
       </Table>
       )}
 
-      <div className='grid gap-1'>
-        <p className='text-sm font-medium'>
-          {t('upstreams.credentialsLabel')}
-        </p>
-        <p className='text-xs text-muted-foreground'>
-          {active
-            ? t('upstreams.accountCredentials', {
-                name: active.alias || t('upstreams.unnamedAccount'),
-              })
-            : t('upstreams.noAccountSelected')}
-        </p>
-      </div>
 
       {allCredentials.isPending ? (
         <LoadingState />

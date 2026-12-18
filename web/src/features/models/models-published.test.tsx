@@ -152,7 +152,7 @@ describe('主路由模型的公布数', () => {
     expect(screen.queryByText('未公布')).not.toBeInTheDocument()
   })
 
-  it('上下文与输出 token 永远显示具体数字，没有值显示 0 而不是继承', async () => {
+  it('上下文与输出 token 按 K / M 换算，没有值显示 0 而不是继承', async () => {
     const client = mockAdminClient({
       ListPublishedModels: () =>
         create(ListPublishedModelsResponseSchema, {
@@ -181,7 +181,7 @@ describe('主路由模型的公布数', () => {
 
     renderWithClient({ client, children: <PublishedModelsPage /> })
 
-    expect(await screen.findByText('200,000 / 50,000')).toBeInTheDocument()
+    expect(await screen.findByText('200K / 50K')).toBeInTheDocument()
     expect(screen.getByText('0 / 0')).toBeInTheDocument()
     expect(screen.queryByText(/继承/)).not.toBeInTheDocument()
   })

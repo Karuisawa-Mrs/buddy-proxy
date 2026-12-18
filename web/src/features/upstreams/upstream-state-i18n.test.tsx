@@ -29,7 +29,7 @@ describe('平台行的状态原因（英文）', () => {
     localStorage.removeItem('agentfacade.lang')
   })
 
-  it('冷却、账号计数与熔断都用英文词典', async () => {
+  it('状态徽章用英文词典，原因句不再写', async () => {
     await setLang('en')
     const client = mockAdminClient({
       ListUpstreams: () =>
@@ -54,14 +54,10 @@ describe('平台行的状态原因（英文）', () => {
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
-    expect(
-      await screen.findByText(/^Cooling until .+ \(Upstream refused the request\)$/)
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        /^Of 3 accounts, 1 account cooling until .+, 2 accounts out of credits; Skipped, resumes at .+$/
-      )
-    ).toBeInTheDocument()
+    expect(await screen.findByText('Cooling down')).toBeInTheDocument()
+    expect(screen.getByText('Ready')).toBeInTheDocument()
+    expect(screen.queryByText(/Cooling until/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Of 3 accounts/)).not.toBeInTheDocument()
     expect(screen.queryByText(/冷却到/)).not.toBeInTheDocument()
   })
 })

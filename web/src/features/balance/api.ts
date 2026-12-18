@@ -1,10 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import {
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { GetBalanceRequestSchema } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { useAdminClient } from '@/features/auth/client-provider'
@@ -21,34 +16,19 @@ export const balanceKeys = queryKeys.balances
  * 回来的每一条是一个账号的额度：余额、积分、套餐额度，三样各是各的，
  * 前端不把它们加起来。
  */
-export function useBalance(upstreamId: string) {
+export function useBalance(
+  upstreamId: string,
+  options: { enabled?: boolean } = {}
+) {
   const client = useAdminClient()
   return useQuery({
     queryKey: queryKeys.balances.all(upstreamId),
     queryFn: () =>
       client.getBalance(create(GetBalanceRequestSchema, { upstreamId })),
+    enabled: options.enabled,
   })
 }
 
-/**
- * 按上游各问一趟额度，谁先回来谁先渲染。
- *
- * 一次全量要等所有平台，慢的平台拖累快的。拆成一条上游一条查询之后，
- * 各自独立：慢的那家只是它自己那张卡慢着。
- *
- * 查询键跟 useBalance 用同一个（balanceKeys.all），这样「刷新额度」写回来的
- * 数据能同时喂到两边。
- */
-export function useBalances(upstreamIds: string[]) {
-  const client = useAdminClient()
-  return useQueries({
-    queries: upstreamIds.map((upstreamId) => ({
-      queryKey: queryKeys.balances.all(upstreamId),
-      queryFn: () =>
-        client.getBalance(create(GetBalanceRequestSchema, { upstreamId })),
-    })),
-  })
-}
 
 /**
  * 「刷新额度」：现在就去问一趟上游。

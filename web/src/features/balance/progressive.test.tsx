@@ -16,7 +16,8 @@ import { renderWithClient } from '@/test/render'
 /** 平台清单：额度页的行集合。 */
 function platformList(ids: string[]) {
   return create(ListUpstreamsResponseSchema, {
-    upstreams: ids.map((id) => create(UpstreamSchema, { id })),
+    upstreams: ids.map((id) =>
+      create(UpstreamSchema, { id, quotaPluginId: 'quota' })),
   })
 }
 
@@ -72,7 +73,8 @@ describe('额度按平台并发拉', () => {
     expect(screen.getAllByText('额度').length).toBeGreaterThan(0)
   })
 
-  it('平台清单说一家问一趟：一家一次，没有额外的全量', async () => {
+  it('默认不问，点开哪家问哪家：一家一次', async () => {
+    const user = userEvent.setup({ delay: null })
     const asked: string[] = []
     const client = mockAdminClient({
       ListUpstreams: () => platformList(['minimax', 'qoder']),
@@ -87,12 +89,17 @@ describe('额度按平台并发拉', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    // 两个平台各一行。
-    await screen.findByRole('listitem', { name: 'minimax 额度行' })
-    await screen.findByRole('listitem', { name: 'qoder 额度行' })
-    await waitFor(() => {
-      expect(asked).toEqual(['minimax', 'qoder'])
-    })
+    const minimax = await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    const qoder = await screen.findByRole('listitem', { name: 'qoder 额度行' })
+    expect(asked).toEqual([])
+    await user.click(
+      within(minimax).getByRole('button', { name: '展开 minimax 的额度明细' })
+    )
+    await waitFor(() => expect(asked).toEqual(['minimax']))
+    await user.click(
+      within(qoder).getByRole('button', { name: '展开 qoder 的额度明细' })
+    )
+    await waitFor(() => expect(asked).toEqual(['minimax', 'qoder']))
   })
 
   it('慢的那家自己慢着，快的那家先渲染', async () => {
@@ -117,7 +124,7 @@ describe('额度按平台并发拉', () => {
     expect(screen.queryByText('账号 slow 主账号')).toBeNull()
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
     expect(
-      screen.getByRole('listitem', { name: 'slow 额度行 正在读取' }),
+      screen.getByRole('listitem', { name: 'slow 额度行' }),
     ).toBeInTheDocument()
   })
 
@@ -135,15 +142,19 @@ describe('额度按平台并发拉', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    // 好的一家照常出数。
-    await screen.findByRole('listitem', { name: 'good 额度行' })
-    // 崩的那家自己报错，可以自己重试。
-    await screen.findByRole('button', { name: '重试' }, { timeout: 15000 })
+    const user = userEvent.setup({ delay: null })
+    // 好的一家点开照常出数。
     await openPlatform('good')
     expect(screen.getByText('账号 good 主账号')).toBeInTheDocument()
+    // 崩的那家点开后自己报错，可以自己重试。
+    const badRow = screen.getByRole('listitem', { name: 'bad 额度行' })
+    await user.click(
+      within(badRow).getByRole('button', { name: '展开 bad 的额度明细' })
+    )
+    await screen.findByRole('button', { name: '重试' }, { timeout: 15000 })
   }, 20000)
 
-  it('所有平台都没问出来：给一个统一入口，点一次两家都重问', async () => {
+  it('两家都点开都失败：逐行各自重试，没有统一入口', async () => {
     const user = userEvent.setup({ delay: null })
     const asked: string[] = []
     const client = mockAdminClient({
@@ -157,26 +168,27 @@ describe('额度按平台并发拉', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    // 全家都挂了，统一入口出现。
-    await screen.findByRole(
-      'button',
-      { name: '全部重试' },
-      { timeout: 15000 }
+    const minimax = await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    const qoder = await screen.findByRole('listitem', { name: 'qoder 额度行' })
+    await user.click(
+      within(minimax).getByRole('button', { name: '展开 minimax 的额度明细' })
     )
-    expect(screen.getByText('所有平台都没问出来')).toBeInTheDocument()
-    expect(asked.filter((id) => id === 'minimax')).toHaveLength(1)
-    expect(asked.filter((id) => id === 'qoder')).toHaveLength(1)
-
-    await user.click(screen.getByRole('button', { name: '全部重试' }))
-
-    // 两家都重新问了一遍，不用逐行点。
-    await waitFor(
-      () => {
-        expect(asked.filter((id) => id === 'minimax')).toHaveLength(2)
-        expect(asked.filter((id) => id === 'qoder')).toHaveLength(2)
-      },
-      { timeout: 5000 }
+    await user.click(
+      within(qoder).getByRole('button', { name: '展开 qoder 的额度明细' })
     )
+    await waitFor(() => {
+      expect(asked.filter((id) => id === 'minimax')).toHaveLength(1)
+      expect(asked.filter((id) => id === 'qoder')).toHaveLength(1)
+    })
+    const retries = await screen.findAllByRole('button', { name: '重试' })
+    expect(retries).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: '全部重试' })).toBeNull()
+
+    await user.click(retries[0])
+    await waitFor(() => {
+      expect(asked.filter((id) => id === 'minimax')).toHaveLength(2)
+      expect(asked.filter((id) => id === 'qoder')).toHaveLength(1)
+    })
   }, 20000)
 
   it('只有一家失败：不出统一入口，还是逐行各自报错', async () => {
@@ -193,15 +205,20 @@ describe('额度按平台并发拉', () => {
 
     renderWithClient({ client, children: <BalancePage /> })
 
+    const user = userEvent.setup({ delay: null })
     await screen.findByRole('listitem', { name: 'good 额度行' })
-    // 崩的那家自己报错，可以自己重试。
+    const badRow = await screen.findByRole('listitem', { name: 'bad 额度行' })
+    // 崩的那家点开后自己报错，可以自己重试。
+    await user.click(
+      within(badRow).getByRole('button', { name: '展开 bad 的额度明细' })
+    )
     await screen.findByRole('button', { name: '重试' }, { timeout: 15000 })
     // 只有一家失败：没有统一入口。
     expect(screen.queryByRole('button', { name: '全部重试' })).toBeNull()
     expect(screen.queryByText('所有平台都没问出来')).toBeNull()
   }, 20000)
 
-  it('刷新之后各平台那条重新问一遍，行里的数换成新的', async () => {
+  it('刷新发一趟全量；点开某家才问那一家', async () => {
     const user = userEvent.setup({ delay: null })
     const asked: { upstreamId: string; force: boolean }[] = []
     const client = mockAdminClient({
@@ -215,14 +232,20 @@ describe('额度按平台并发拉', () => {
     })
 
     renderWithClient({ client, children: <BalancePage /> })
-    await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    const row = await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    expect(asked).toEqual([])
 
     await user.click(screen.getByRole('button', { name: '刷新额度' }))
 
     await waitFor(() => {
-      expect(asked.filter((c) => c.upstreamId === 'minimax')).toHaveLength(2)
+      expect(asked).toEqual([{ upstreamId: '', force: true }])
     })
-    // 刷新那一趟是带 force 的全量。
-    expect(asked.some((c) => c.upstreamId === '' && c.force)).toBe(true)
+    await user.click(
+      within(row).getByRole('button', { name: '展开 minimax 的额度明细' })
+    )
+    await waitFor(() => {
+      expect(asked.filter((c) => c.upstreamId === 'minimax')).toHaveLength(1)
+      expect(asked[0]).toEqual({ upstreamId: '', force: true })
+    })
   })
 })

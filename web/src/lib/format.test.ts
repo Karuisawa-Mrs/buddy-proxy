@@ -11,6 +11,7 @@ import {
   formatUptime,
   isFarFuture,
   remainingDays,
+  formatTokenCount,
 } from '@/lib/format'
 
 /**
@@ -50,6 +51,39 @@ describe('大数的写法', () => {
 
   it('千分位那种写法还在', () => {
     expect(formatCount(12345)).toBe('12,345')
+  })
+})
+
+/**
+ * 上下文与输出上限：只留 K / M，小数向下丢。1000 以下照原样，0 与没值都是 0。
+ */
+describe('token 上限的数', () => {
+  it('1000 以下照原样', () => {
+    expect(formatTokenCount(0)).toBe('0')
+    expect(formatTokenCount(999)).toBe('999')
+  })
+
+  it('上千写成 K，小数向下丢', () => {
+    expect(formatTokenCount(1000)).toBe('1K')
+    expect(formatTokenCount(128_000)).toBe('128K')
+    expect(formatTokenCount(128_999)).toBe('128K')
+    expect(formatTokenCount(999_999)).toBe('999K')
+  })
+
+  it('上百万写成 M，小数向下丢', () => {
+    expect(formatTokenCount(1_000_000)).toBe('1M')
+    expect(formatTokenCount(1_280_000)).toBe('1M')
+    expect(formatTokenCount(12_345_678)).toBe('12M')
+  })
+
+  it('bigint 与负数的边界', () => {
+    expect(formatTokenCount(200_000n)).toBe('200K')
+    expect(formatTokenCount(-128_000)).toBe('-128K')
+  })
+
+  it('没有值是 0', () => {
+    expect(formatTokenCount(undefined)).toBe('0')
+    expect(formatTokenCount(null)).toBe('0')
   })
 })
 

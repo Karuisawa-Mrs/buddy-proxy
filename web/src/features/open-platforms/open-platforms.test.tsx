@@ -519,22 +519,18 @@ describe('面板上的开放平台', () => {
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(
-      screen.getByText(/^3个模型· 更新时间：/)
-    ).toBeInTheDocument()
+    expect(screen.getByText('3个模型')).toBeInTheDocument()
   })
 
-  it('没拉过：说没拉过，不说 0 也不说 1970', async () => {
+  it('没拉过：只写模型数，不写更新时间也不写 1970', async () => {
     const client = clientWith([openPlatform({ modelsFetchedAtMs: 0n })])
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
     await screen.findByText('我的中转站')
-    expect(
-      screen.getByText(/^2个模型· 更新时间：/)
-    ).toBeInTheDocument()
-    // 正面钉住文案：删成空串也照样没有 1970，只有这一句能抓住。
-    expect(screen.getByText('没拉过')).toBeInTheDocument()
+    expect(screen.getByText('2个模型')).toBeInTheDocument()
+    expect(screen.queryByText('没拉过')).not.toBeInTheDocument()
+    expect(screen.queryByText(/更新时间/)).not.toBeInTheDocument()
     expect(screen.queryByText(/1970/)).not.toBeInTheDocument()
   })
 

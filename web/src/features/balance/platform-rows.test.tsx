@@ -1,4 +1,4 @@
-import { create } from '@bufbuild/protobuf'
+import { create, type MessageInitShape } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -16,8 +16,17 @@ import { mockAdminClient } from '@/test/mock-transport'
 import { renderWithClient } from '@/test/render'
 
 /** 平台清单里的一行。额度页的行集合来自它。 */
-function platform(id: string, label = '') {
-  return create(UpstreamSchema, { id, label })
+function platform(
+  id: string,
+  label = '',
+  overrides: Partial<MessageInitShape<typeof UpstreamSchema>> = {},
+) {
+  const base: MessageInitShape<typeof UpstreamSchema> = {
+    id,
+    label,
+    quotaPluginId: 'quota',
+  }
+  return create(UpstreamSchema, Object.assign(base, overrides))
 }
 
 /** 一份平台清单：`ListUpstreams` 的答复。 */
@@ -52,7 +61,13 @@ describe('一个平台一行', () => {
   it('同一平台的两个账号收在一行里，默认折叠，点开才看明细', async () => {
     const user = userEvent.setup({ delay: null })
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('tokenrhythm')]),
+      ListUpstreams: () =>
+        platformList([
+          platform('tokenrhythm', '', {
+            accountCount: 2,
+            quota: balanceQuota('tokenrhythm', 'tenant-1', 1200, '租户一'),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [
@@ -88,7 +103,13 @@ describe('一个平台一行', () => {
   it('默认折叠，点展开看明细，再点收起', async () => {
     const user = userEvent.setup({ delay: null })
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('qoder-cn')]),
+      ListUpstreams: () =>
+        platformList([
+          platform('qoder-cn', '', {
+            accountCount: 1,
+            quota: balanceQuota('qoder-cn', 'acc-1', 1200),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [balanceQuota('qoder-cn', 'acc-1', 1200)],
@@ -120,9 +141,34 @@ describe('一个平台一行', () => {
       within(row).queryByRole('region', { name: 'qoder-cn 额度明细' })
     ).toBeNull()
   })
-  it('摘要挑最有信息量的那一档：有套餐额度就写套餐额度', async () => {
+  it('折叠摘要直接用平台清单里缓存的套餐额度', async () => {
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('minimax')]),
+      ListUpstreams: () =>
+        platformList([
+          platform('minimax', '', {
+            accountCount: 2,
+            quota: create(UpstreamQuotaSchema, {
+              upstreamId: 'minimax',
+              accountId: 'acc-plan',
+              tokenPlan: create(TokenPlanSchema, {
+                windows: [
+                  create(TokenPlanWindowSchema, {
+                    label: 'general',
+                    kind: 'interval',
+                    remainingPercent: 72,
+                    resetsAt: 0n,
+                  }),
+                  create(TokenPlanWindowSchema, {
+                    label: 'general',
+                    kind: 'weekly',
+                    remainingPercent: 15,
+                    resetsAt: 0n,
+                  }),
+                ],
+              }),
+            }),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [
@@ -167,10 +213,10 @@ describe('一个平台一行', () => {
     expect(within(row).getAllByText(/剩 72%/).length).toBeGreaterThan(0)
     // 摘要里每个窗口都带窗口类型标签。
     expect(
-      within(row).getAllByText('套餐额度 · 5 小时').length
+      within(row).getAllByText('5 小时').length
     ).toBeGreaterThan(0)
     expect(
-      within(row).getAllByText('套餐额度 · 每周').length
+      within(row).getAllByText('每周').length
     ).toBeGreaterThan(0)
   })
 })
@@ -179,10 +225,13 @@ describe('一个平台一行', () => {
  * 没有额度数据的平台不展示；加载中与出错的平台仍保留位置。
  */
 describe('平台清单与额度数据的可见性', () => {
-  it('额度答复里只有别家：没有额度数据的平台不显示', async () => {
+  it('没有额度能力的平台不显示，哪怕答复里有别人', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>
-        platformList([platform('minimax'), platform('sense-nova')]),
+        platformList([
+          platform('minimax'),
+          platform('sense-nova', '', { quotaPluginId: '' }),
+        ]),
       GetBalance: (input) =>
         create(GetBalanceResponseSchema, {
           quotas:
@@ -203,26 +252,33 @@ describe('平台清单与额度数据的可见性', () => {
     expect(screen.queryByText('sense-nova')).toBeNull()
   })
 
-  it('额度还在读：写正在读取，不是暂无额度数据', async () => {
+  it('折叠时不发请求：没有缓存摘要就写暂无额度数据', async () => {
+    const asked: string[] = []
     const client = mockAdminClient({
       ListUpstreams: () => platformList([platform('minimax')]),
-      // 平台清单到了，这一家的额度还没回来。
-      GetBalance: () => new Promise<never>(() => {}),
+      GetBalance: (input) => {
+        asked.push(input.upstreamId ?? '')
+        return create(GetBalanceResponseSchema, { quotas: [] })
+      },
     })
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    const row = await screen.findByRole('listitem', {
-      name: 'minimax 额度行 正在读取',
-    })
-    expect(row).toHaveTextContent('正在读取')
-    expect(row).not.toHaveTextContent('暂无额度数据')
+    const row = await screen.findByRole('listitem', { name: 'minimax 额度行' })
+    expect(row).toHaveTextContent('暂无额度数据')
+    expect(row).not.toHaveTextContent('正在读取')
+    expect(asked).toEqual([])
   })
 
   it('标题用平台的显示名，行容器仍按 id 定位', async () => {
     const client = mockAdminClient({
       ListUpstreams: () =>
-        platformList([platform('minimax', 'MiniMax Code')]),
+        platformList([
+          platform('minimax', 'MiniMax Code', {
+            accountCount: 1,
+            quota: balanceQuota('minimax', 'acc-1', 100),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [balanceQuota('minimax', 'acc-1', 100)],
@@ -239,7 +295,13 @@ describe('平台清单与额度数据的可见性', () => {
 
   it('平台没设名字：标题退回 id', async () => {
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('qoder', '')]),
+      ListUpstreams: () =>
+        platformList([
+          platform('qoder', '', {
+            accountCount: 1,
+            quota: balanceQuota('qoder', 'acc-1', 100),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [balanceQuota('qoder', 'acc-1', 100)],
@@ -256,7 +318,8 @@ describe('平台清单与额度数据的可见性', () => {
 describe('没有额度数据的平台不展示', () => {
   it('平台没有报额度：不占行，页面写明暂无额度数据', async () => {
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('zcode')]),
+      ListUpstreams: () =>
+        platformList([platform('zcode', '', { quotaPluginId: '' })]),
       GetBalance: () => create(GetBalanceResponseSchema, { quotas: [] }),
     })
 
@@ -268,7 +331,7 @@ describe('没有额度数据的平台不展示', () => {
     expect(screen.queryByRole('listitem', { name: 'zcode 额度行' })).toBeNull()
   })
 
-  it('只有服务端结论没有数字：平台不占行', async () => {
+  it('只有服务端结论没有数字：平台仍占行，写结论不写数据', async () => {
     const noQuota = create(UpstreamQuotaSchema, {
       upstreamId: 'zcode',
       accountId: 'acc-1',
@@ -276,22 +339,38 @@ describe('没有额度数据的平台不展示', () => {
       message: '还没有登录 ZCode，无法查询额度',
     })
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('zcode')]),
+      ListUpstreams: () =>
+        platformList([
+          platform('zcode', '', {
+            accountCount: 1,
+            quota: create(UpstreamQuotaSchema, {
+              upstreamId: 'zcode',
+              accountId: 'acc-1',
+              quotaState: 'no_quota',
+              message: '还没有登录 ZCode，无法查询额度',
+            }),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, { quotas: [noQuota] }),
     })
 
     renderWithClient({ client, children: <BalancePage /> })
 
-    expect(
-      await screen.findByText('暂无可展示额度的平台')
-    ).toBeInTheDocument()
-    expect(screen.queryByRole('listitem', { name: 'zcode 额度行' })).toBeNull()
+    const row = await screen.findByRole('listitem', { name: 'zcode 额度行' })
+    expect(row).toHaveTextContent('额度用尽')
+    expect(screen.queryByText('暂无可展示额度的平台')).not.toBeInTheDocument()
   })
 
   it('平台内没有数字额度的账号不在明细里显示', async () => {
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('minimax')]),
+      ListUpstreams: () =>
+        platformList([
+          platform('minimax', '', {
+            accountCount: 1,
+            quota: balanceQuota('minimax', 'acc-money', 100, '有钱的'),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [
@@ -328,7 +407,15 @@ describe('有额度的平台全部平铺', () => {
 
   function client() {
     return mockAdminClient({
-      ListUpstreams: () => platformList(ids.map((id) => platform(id))),
+      ListUpstreams: () =>
+        platformList(
+          ids.map((id, index) =>
+            platform(id, '', {
+              accountCount: 1,
+              quota: balanceQuota(id, `${id}-acc`, 100 - index),
+            }),
+          ),
+        ),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: ids.map((id, index) =>
@@ -356,7 +443,24 @@ describe('有额度的平台全部平铺', () => {
 describe('余量是 0', () => {
   it('总额是 0、余量是 0：摆出「0 点」，note 也在', async () => {
     const client = mockAdminClient({
-      ListUpstreams: () => platformList([platform('zcode')]),
+      ListUpstreams: () =>
+        platformList([
+          platform('zcode', '', {
+            accountCount: 1,
+            quota: create(UpstreamQuotaSchema, {
+              upstreamId: 'zcode',
+              accountId: 'acc-1',
+              balance: create(BalanceSummarySchema, {
+                available: 0,
+                unit: 'credits',
+                total: 0,
+                used: 0,
+                note: '已领到「X」，23:00 生效',
+              }),
+              message: '火山方舟 Agent Plan 额度已取到（3 窗）。',
+            }),
+          }),
+        ]),
       GetBalance: () =>
         create(GetBalanceResponseSchema, {
           quotas: [
