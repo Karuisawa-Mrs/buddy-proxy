@@ -293,3 +293,32 @@ func TestUpdatePlatformRenameRejectedForPlugin(t *testing.T) {
 		t.Fatalf("拒绝改名不得改数据:\nbefore=%#v\nafter=%#v", before, after)
 	}
 }
+
+func TestUpdatePlatformRenameRejectedForOrphanPluginRow(t *testing.T) {
+	svc, st := seedModelsURLService(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := st.InsertPlatform(ctx, store.PlatformRow{
+		ID: "synth-gone", Label: "Gone", BaseURL: "", Models: emptyModelsJSON(),
+		TraitsFromCommon: true, Kind: "", Headers: "[]",
+		CreatedAt: now, UpdatedAt: now,
+		PluginIDs: []string{"synth-gone"},
+	}); err != nil {
+		t.Fatalf("InsertPlatform: %v", err)
+	}
+	before := snapshotPlatformState(t, st)
+	newID := "synth-renamed"
+	_, err := svc.UpdatePlatform(ctx, connect.NewRequest(&adminv1.UpdatePlatformRequest{
+		Id: "synth-gone", NewId: &newID, Label: "改名",
+	}))
+	if err == nil {
+		t.Fatalf("插件不在当前列表但行仍挂着插件 id 时，改名应被拒")
+	}
+	if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+		t.Fatalf("错误码 = %v，想要 InvalidArgument（%v）", got, err)
+	}
+	after := snapshotPlatformState(t, st)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("拒绝改名不得改数据:\nbefore=%#v\nafter=%#v", before, after)
+	}
+}

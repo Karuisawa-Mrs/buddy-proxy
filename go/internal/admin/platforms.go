@@ -33,6 +33,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -522,7 +523,9 @@ func (s *service) UpdatePlatform(
 	if t := strings.TrimSpace(req.Msg.GetLabel()); t != "" {
 		label = t
 	}
-	pluginPlatform := s.isPluginKind(row.Kind)
+	pluginPlatform := s.isPluginKind(row.Kind) ||
+		slices.Contains(row.PluginIDs, row.ID) ||
+		pluginOwnsPlatformID(s.deps.Plugins, row.ID)
 	baseURL := row.BaseURL
 	if rename {
 		if pluginPlatform {

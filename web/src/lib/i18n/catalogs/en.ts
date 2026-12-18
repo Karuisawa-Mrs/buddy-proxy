@@ -770,6 +770,7 @@ export const en: Record<keyof typeof zh, string> = {
   'errors.admin.PLATFORM_ID_RESERVED': 'This id is reserved by the gateway',
   'errors.admin.PLATFORM_ID_TAKEN_BY_ACCOUNT': 'This id is already an account name',
   'errors.admin.PLATFORM_ID_NOT_PRESET': 'A plugin platform id must be a registered platform id',
+  'errors.admin.PLATFORM_ID_FIXED': 'This platform is registered by a plugin; its id cannot change',
   'errors.admin.PLATFORM_ALREADY_EXISTS': 'This platform id is already taken',
   'errors.admin.PLATFORM_LABEL_MISSING': 'Platform name is missing',
   'errors.admin.PLATFORM_BASE_URL_MISSING': 'URL is missing',

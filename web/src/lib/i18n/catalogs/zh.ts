@@ -756,6 +756,7 @@ export const zh = {
   'errors.admin.PLATFORM_ID_RESERVED': '这个 id 是网关自用的',
   'errors.admin.PLATFORM_ID_TAKEN_BY_ACCOUNT': '这个 id 已经是账号名',
   'errors.admin.PLATFORM_ID_NOT_PRESET': '该类型平台只能使用插件注册的平台 id',
+  'errors.admin.PLATFORM_ID_FIXED': '这个平台由插件注册，id 不能改',
   'errors.admin.PLATFORM_ALREADY_EXISTS': '这个平台 id 已经被占用',
   'errors.admin.PLATFORM_LABEL_MISSING': '平台名没有填',
   'errors.admin.PLATFORM_BASE_URL_MISSING': '地址没有填',
