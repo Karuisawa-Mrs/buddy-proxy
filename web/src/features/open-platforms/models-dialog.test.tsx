@@ -1148,7 +1148,7 @@ describe('自定义模型弹窗', () => {
     expect(sent).toEqual([])
   })
 
-  it('字段顺序：thinking / 档位 / tool call 在计费上面，计费折叠框最下面', async () => {
+  it('字段顺序：thinking / 档位一行，Tool Call 在 thinking 下面，计费折叠框最下面', async () => {
     const user = setup()
     openDialog(client({}))
 
@@ -1165,13 +1165,16 @@ describe('自定义模型弹窗', () => {
     expect(after(displayName, thinking)).toBe(true)
     expect(after(toolCall, billing)).toBe(true)
 
-    // 同一行：三个控件在同一个网格容器里。
-    expect(thinking.closest('.sm\\:grid-cols-3')).toBe(
-      toolCall.closest('.sm\\:grid-cols-3')
-    )
-    expect(levels.closest('.sm\\:grid-cols-3')).toBe(
-      toolCall.closest('.sm\\:grid-cols-3')
-    )
+    // 两列网格：thinking / 档位占第一行，Tool Call 是第三个，落到第二行第一列，
+    // 也就是 thinking 正下方。
+    const grid = thinking.closest('.sm\\:grid-cols-2')
+    expect(grid).not.toBeNull()
+    expect(levels.closest('.sm\\:grid-cols-2')).toBe(grid)
+    expect(toolCall.closest('.sm\\:grid-cols-2')).toBe(grid)
+    const cells = [...(grid?.children ?? [])]
+    expect(cells.indexOf(thinking.parentElement!)).toBe(0)
+    expect(cells.indexOf(levels.parentElement!)).toBe(1)
+    expect(cells.indexOf(toolCall.parentElement!)).toBe(2)
     // 计费折叠框展开后，计费倍率在它里面。
     await user.click(billing)
     expect(field('计费倍率')).toBeInTheDocument()

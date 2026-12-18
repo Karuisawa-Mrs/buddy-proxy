@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import type { Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { ExpandableRow } from '@/components/expandable-row'
+import {
+  LevelsField,
+  splitLevels,
+} from '@/components/model-levels-field'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -12,12 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -46,8 +44,6 @@ import {
   newRow,
   overrideFieldOf,
   overridesFromRows,
-  splitLevels,
-  orderedLevels,
   touchField,
   withId,
   type EditableText,
@@ -656,8 +652,8 @@ function ModelFields({
         </div>
       </div>
 
-      {/* 计费上面一行：thinking / 档位 / tool call 并排。 */}
-      <div className='grid gap-2 sm:grid-cols-3'>
+      {/* 计费上面：thinking / 档位 一行，Tool Call 在 thinking 下面一行。 */}
+      <div className='grid gap-2 sm:grid-cols-2'>
         <div className='grid gap-1'>
           <Label htmlFor='model-thinking'>
             {t('openPlatforms.thinkingLabel')}
@@ -874,88 +870,6 @@ function BillingFields({
   )
 }
 
-/**
- * 档位可选项：固定这几档。
- *
- * 目录报的档位与人工写下的档位都落在这张表里显示；老数据里有表外的档位时也照样
- * 摆出来，免得改别的格就把原值丢了。
- */
-export const LEVEL_OPTIONS = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const
-
-/**
- * 「可选档位」那一块：下拉框多选。
- *
- * 可选项固定为 LEVEL_OPTIONS；已选着的档位按固定顺序写回 `effortOptions`。
- * 目录或人工数据里有表外的档位时附在后面一起摆，不丢掉原值。
- */
-function LevelsField({
-  picked,
-  disabled,
-  problemId,
-  onChange,
-}: {
-  /** 现在选着的档位。 */
-  picked: string[]
-  /** 现在不是「档位可选」：下拉不展开。 */
-  disabled: boolean
-  /** 这一格的错误在界面上的位置。 */
-  problemId: string | undefined
-  onChange: (levels: string[]) => void
-}) {
-  const { t } = useTranslation()
-  const pickedSet = new Set(picked)
-  const extras = picked.filter(
-    (level) => !(LEVEL_OPTIONS as readonly string[]).includes(level)
-  )
-  const options = [...LEVEL_OPTIONS, ...extras]
-  const toggle = (level: string, checked: boolean) => {
-    const next = checked
-      ? [...picked, level]
-      : picked.filter((item) => item !== level)
-    onChange(orderedLevels(next, LEVEL_OPTIONS))
-  }
-  const selectedText = picked.length > 0 ? picked.join(', ') : '—'
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          id='model-effort-levels'
-          type='button'
-          variant='outline'
-          className='w-full justify-between font-normal'
-          disabled={disabled}
-          aria-label={t('openPlatforms.levelsLabel')}
-          aria-invalid={problemId ? true : undefined}
-          aria-describedby={problemId}
-        >
-          <span className='truncate font-mono text-sm'>{selectedText}</span>
-          <ChevronDown className='size-4 opacity-50' />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className='w-56'>
-        {options.map((level) => (
-          <DropdownMenuCheckboxItem
-            key={level}
-            checked={pickedSet.has(level)}
-            onSelect={(event) => event.preventDefault()}
-            onCheckedChange={(checked) => toggle(level, checked === true)}
-          >
-            <span className='font-mono text-sm'>{level}</span>
-          </DropdownMenuCheckboxItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
 
 /**
  * 平台卡片上那个入口。

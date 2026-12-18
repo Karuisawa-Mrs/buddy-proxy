@@ -8,6 +8,8 @@ import {
   CredentialStatusSchema,
   ListModelsResponseSchema,
   ListUpstreamsResponseSchema,
+  PublishedModelSchema,
+  PublishedTargetSchema,
   UpstreamSchema,
   UpstreamState,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
@@ -273,5 +275,85 @@ describe('模型编辑弹窗', () => {
     await user.click(screen.getByRole('tab', { name: /平台目标/ }))
 
     expect(screen.queryByLabelText('顺序')).not.toBeInTheDocument()
+  })
+
+  it('推理档位复用多选组件：选中的档位按固定顺序写回 effortOptions', async () => {
+    const user = userEvent.setup({ delay: null })
+    const submitted: unknown[] = []
+    renderWithClient({
+      client: catalogClient(),
+      children: (
+        <ModelDialog
+          open
+          model={create(PublishedModelSchema, {
+            id: 'buddy-max',
+            enabled: true,
+            strategy: 'single',
+            effortOptions: ['low'],
+            targets: [
+              create(PublishedTargetSchema, {
+                groupName: 'qoder',
+                upstreamModel: 'claude-sonnet-4',
+                weight: 1,
+                enabled: true,
+              }),
+            ],
+          })}
+          onOpenChange={() => {}}
+          onSubmit={(model) => submitted.push(model)}
+        />
+      ),
+    })
+
+    const trigger = screen.getByRole('button', { name: '推理档位' })
+    expect(trigger).toHaveTextContent('low')
+    expect(screen.queryByLabelText('推理档位（逗号分隔）')).not.toBeInTheDocument()
+
+    await user.click(trigger)
+    await user.click(
+      await screen.findByRole('menuitemcheckbox', { name: 'high' })
+    )
+    await user.keyboard('{Escape}')
+    // 固定顺序：low 在 high 前，中文逗号输入框已换成多选。
+    expect(trigger).toHaveTextContent('low, high')
+
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(submitted).toHaveLength(1)
+    })
+    expect(
+      (submitted[0] as { effortOptions: string[] }).effortOptions
+    ).toEqual(['low', 'high'])
+  })
+
+  it('排序按钮与平台目标页签同一行最右；弹窗描述与顺序提示已删除', async () => {
+    const user = userEvent.setup({ delay: null })
+    renderWithClient({
+      client: catalogClient(),
+      children: (
+        <ModelDialog open onOpenChange={() => {}} onSubmit={() => {}} />
+      ),
+    })
+
+    expect(
+      screen.queryByText('对外公布一个 id，背后挂一个或多个平台模型。')
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: /平台目标/ }))
+    expect(
+      screen.queryByText(
+        '顺序就是先后，排在前面的先接。要拖动排序就点下面的按钮'
+      )
+    ).not.toBeInTheDocument()
+
+    const tablist = screen.getByRole('tablist')
+    const sort = screen.getByRole('button', { name: '排序' })
+    expect(sort.parentElement).toBe(tablist.parentElement)
+    expect(tablist.parentElement?.lastElementChild).toBe(sort)
+
+    // 排序按钮仍在原处切换成完成排序，不回到目标列表里。
+    await user.click(sort)
+    const done = screen.getByRole('button', { name: '完成排序' })
+    expect(done.parentElement).toBe(tablist.parentElement)
   })
 })

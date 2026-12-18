@@ -4,6 +4,7 @@ import type {
 } from '@/gen/agentfacade/admin/v1/admin_pb'
 import { intFieldProblem, MAX_INT32 } from '@/lib/int-field'
 import i18n from '@/lib/i18n'
+import { splitLevels } from '@/components/model-levels-field'
 
 /**
  * 整数格子的判据仍是 lib/int-field 那份；这里只把那半句话翻成面板语言。
@@ -666,31 +667,6 @@ function writeBilling(
   }
 }
 
-/** 逗号分隔的档位原文 → 那几档。多打的逗号、空白都不算一档。 */
-export function splitLevels(text: string): string[] {
-  return text
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean)
-}
-
-/**
- * 档位排成摆出来的那个顺序。
- *
- * 目录报的那几档在前（照目录的顺序）、手工加的跟在后面（照加进来的先后）。
- * 勾选框、chip 上的移除、手敲一档，三处都过这一个函数 —— 界面上的顺序就是存进
- * `effort_options` 的顺序，不另记一份。
- */
-export function orderedLevels(
-  levels: readonly string[],
-  catalogLevels: readonly string[]
-): string[] {
-  const wanted = new Set(levels)
-  return [
-    ...catalogLevels.filter((level) => wanted.has(level)),
-    ...[...wanted].filter((level) => !catalogLevels.includes(level)),
-  ]
-}
 function numberValue(text: string): number | undefined {
   const trimmed = text.trim()
   if (!trimmed) return undefined

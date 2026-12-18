@@ -12,7 +12,6 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -29,6 +28,10 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DragSortList } from '@/components/drag-sort-list'
+import {
+  LevelsField,
+  splitLevels,
+} from '@/components/model-levels-field'
 import { ModelPicker } from '@/features/models/model-picker'
 import { GroupPicker } from '@/features/models/group-picker'
 import { intFieldProblem, MAX_INT32 } from '@/lib/int-field'
@@ -495,12 +498,10 @@ export function ModelDialog({
           <DialogTitle>
             {model ? t('models.dialogEditTitle') : t('models.dialogAddTitle')}
           </DialogTitle>
-          <DialogDescription>
-            {t('models.dialogDescription')}
-          </DialogDescription>
         </DialogHeader>
 
         <Tabs value={tab} onValueChange={setTab}>
+          <div className='flex items-center justify-between gap-2'>
           <TabsList>
             <TabsTrigger value='basic'>
               {t('models.tabBasic')}
@@ -511,6 +512,16 @@ export function ModelDialog({
               {targetsProblem ? <RequiredDot /> : null}
             </TabsTrigger>
           </TabsList>
+            {tab === 'targets' ? (
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => setSorting((prev) => !prev)}
+              >
+                {sorting ? t('models.sortDone') : t('models.sortStart')}
+              </Button>
+            ) : null}
+          </div>
 
           <TabsContent value='basic' className='grid gap-4'>
             <div className='grid gap-2'>
@@ -709,11 +720,15 @@ export function ModelDialog({
               <Label htmlFor='model-effort'>
                 {t('models.effortLabel')}
               </Label>
-              <Input
+              <LevelsField
                 id='model-effort'
-                value={draft.effortOptions}
-                onChange={(event) => patch({ effortOptions: event.target.value })}
-                placeholder='low, medium, high'
+                ariaLabel={t('models.effortLabel')}
+                picked={splitLevels(draft.effortOptions)}
+                disabled={draft.reasoning === 'no'}
+                problemId={undefined}
+                onChange={(levels) =>
+                  patch({ effortOptions: levels.join(', ') })
+                }
               />
               <p className='text-xs text-muted-foreground'>
                 {t('models.effortHint')}
@@ -779,28 +794,9 @@ export function ModelDialog({
                   )}
                   onMove={moveTarget}
                 />
-                <Button
-                  variant='outline'
-                  size='sm'
-                  className='w-fit'
-                  onClick={() => setSorting(false)}
-                >
-                  {t('models.sortDone')}
-                </Button>
               </>
             ) : (
               <>
-                <p className='text-xs text-muted-foreground'>
-                  {t('models.orderHint')}
-                </p>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  className='w-fit'
-                  onClick={() => setSorting(true)}
-                >
-                  {t('models.sortStart')}
-                </Button>
                 <ul
                   aria-label={t('models.targetOrderLabel')}
                   className='grid gap-2'
