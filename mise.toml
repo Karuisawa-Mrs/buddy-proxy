@@ -909,14 +909,14 @@ description = "面板的 e2e 套件（真浏览器 + 本地网关，不发真请
 depends = ["web:build"]
 # 遥测关掉：这是本机的私有库，别往外发使用数据。
 # 不进 check 的 depends：框架还是 pre-1.0，而且每次运行都要起一个实例。
-run = "E2E_TELEMETRY_DISABLED=1 pnpm exec e2e run --reporter list,junit"
+run = "cd ts-server && E2E_TELEMETRY_DISABLED=1 pnpm exec e2e run --reporter list,junit"
 
 [tasks."test:panel:e2e:typecheck"]
 description = "Type-check the panel e2e suite (e2e.config.ts and tests/)"
 # Its own tsconfig (no jsdom, the e2e globals), so `web:typecheck` does not reach it.
 # It is in `check`'s depends: the suite itself needs a browser, but its types are
 # offline and cheap — that is where drift went unnoticed.
-run = "pnpm exec tsc -p ts-server/tsconfig.e2e.json"
+run = "cd ts-server && pnpm exec tsc -p tsconfig.e2e.json"
 
 # ── 构建 ──────────────────────────────────────────────────────────────────
 
