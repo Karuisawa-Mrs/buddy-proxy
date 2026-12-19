@@ -1472,7 +1472,7 @@ func (p *Pipe) ForwardStreamViaPlugin(ctx context.Context, clientDialect dialect
 // stop and bubble — never a silent degrade to passthrough.
 //
 // TS correspondence: the TS gateway has no hosted-execution layer at
-// all today (grep: zero web_search execution in ts-server/lib; the
+// all today (grep: zero web_search execution in 旧 TS 版/lib; the
 // Go dialect layer's hosted-tool handling is marked Go-new). This
 // wiring therefore has no TS behavior to preserve — it lands the
 // plan §5.1 route-A shape (gateway intercepts, executes, continuation

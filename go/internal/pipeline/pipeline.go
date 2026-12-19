@@ -7,7 +7,7 @@
 //	            --DecodeResponse/DecodeStream(upstreamDialect)--> []ir.Event
 //	            --EncodeResponse/EncodeStream(clientDialect)--> client wire
 //
-// TS correspondence: this is the happy-path core of ts-server/lib/router/
+// TS correspondence: this is the happy-path core of 旧 TS 版/lib/router/
 // app.ts handle() + lib/upstream/forward/ (decode the client dialect to
 // the normalized shape, build the target dialect's request, send, normalize
 // the reply). The dispatch order for this slice fixes the Go shapes

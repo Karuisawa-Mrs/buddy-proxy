@@ -4,7 +4,7 @@
 `test/fixtures/`、`README.md` 都在目录内。宿主仓库只提供通用插件运行时与
 `agentfacade-plugin-test` 运行器，不在宿主里写本插件的行为用例。
 
-MiniMax Code 插件（TS 平移源：`ts-server/lib/minimax/`）：`kind=minimax`、
+MiniMax Code 插件（TS 平移源：`旧 TS 版/lib/minimax/`）：`kind=minimax`、
 设备码登录（`login=device`）、推理凭据即会话（`inferWith=session`）、
 `policies=["single","fallback"]`；导出 `manifest` / `models` / `loginFlow` /
 `quotaProbe` / `health` / `credential` / `startup` / `forward` / `forwardStream` /

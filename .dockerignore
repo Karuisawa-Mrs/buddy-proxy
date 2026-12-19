@@ -1,13 +1,11 @@
-# The image only needs package.json, pnpm-lock.yaml, router-proxy.ts and lib/,
-# all copied explicitly by the Dockerfile. Everything else stays out of the build
-# context.
+# The image only needs the panel, the Go sources and the plugins, all copied
+# explicitly by the Dockerfile. Everything else stays out of the build context.
 
 # Other proxy entry points and their shared local state
 v1-proxy.mjs
 v2-proxy.ts
 free-features.ts
 free_models.json
-ts-server/tsconfig.json
 mise.toml
 
 # Repo meta
@@ -23,8 +21,8 @@ oc-workspace/
 .cortexkit/
 
 # Not needed at runtime: the tests run on a machine, not in the image.
-ts-server/test/
-ts-server/tools/
+e2e/
+tools/
 
 # Not needed at runtime, and the NAS deployment ships a compose file instead
 Dockerfile

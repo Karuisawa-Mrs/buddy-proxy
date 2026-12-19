@@ -2,7 +2,7 @@
 //
 //   import { check, finish } from "../shared/harness.ts";
 //
-// Offline: 旧 TS 网关的 startGateway helper 已随 ts-server/lib 一起删除。
+// Offline: 旧 TS 网关的 startGateway helper 已随 旧 TS 后端 lib 一起删除。
 
 let passCount = 0;
 let failCount = 0;

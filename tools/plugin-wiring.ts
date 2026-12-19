@@ -1,6 +1,6 @@
-// test/tools/plugin-wiring.ts — 插件独立仓库边界与测试接线检查。
+// tools/plugin-wiring.ts — 插件独立仓库边界与测试接线检查。
 //
-//   node --experimental-strip-types ts-server/test/tools/plugin-wiring.ts
+//   node --experimental-strip-types tools/plugin-wiring.ts
 //
 // 为什么有它：插件测试已迁到每个 plugins/<id>/ 自己的仓库根（package.json +
 // test/*.e2e.mjs），宿主仓库不再写厂商插件行为测试，也不允许跨插件相对 import。
@@ -10,15 +10,14 @@
 //
 // 离线：只读仓库里的文件，不跑门禁、不碰网络、不建库。
 
-import "../shared/data-dir-setup.ts";
+import "./shared/data-dir-setup.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { check, finish } from "../shared/harness.ts";
+import { check, finish } from "./shared/harness.ts";
 
-const TS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const REPO_ROOT = path.resolve(TS_ROOT, "..");
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGINS_ROOT = path.join(REPO_ROOT, "plugins");
 
 function walk(dir: string, out: string[] = []): string[] {

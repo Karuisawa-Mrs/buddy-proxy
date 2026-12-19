@@ -1,6 +1,6 @@
 // Package store is the Go data layer over the single SQLite file
 // (agentfacade.db). Schema is a direct translation of the TS tables:
-// ts-server/lib/store/schema.ts, lib/store/usage.ts, lib/catalog/aggregate.ts
+// 旧 TS 版/lib/store/schema.ts, lib/store/usage.ts, lib/catalog/aggregate.ts
 // (see schema.sql for per-table source lines). Historical migrations are
 // not carried over; new databases only ever get the final shape.
 package store

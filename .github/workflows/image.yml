@@ -74,7 +74,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          pkg=$(node -p "require('./ts-server/package.json').version")
+          pkg=$(node -p "require('./e2e/package.json').version")
           echo "package.json 的版本：$pkg"
           echo "tag 推出的版本：$VERSION"
           if [ "$pkg" != "$VERSION" ]; then
@@ -130,4 +130,4 @@ jobs:
           IMAGE: ${{ steps.meta.outputs.image }}
         run: |
           mise exec -- node --experimental-strip-types \
-            ts-server/tools/verify-image.ts "$IMAGE"
+            tools/verify-image.ts "$IMAGE"

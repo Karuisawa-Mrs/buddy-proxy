@@ -24,7 +24,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { check, finish } from "../shared/harness.ts";
-import { ALLOW_MARKER, mask, scanFile, scanText } from "../../check-privacy.ts";
+import { ALLOW_MARKER, mask, scanFile, scanText } from "../check-privacy.ts";
 
 process.env.FACADE_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "privacy-check-"));
 
@@ -190,7 +190,7 @@ function gitIn(dir: string, args: string[]): void {
   execFileSync("git", args, { cwd: dir, stdio: "ignore", env: cleanGitEnv() });
 }
 
-const SCANNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "../..", "check-privacy.ts");
+const SCANNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "check-privacy.ts");
 
 const TOKEN_A = "sk-FAKEfakeFAKEfakeFAKEfake12"; // privacy:allow
 const TOKEN_B = "sk-FAKE2fakeFAKE2fakeFAKE2fake12"; // privacy:allow

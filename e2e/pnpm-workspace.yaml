@@ -1,4 +1,4 @@
-# 这份文件只放 pnpm 的配置，没有 packages 字段：ts-server 不是一个 workspace，
+# 这份文件只放 pnpm 的配置，没有 packages 字段：只借它给 pnpm 传设置。
 # 只借它给 pnpm 传设置。
 #
 # virtualStoreType: global —— node_modules 里只放指向全局 content-addressable

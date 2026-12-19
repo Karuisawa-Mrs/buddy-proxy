@@ -1,7 +1,7 @@
 -- 直译自 TS 现行建表（本单不搬历史迁移代码，新库只建最终形状）：
---   ts-server/lib/store/schema.ts:11-141 createTables（10 表）
---   ts-server/lib/store/usage.ts:90-123  ensureTable（usage_event + 3 索引）
---   ts-server/lib/catalog/aggregate.ts:90-132 ensureTables（aggregate_* 3 表 + 1 索引）
+--   旧 TS 版/lib/store/schema.ts:11-141 createTables（10 表）
+--   旧 TS 版/lib/store/usage.ts:90-123  ensureTable（usage_event + 3 索引）
+--   旧 TS 版/lib/catalog/aggregate.ts:90-132 ensureTables（aggregate_* 3 表 + 1 索引）
 -- 列名/类型/默认值/主键与 TS 逐一对应；行内注释即来源行号。
 
 -- 来源：schema.ts:11-18

@@ -34,7 +34,7 @@ const DEFAULT_TAG = "localhost/agentfacade:latest";
 const CLI = (process.env.CONTAINER_CLI || "").trim() || "podman";
 
 /** 仓库根目录：这个脚本在 tools/ 下面。 */
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /** 镜像里的工作目录（Dockerfile 的 WORKDIR）。 */
 const APP_DIR = "/app";
@@ -175,7 +175,7 @@ function checkRevision(image: Record<string, unknown>): string {
 function checkVersion(image: Record<string, unknown>, tag: string): string {
   let repoVersion = "";
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "ts-server", "package.json"), "utf8")) as Record<string, unknown>;
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "e2e", "package.json"), "utf8")) as Record<string, unknown>;
     repoVersion = String(pkg.version ?? "");
   } catch {
     throw new CheckFailure("读不到仓库的 package.json");

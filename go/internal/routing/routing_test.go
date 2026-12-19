@@ -2,12 +2,12 @@
 //
 // 契约源（回指行号，以 TS 测试文件为准）:
 //
-//	ts-server/test/route/selector-three-axes.ts 三轴组合矩阵（主钉子源）
-//	ts-server/lib/route/selection.ts            Order 三策略 select 语义、
+//	旧 TS 版/test/route/selector-three-axes.ts 三轴组合矩阵（主钉子源）
+//	旧 TS 版/lib/route/selection.ts            Order 三策略 select 语义、
 //	                                            sessionTargetOrder（HRW rendezvous）
-//	ts-server/lib/route/provider-selection/select.ts
+//	旧 TS 版/lib/route/provider-selection/select.ts
 //	                                            expiry_first 钩子链、未知策略报错
-//	ts-server/lib/route/provider-selection/failure.ts
+//	旧 TS 版/lib/route/provider-selection/failure.ts
 //	                                            FAILURE_KINDS 17 行 kind 表、
 //	                                            classify 的 degradable 口径、
 //	                                            isNoBalanceFailure（402/1008）

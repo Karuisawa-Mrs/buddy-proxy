@@ -1,6 +1,6 @@
-// Package fakeupstream is the Go counterpart of ts-server/tools/fake-upstream.ts
+// Package fakeupstream is the Go counterpart of 旧 TS 版/tools/fake-upstream.ts
 // (random port, ordered request recording, true connection close) plus the
-// fixture replay of ts-server/test/shared/mock-server.ts.
+// fixture replay of 旧 TS 版/test/shared/mock-server.ts.
 //
 // Correspondence with the TS originals:
 //

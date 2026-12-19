@@ -26,11 +26,11 @@ run = "cd go && go run ./cmd/server"
 
 [tasks.privacy]
 description = "提交前查有没有把真实身份/凭据/内网信息带进去（默认扫本次改动，--all 扫整个工作树）"
-run = "node --experimental-strip-types ts-server/check-privacy.ts"
+run = "node --experimental-strip-types tools/check-privacy.ts"
 
 [tasks."test:tools:privacy"]
 description = "Check the privacy scanner (the shapes it catches, the ones it lets go)"
-run = "node --experimental-strip-types ts-server/test/tools/privacy.ts"
+run = "node --experimental-strip-types tools/test/privacy.ts"
 
 # ── 契约 ──────────────────────────────────────────────────────────────────
 
@@ -83,11 +83,11 @@ run = "cd web && pnpm test"
 [tasks."test:panel:e2e"]
 description = "面板的 e2e 套件（真浏览器 + 本地网关，不发真请求）"
 depends = ["web:build"]
-run = "cd ts-server && E2E_TELEMETRY_DISABLED=1 pnpm exec e2e run --reporter list,junit"
+run = "cd e2e && E2E_TELEMETRY_DISABLED=1 pnpm exec e2e run --reporter list,junit"
 
 [tasks."test:panel:e2e:typecheck"]
 description = "Type-check the panel e2e suite (e2e.config.ts and tests/)"
-run = "cd ts-server && pnpm exec tsc -p tsconfig.e2e.json"
+run = "cd e2e && pnpm exec tsc -p tsconfig.e2e.json"
 
 # ── 构建 ──────────────────────────────────────────────────────────────────
 
@@ -107,13 +107,13 @@ fi
 podman build --format docker \
   -t localhost/agentfacade:latest \
   --build-arg GIT_REVISION="$(git rev-parse HEAD)" \
-  --build-arg APP_VERSION="$(node -p "require('./ts-server/package.json').version")" \
+  --build-arg APP_VERSION="$(node -p "require('./e2e/package.json').version")" \
   .
 '''
 
 [tasks."image:verify"]
 description = "Prove the image is this commit: the labels, the panel, and a container that answers"
-run = "node --experimental-strip-types ts-server/tools/verify-image.ts"
+run = "node --experimental-strip-types tools/verify-image.ts"
 
 # ── 检查 ──────────────────────────────────────────────────────────────────
 
@@ -162,15 +162,15 @@ done
 
 [tasks."test:plugins:wiring"]
 description = "Check plugin repository layout, package test script and boundary rules"
-run = "node --experimental-strip-types ts-server/test/tools/plugin-wiring.ts"
+run = "node --experimental-strip-types tools/plugin-wiring.ts"
 
 [tasks."test:tools:verify-changes"]
 description = "Check the diff-based gate chooser (which gates each change needs)"
-run = "node --experimental-strip-types ts-server/test/tools/verify-changes.ts"
+run = "node --experimental-strip-types tools/test/verify-changes.ts"
 
 [tasks.verify]
 description = "按 diff 决定要跑哪些门禁并顺序跑它们（--plan 只打印计划，--base <rev> 指定基线）"
-run = "node --experimental-strip-types ts-server/tools/verify-changes.ts"
+run = "node --experimental-strip-types tools/verify-changes.ts"
 
 [tasks."check:misc"]
 description = "Privacy scanner checks and the diff-based gate chooser"

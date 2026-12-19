@@ -1,4 +1,4 @@
-// Package testharness is the Go counterpart of ts-server/test/shared/harness.ts
+// Package testharness is the Go counterpart of 旧 TS 版/test/shared/harness.ts
 // (startGateway): it brings up a real gateway and only returns a handle once
 // two judgements both pass —
 //
@@ -45,7 +45,7 @@
 // tests that may open the store must point FACADE_DATA_DIR at a t.TempDir()
 // and never at the default data dir or /data (production DB on this machine).
 // dataDir() fallback order is FACADE_DATA_DIR -> /data (if it exists) ->
-// $HOME/.agentfacade (ts-server/lib/core/paths.ts); a test that falls back
+// $HOME/.agentfacade (旧 TS 版/lib/core/paths.ts); a test that falls back
 // writes into production. This package therefore ALWAYS sets FACADE_DATA_DIR
 // explicitly for the child and refuses data dirs that resolve to /data, the
 // home default, or any path inside the repository tree.
@@ -577,9 +577,9 @@ func repoRoot(start string) string {
 		// is two levels up from a package dir. Accept a go.mod ancestor.
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			// dir is go/ itself or above; repo root is its parent when the
-			// parent holds ts-server/, else dir.
+			// parent holds the repo checkout, else dir.
 			parent := filepath.Dir(dir)
-			if _, err := os.Stat(filepath.Join(parent, "ts-server")); err == nil {
+			if _, err := os.Stat(filepath.Join(parent, "e2e")); err == nil {
 				return parent
 			}
 			return dir

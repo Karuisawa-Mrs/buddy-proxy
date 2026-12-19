@@ -3,16 +3,16 @@
 //
 // TS correspondence (verbatim translations, no invented behavior):
 //
-//   - session extraction: ts-server/lib/system/session-id.ts
+//   - session extraction: 旧 TS 版/lib/system/session-id.ts
 //     (SESSION_HEADERS fixed chain + SESSION_HEADER custom headers appended
 //     after the built-ins, body fallbacks prompt_cache_key then
 //     metadata.user_id via userIdSession).
-//   - header templates: ts-server/lib/system/header-templates.ts
+//   - header templates: 旧 TS 版/lib/system/header-templates.ts
 //     (SESSION_PLACEHOLDER, usesSession, renderHeaderTemplates,
 //     parseStoredHeaders, missingSessionMessage).
-//   - client passthrough: ts-server/lib/system/forward-headers.ts
+//   - client passthrough: 旧 TS 版/lib/system/forward-headers.ts
 //     (clientForwardHeaders deny-list + 200-char truncation).
-//   - injection order: ts-server/lib/system/header-injection.ts
+//   - injection order: 旧 TS 版/lib/system/header-injection.ts
 //     (resolveForwardedHeaders: deny-list passthrough first, then templates
 //     overwrite by lower-cased name; a {session-id} template with no
 //     session fails the whole request BEFORE any upstream round trip).

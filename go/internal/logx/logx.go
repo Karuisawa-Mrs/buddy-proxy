@@ -17,7 +17,7 @@ type ctxKey struct{}
 
 // New returns a JSON logger at the given level ("debug", "info",
 // "warn"/"warning", "error", "silent"; anything else falls back to
-// info, mirroring ts-server lib/core/log.ts). Sensitive values are
+// info, mirroring 旧 TS 版 lib/core/log.ts). Sensitive values are
 // replaced with "***" — see redactHandler.
 func New(level string) *slog.Logger {
 	h := &redactHandler{next: slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: parseLevel(level)})}

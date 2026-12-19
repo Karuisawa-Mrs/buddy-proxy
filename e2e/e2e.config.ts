@@ -1,6 +1,6 @@
 // e2e.config.ts — 面板的端到端测试（真浏览器 + 本地网关实例）。
 //
-// 跑起来的是真网关（`test/panel-e2e-app.sh` 起的那个），面板产物来自
+// 跑起来的是真网关（`panel-e2e-app.sh` 起的那个），面板产物来自
 // `web/dist`（`mise run web:build`）。上游一律关着：这些测试只碰面板与本地面板
 // 接口，不发任何真上游请求。
 //
@@ -14,7 +14,7 @@
 //
 // 跑完之后 `.e2e/` 里只剩交付物：`report.json`、`junit.xml`、`results/`（trace 与
 // 失败截图）、`logs/app.log`。数据目录、marker、浏览器 profile 都建在那份数据目录
-// 里，`test/panel-e2e-app.sh` 收尾时整个删掉 —— 所以跑完 `/tmp` 里看不到这轮的
+// 里，`panel-e2e-app.sh` 收尾时整个删掉 —— 所以跑完 `/tmp` 里看不到这轮的
 // 东西不是 bug。中途被硬杀（kill -9 那种）时脚本没机会收尾，留一轮下来由下次
 // 启动前那句「删一天以前的」清掉。
 
@@ -39,7 +39,7 @@ const DATA_DIR_MARKER = `${OUTPUT}/tmp/panel-data-dir`;
 /**
  * 这次运行的面板数据目录。
  *
- * app 命令（`test/panel-e2e-app.sh`）先建目录、把路径写进 marker，再起网关；
+ * app 命令（`panel-e2e-app.sh`）先建目录、把路径写进 marker，再起网关；
  * 凭据的 provider 在填令牌时才读，那时 marker 一定在了。
  */
 function panelDataDir(): string {
@@ -146,7 +146,7 @@ export default {
         url: `http://127.0.0.1:${process.env.PANEL_E2E_PORT ?? '6799'}/admin/`,
         command: {
           executable: 'bash',
-          args: ['test/panel-e2e-app.sh'],
+          args: ['panel-e2e-app.sh'],
           env: {
             DATA_DIR_MARKER,
             ROUTER_PORT: process.env.PANEL_E2E_PORT ?? '6799',
@@ -155,7 +155,7 @@ export default {
             // app 命令的 env 是白名单（只继承 PATH / HOME / 临时目录），
             // mise 给的这个得自己带过去。
             NODE_OPTIONS: process.env.NODE_OPTIONS ?? '',
-            // 目标开关（默认 go，见 test/panel-e2e-app.sh）：从运行环境透传，
+            // 目标开关（默认 go，见 panel-e2e-app.sh）：从运行环境透传，
             // 这样 PANEL_E2E_TARGET=ts 或证红时指到旧 Go 二进制
             // （PANEL_E2E_GO_BIN）都真生效，不被子进程的白名单 env 吃掉。
             PANEL_E2E_TARGET: process.env.PANEL_E2E_TARGET ?? 'go',

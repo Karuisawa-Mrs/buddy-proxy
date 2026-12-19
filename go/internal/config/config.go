@@ -71,7 +71,7 @@ func Load() (*Config, error) {
 
 	if err := k.Load(env.ProviderWithValue("FACADE_", "", func(key, value string) (string, any) {
 		if strings.TrimSpace(value) == "" {
-			return "", nil // empty means unset, as in ts-server readEnvValue
+			return "", nil // empty means unset, as in 旧 TS 版 readEnvValue
 		}
 		switch key {
 		case "FACADE_DATA_DIR":
@@ -110,7 +110,7 @@ func Load() (*Config, error) {
 		host = defaultHost
 	}
 
-	// Unknown levels fall back to info, mirroring ts-server log.ts.
+	// Unknown levels fall back to info, mirroring 旧 TS 版 log.ts.
 	logLevel := strings.ToLower(strings.TrimSpace(k.String("loglevel")))
 	switch logLevel {
 	case "debug", "info", "warn", "warning", "error", "silent":
@@ -134,7 +134,7 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-// resolveDataDir mirrors ts-server/lib/core/paths.ts dataDir():
+// resolveDataDir mirrors 旧 TS 版/lib/core/paths.ts dataDir():
 // $FACADE_DATA_DIR, else /data when it exists, else ~/.agentfacade.
 func resolveDataDir() string {
 	if v := os.Getenv("FACADE_DATA_DIR"); strings.TrimSpace(v) != "" {

@@ -91,7 +91,7 @@ func (s *service) accountStoreOf() accountStore {
 // ── machine codes (lib/admin/error-codes.ts) ──────────────────────────────
 
 // buddyErrorHeader carries the machine code on a Connect error
-// (ERROR_CODE_HEADER in ts-server/lib/core/result.ts).
+// (ERROR_CODE_HEADER in 旧 TS 版/lib/core/result.ts).
 const buddyErrorHeader = "buddy-error"
 
 // Machine codes this face can raise, with the Connect codes

@@ -1,5 +1,5 @@
 # The gate of this repository: mise run check
-# (typecheck + the router's tests + the panel's typecheck + the panel's tests).
+# (typecheck + the e2e tests + the panel's typecheck + the panel's tests).
 #
 # The toolchain is not installed by hand. mise.toml pins node and pnpm, and the
 # project runs every command through mise, so the CI has to use the same mise
@@ -63,11 +63,11 @@ jobs:
       # Both installs share one content-addressable store, but each lockfile
       # gets its own key: a change to one lockfile must not throw away the
       # other one's cache.
-      - name: Cache the pnpm store (the router's lockfile)
+      - name: Cache the pnpm store (the e2e lockfile)
         uses: actions/cache@v4
         with:
           path: ${{ steps.pnpm-store.outputs.dir }}
-          key: pnpm-${{ runner.os }}-root-${{ hashFiles('ts-server/pnpm-lock.yaml') }}
+          key: pnpm-${{ runner.os }}-root-${{ hashFiles('e2e/pnpm-lock.yaml') }}
 
       - name: Cache the pnpm store (the panel's lockfile)
         uses: actions/cache@v4
@@ -75,14 +75,14 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.dir }}
           key: pnpm-${{ runner.os }}-web-${{ hashFiles('web/pnpm-lock.yaml') }}
 
-      - name: Install the router's dependencies
-        run: mise exec -- pnpm --dir ts-server install
+      - name: Install the e2e dependencies
+        run: mise exec -- pnpm --dir e2e install
 
       - name: Install the panel's dependencies
         run: mise run web:install
 
       # The panel's build output is not committed (web/dist is in .gitignore),
-      # but the router's tests read it: the panel's static hosting check needs
+      # but the e2e tests read it: the panel's static hosting check needs
       # the files on disk. So the panel is built before the gate runs.
       - name: Build the panel into web/dist
         run: mise run web:build

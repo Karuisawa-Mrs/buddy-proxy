@@ -28,7 +28,7 @@
 // upstream /inference segment. Unknown families and mismatched
 // family/endpoint combos are never registered and answer 404.
 //
-// TS correspondence: ts-server/lib/router/app.ts root routes ("" base form
+// TS correspondence: 旧 TS 版/lib/router/app.ts root routes ("" base form
 // of the three POST endpoints + GET /v1/models; the /:platform prefixed
 // form is a later order). Error bodies follow the TS sendError shape
 // {"error":{"type","message"}} (lib/upstream/forward). Upstream non-2xx

@@ -1,6 +1,6 @@
 package admin
 
-// catalog_billing.go ports ts-server/lib/catalog/catalog-billing.ts: read the
+// catalog_billing.go ports 旧 TS 版/lib/catalog/catalog-billing.ts: read the
 // billing an upstream /models reply states on each model object.
 
 import (

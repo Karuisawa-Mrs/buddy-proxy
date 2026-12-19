@@ -1,7 +1,7 @@
-// ts-server/tools/verify-changes.ts — 按 diff 决定要跑哪些门禁并顺序跑它们。
+// tools/verify-changes.ts — 按 diff 决定要跑哪些门禁并顺序跑它们。
 //
-//   node --experimental-strip-types ts-server/tools/verify-changes.ts [--plan] [--base <rev>]
-//   node --experimental-strip-types ts-server/tools/verify-changes.ts --files a,b,c
+//   node --experimental-strip-types tools/verify-changes.ts [--plan] [--base <rev>]
+//   node --experimental-strip-types tools/verify-changes.ts --files a,b,c
 //
 // 判据只有一条：路径命中哪张表，就跑对应门禁；不认识的路径从严跑全量 check。
 // 仓库只剩 Go 网关、web 面板、plugins 与少量工具脚本，旧 TS lib/test 规则已删除。
@@ -10,7 +10,7 @@ import { spawnSync, execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export interface Rule {
   id: string;
@@ -48,17 +48,24 @@ const RULES: Rule[] = [
     id: "misc",
     tasks: ["check:misc"],
     patterns: [
-      glob("ts-server/check-privacy.ts"),
-      glob("ts-server/tools/verify-changes.ts"),
-      glob("ts-server/test/tools/**"),
-      glob("ts-server/test/shared/**"),
-      glob("ts-server/test/fixtures/**"),
+      glob("tools/check-privacy.ts"),
+      glob("tools/verify-changes.ts"),
+      glob("tools/verify-image.ts"),
+      glob("tools/plugin-wiring.ts"),
+      glob("tools/test/**"),
+      glob("tools/shared/**"),
+      glob("e2e/fixtures/**"),
     ],
   },
   {
     id: "panel-e2e",
     tasks: ["test:panel:e2e:typecheck"],
-    patterns: [glob("ts-server/tests/**"), glob("ts-server/e2e.config.ts"), glob("ts-server/tsconfig.e2e.json")],
+    patterns: [
+      glob("e2e/tests/**"),
+      glob("e2e/e2e.config.ts"),
+      glob("e2e/panel-e2e-app.sh"),
+      glob("e2e/tsconfig.e2e.json"),
+    ],
   },
   {
     id: "docs",
@@ -74,10 +81,10 @@ const RULES: Rule[] = [
       glob("Dockerfile"),
       glob(".dockerignore"),
       glob(".pi/worktree-setup.sh"),
-      glob("ts-server/package.json"),
-      glob("ts-server/pnpm-lock.yaml"),
-      glob("ts-server/tsconfig.json"),
-      glob("ts-server/tsconfig.e2e.json"),
+      glob("e2e/package.json"),
+      glob("e2e/pnpm-lock.yaml"),
+      glob("e2e/tsconfig.json"),
+      glob("e2e/tsconfig.e2e.json"),
       glob("web/package.json"),
       glob("web/pnpm-lock.yaml"),
     ],

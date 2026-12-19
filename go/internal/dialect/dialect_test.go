@@ -2,11 +2,11 @@
 //
 // 契约源（回指行号，以 TS 测试文件为准）:
 //
-//	ts-server/test/dialect/hosted.ts          托管工具声明+结果两向、诊断纪律
-//	ts-server/test/dialect/custom-namespace.ts namespace 摊平、custom 自由文本、
+//	旧 TS 版/test/dialect/hosted.ts          托管工具声明+结果两向、诊断纪律
+//	旧 TS 版/test/dialect/custom-namespace.ts namespace 摊平、custom 自由文本、
 //	                                           tool_search_call、defer_loading
-//	ts-server/lib/dialect/cache.ts            usage 三格口径（anthropic 算法侧）
-//	ts-server/lib/dialect/responses-response.ts usage details、stop 归一
+//	旧 TS 版/lib/dialect/cache.ts            usage 三格口径（anthropic 算法侧）
+//	旧 TS 版/lib/dialect/responses-response.ts usage details、stop 归一
 //
 // 断言纪律（派单）：断言「应该发生什么」——上游收到的 wire body 形状、
 // 客户端收到的响应帧形状、解码出的 ir 形状与诊断——不断言内部函数返回值当契约。

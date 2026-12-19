@@ -1,6 +1,6 @@
 // plugins/sensenova/index.js — SenseNova 额度插件（JS 形态）。
 //
-// 数据面照 TS 现行平移（源：ts-server/lib/sensenova/，只读对照）：
+// 数据面照 TS 现行平移（源：旧 TS 版/lib/sensenova/，只读对照）：
 //   config.ts        地址常量（推理 / 平台 / IAM）与默认值
 //   quota-plugin.ts  积分池视图、recoverAt、probe 的状态归约
 //   quota.ts         pool-usage 的解析（池、窗口、活动积分）

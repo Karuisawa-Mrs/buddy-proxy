@@ -1,6 +1,6 @@
 // plugins/zcode/index.js — ZCode 模拟端插件（JS 形态，阶段3）。
 //
-// 数据面照 TS 现行平移（源：ts-server/lib/zcode/，只读对照）：
+// 数据面照 TS 现行平移（源：旧 TS 版/lib/zcode/，只读对照）：
 //   index.ts         登记面：login/health/credential/forward/job 五个钩子
 //   kind.ts          kind 数据面：kind/label/login/policies/baseUrl/inferWith，
 //                    额度三形态（没问过不摆卡 / 空桶=用完 / 有桶求和）、领取 note

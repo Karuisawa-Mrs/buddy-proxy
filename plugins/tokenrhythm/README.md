@@ -1,6 +1,6 @@
 # tokenrhythm 插件（练手单）
 
-开放平台额度插件的 JS 形态平移。数据源（只读对照）：ts-server/lib/tokenrhythm/。
+开放平台额度插件的 JS 形态平移。数据源（只读对照）：旧 TS 版/lib/tokenrhythm/。
 
 本目录同时是 `tokenrhythm` 插件的独立仓库根：`index.js`、`package.json`、`test/`、
 `test/fixtures/`、`README.md` 都在目录内。宿主仓库只提供通用插件运行时与
@@ -64,18 +64,18 @@ store/config/clock；插件在真实 Go `pluginrt` / moejs 运行时里执行，
 
 | 字段 | 值 | TS 出处 |
 |---|---|---|
-| id | "tokenrhythm" | ts-server/lib/tokenrhythm/index.ts:11（PlatformPlugin.id） |
+| id | "tokenrhythm" | 旧 TS 版/lib/tokenrhythm/index.ts:11（PlatformPlugin.id） |
 | api | "^1" | 方案 §3 |
 | label | "TokenRhythm" | 方案 §3 |
-| login | "password" | ts-server/lib/tokenrhythm/accounts.ts:343（tokenRhythmLoginFlow.method） |
-| inferWith | "api_key" | ts-server/lib/kinds/compatible-platform.ts:168（开放平台工厂 inferWith） |
-| defaultBaseUrl | "https://tokenrhythm.studio/v1" | ts-server/lib/tokenrhythm/config.ts:20（INFER_BASE 默认值） |
+| login | "password" | 旧 TS 版/lib/tokenrhythm/accounts.ts:343（tokenRhythmLoginFlow.method） |
+| inferWith | "api_key" | 旧 TS 版/lib/kinds/compatible-platform.ts:168（开放平台工厂 inferWith） |
+| defaultBaseUrl | "https://tokenrhythm.studio/v1" | 旧 TS 版/lib/tokenrhythm/config.ts:20（INFER_BASE 默认值） |
 | allowedHosts | ["tokenrhythm.studio"] | config.ts:14（API_BASE 默认 origin；钱包接口实际请求域） |
-| quota.id | "tokenrhythm-wallet" | ts-server/lib/tokenrhythm/quota-plugin-id.ts:7 |
-| quota.baseUrls | ["https://tokenrhythm.studio/v1"] | ts-server/lib/tokenrhythm/quota-plugin.ts:92 |
+| quota.id | "tokenrhythm-wallet" | 旧 TS 版/lib/tokenrhythm/quota-plugin-id.ts:7 |
+| quota.baseUrls | ["https://tokenrhythm.studio/v1"] | 旧 TS 版/lib/tokenrhythm/quota-plugin.ts:92 |
 | quota.label | "TokenRhythm 钱包" | quota-plugin.ts:91 |
 | quota.fields | [] | quota-plugin.ts:93（查额度用会话，不另填凭据段） |
-| configGroups | 同 TS config-group.ts | ts-server/lib/tokenrhythm/config-group.ts:11-15 |
+| configGroups | 同 TS config-group.ts | 旧 TS 版/lib/tokenrhythm/config-group.ts:11-15 |
 
 kind 不导出：开放平台四家无自有 kind（方案 §3），缺省走 openai。
 
@@ -101,7 +101,7 @@ kind 不导出：开放平台四家无自有 kind（方案 §3），缺省走 op
 
 ## 硬规则平移
 
-- probe 不许 reject：registry 注释（ts-server/lib/core/quota-plugin-registry.ts:58）。
+- probe 不许 reject：registry 注释（旧 TS 版/lib/core/quota-plugin-registry.ts:58）。
 - baseUrls 冲突登记即抛：registry:50,104,117 —— 这是宿主登记面行为，
   插件侧 manifest 只声明一份地址，冲突在 pluginrt 登记时判定。
 - 链路可达性：quotaProbe → credentialOf → sessionFor → platformGet → wallet/credits

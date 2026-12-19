@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test/panel-e2e-app.sh — 给面板 e2e 套件起一个网关实例，跑完自己收干净。
+# e2e/panel-e2e-app.sh — 给面板 e2e 套件起一个网关实例，跑完自己收干净。
 #
 # 由 `e2e.config.ts` 的 `app.command` 调起（参数与环境都在那儿给），e2e 负责
 # 起和停。做三件事：
@@ -41,7 +41,7 @@ export ROUTER_PORT
 # 面板 e2e 里有几件事只能由上游回答：排队（Qoder 把模型停进队列）、登录的
 # 「发起」那一步（设备码与授权链接）、开放平台的模型目录、以及推理请求本身
 # （WorkBuddy 与 MiniMax Code 那两条）。答复都是录下来的实录
-# （`test/fixtures/panel-e2e/`），由 `tests/panel-upstream.ts` 在
+# （`fixtures/panel-e2e/`），由 `tests/panel-upstream.ts` 在
 # 127.0.0.1:6820 上按路径回放；路径对不上的，它答 404。
 #
 # 范围说清楚，别把这句话读成「整套 e2e 一条真请求都没有」：**只有下面这几格
@@ -143,7 +143,7 @@ if [ -z "$GO_BIN" ]; then
   echo "  构建 Go 网关二进制：$GO_BIN"
   (cd ../go && CGO_ENABLED=0 go build -o "$GO_BIN" ./cmd/server)
 fi
-# cwd 是 ts-server（config 所在目录）：面板产物与插件目录都在仓库根，
+# cwd 是 e2e 目录（config 所在目录）：面板产物与插件目录都在仓库根，
 # 用绝对路径指过去。
 REPO_ROOT="$(cd .. && pwd)"
 export FACADE_PANEL_DIST="${FACADE_PANEL_DIST:-$REPO_ROOT/web/dist}"

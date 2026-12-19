@@ -1,6 +1,6 @@
 // plugins/minimax/index.js — MiniMax Code 模拟端插件（JS 形态，阶段3 首个）。
 //
-// 数据面照 TS 现行平移（源：ts-server/lib/minimax/，只读对照）：
+// 数据面照 TS 现行平移（源：旧 TS 版/lib/minimax/，只读对照）：
 //   index.ts         登记面：login/health/credential/forward/startup 五个钩子
 //   kind.ts          kind 数据面：kind/label/login/policies/baseUrl/inferWith
 //                    与 quotas/outOfCredits/recoverAt 的快照读法（视图归宿主，本插件只产 health 快照格）

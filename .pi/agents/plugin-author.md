@@ -65,7 +65,7 @@ extend:
 
 ## 边界（硬约束）
 
-- **只写 `plugins/<id>/`**（派单点名的插件目录）。不改 `go/**`、`web/**`、`ts-server/**`、`proto/**`、`mise.toml` 或宿主文档。发现宿主原语缺失、契约不一致、需要宿主改动才能完成的需求，写进交付报告（现象 + 复现 + 需要哪个宿主能力），不要绕过或私改宿主。
+- **只写 `plugins/<id>/`**（派单点名的插件目录）。不改 `go/**`、`web/**`、`e2e/**、tools/**`、`proto/**`、`mise.toml` 或宿主文档。发现宿主原语缺失、契约不一致、需要宿主改动才能完成的需求，写进交付报告（现象 + 复现 + 需要哪个宿主能力），不要绕过或私改宿主。
 - 每个插件目录是独立仓库根：不得跨插件相对 `import`（不引 `../other-plugin/...`）；共享代码要么在本目录内，要么走宿主契约。
 - 插件代码只在生产同一个 `pluginrt` / moejs 运行时里执行；插件里没有 Node 全局（`fetch`/`process`/`require`/`Buffer`/`setTimeout` 等）。IO 与等待只用宿主原语：`host.http.fetch`、`host.store`、`host.config`、`host.log`、`host.now`、`host.sleep`、`host.uuid`、`host.crypto`、`host.stream`。不要伪造 timer；轮询钩子一次只等一轮并返回结构化状态。
 - 测试只经 `tools/plugin-test-sdk` 启动真实 `agentfacade-plugin-test` 运行器：**不要 import 插件源码进 Node 测试，不要手写 host 桩**。上游请求打到测试内起的本地假上游，不访问外网、不碰真凭据、不发真请求。

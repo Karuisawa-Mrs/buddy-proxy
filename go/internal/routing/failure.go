@@ -17,9 +17,9 @@
 // through Selector.KeyProvider; the numbers behind the key (a balance, an
 // expiry instant) belong to the platform's quota layer, not to this package.
 //
-// TS correspondence: this is the Go shape of ts-server/lib/route/selection.ts
+// TS correspondence: this is the Go shape of 旧 TS 版/lib/route/selection.ts
 // (SelectionCandidate/SelectionOptions/select/sessionTargetOrder/rendezvousScore/
-// byWeight), ts-server/lib/route/provider-selection/{select,failure,candidates}.ts
+// byWeight), 旧 TS 版/lib/route/provider-selection/{select,failure,candidates}.ts
 // (selectProvider, byOrder, the FailureKind classifier) and the expiry_first
 // nextByBalance rescan in lib/upstream/forward/policy/engine.ts. The TS
 // classification tables (status/business-code → kind, CALLER_RESEND_BY_KIND)

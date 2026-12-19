@@ -1,6 +1,6 @@
 // plugins/tokenrhythm/index.js — TokenRhythm 练手插件（JS 形态）。
 //
-// 数据面照 TS 现行平移（源：ts-server/lib/tokenrhythm/，只读对照）：
+// 数据面照 TS 现行平移（源：旧 TS 版/lib/tokenrhythm/，只读对照）：
 //   config.ts        地址常量（API_BASE / INFER_BASE，env 可覆写 → 这里落默认值）
 //   accounts.ts      凭据与会话的 store 键、登录链、会话有效性、写头
 //   platform.ts      平台信封解析与失败分类（401/403/429/code!=0/缺 data）

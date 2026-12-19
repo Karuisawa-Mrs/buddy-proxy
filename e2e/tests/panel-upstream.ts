@@ -2,11 +2,11 @@
 //
 // 为什么要有它：面板上有三件事只能由上游回答，而它们都不能现编（编出来的形状
 // 就是猜）—— 排队（Qoder 把模型停进队列）、登录的「发起」那一步（设备码与授权
-// 链接）、开放平台的模型目录。三件事的答复都在 `test/fixtures/panel-e2e/` 里，
+// 链接）、开放平台的模型目录。三件事的答复都在 `fixtures/panel-e2e/` 里，
 // 是**录下来的实录**、只读：这个文件只读它们，不改。
 //
 // 它监听一个**固定的**本机端口（`PANEL_E2E_UPSTREAM_PORT`，默认 6820），因为
-// 指过去的那些设置是网关启动时读的（`test/panel-e2e-app.sh` 里 export 的那几
+// 指过去的那些设置是网关启动时读的（`panel-e2e-app.sh` 里 export 的那几
 // 个 *_BASE / *_ORIGIN），测试进程没有第二次机会改。全部落在 127.0.0.1：这个
 // 文件里没有一条出机器的请求，被指过来的网关也没有。
 //
@@ -20,7 +20,7 @@
 //
 // 目前不影响：`PERIODIC_ENABLED=false`，且这一套里每个发往上游的请求都是用例
 // 自己驱动出来的（用例都先 `await startPanelUpstream()` 再动面板）。将来要是在
-// `test/panel-e2e-app.sh` 里打开后台请求，得先把假上游挑到网关前面去（比如在
+// `panel-e2e-app.sh` 里打开后台请求，得先把假上游挑到网关前面去（比如在
 // app 命令里先起它，再把端口告诉测试进程）。
 //
 // 除了六份实录，还有两条**没有录过**的答复（各家的「还在等」）：
@@ -60,7 +60,7 @@ function legacyModelKey(body: Record<string, any>): string {
   return String(body?.model_config?.key ?? body?.chat_context?.extra?.modelConfig?.key ?? '');
 }
 
-/** 假上游的端口：`test/panel-e2e-app.sh` 里的默认值与这里必须一致。 */
+/** 假上游的端口：`panel-e2e-app.sh` 里的默认值与这里必须一致。 */
 export const UPSTREAM_PORT = Number(process.env.PANEL_E2E_UPSTREAM_PORT ?? 6820);
 
 /** 假上游的地址（网关那几格设置指的就是它）。 */
@@ -75,7 +75,7 @@ interface Fixture {
   body: string;
 }
 
-/** 六份实录的文件名（`test/fixtures/panel-e2e/` 下面的，没有扩展名）。 */
+/** 六份实录的文件名（`fixtures/panel-e2e/` 下面的，没有扩展名）。 */
 export const FIXTURE = {
   queue: 'qoder-queue-frame',
   minimaxDeviceCode: 'minimax-device-code',
@@ -89,7 +89,7 @@ export const FIXTURE = {
   billingCatalog: 'catalog-models-billing',
 } as const;
 
-const FIXTURE_DIR = new URL('../test/fixtures/panel-e2e/', import.meta.url);
+const FIXTURE_DIR = new URL('../fixtures/panel-e2e/', import.meta.url);
 
 /**
  * 读一份实录。

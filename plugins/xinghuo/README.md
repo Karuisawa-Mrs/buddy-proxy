@@ -4,7 +4,7 @@
 `fixtures/`、`README.md` 都在目录内。宿主仓库只提供通用插件运行时与
 `agentfacade-plugin-test` 运行器，不在宿主里写本插件的行为用例。
 
-阶段2 空插件占位：讯飞星火在 TS 侧只有平台 id（`ts-server/lib/xinghuo/index.ts:11`），
+阶段2 空插件占位：讯飞星火在 TS 侧只有平台 id（`旧 TS 版/lib/xinghuo/index.ts:11`），
 无自有 kind、登录链与额度插件，占位只导出 manifest 数据面，真实现留待后续单。
 
 ## 边界

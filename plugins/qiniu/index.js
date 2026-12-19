@@ -1,6 +1,6 @@
 // plugins/qiniu/index.js — 七牛云额度插件（JS 形态）。
 //
-// 数据面照 TS 现行平移（源：ts-server/lib/qiniu/，只读对照）：
+// 数据面照 TS 现行平移（源：旧 TS 版/lib/qiniu/，只读对照）：
 //   config.ts        地址常量（推理 api.qnaigc.com、门户 portal.qiniu.com）
 //   quota-plugin.ts  资源包视图、probe 的状态归约（missing/unauthorized/…）
 //   quota.ts         门户信封解析、资源包字段映射、失败归类（不抛）

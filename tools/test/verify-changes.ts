@@ -1,11 +1,11 @@
-// ts-server/test/tools/verify-changes.ts — 门禁选择器的路径规则。
+// tools/test/verify-changes.ts — 门禁选择器的路径规则。
 //
-//   node --experimental-strip-types ts-server/test/tools/verify-changes.ts
+//   node --experimental-strip-types tools/test/verify-changes.ts
 //
 // Offline: 纯函数测试，不跑门禁、不碰网络。
 
 import { check, finish } from "../shared/harness.ts";
-import { planTasks } from "../../tools/verify-changes.ts";
+import { planTasks } from "../verify-changes.ts";
 
 function same(actual: string[], expected: string[]): boolean {
   return actual.length === expected.length && actual.every((value, index) => value === expected[index]);
@@ -35,5 +35,8 @@ check(
     "check:panel",
   ])
 );
+check("e2e/** → panel-e2e typecheck", same(planTasks(["e2e/tests/panel-models.e2e.ts"]), ["test:panel:e2e:typecheck"]));
+check("工具脚本 → check:misc", same(planTasks(["tools/check-privacy.ts", "tools/plugin-wiring.ts"]), ["check:misc"]));
+check("e2e lockfile → full check", same(planTasks(["e2e/pnpm-lock.yaml"]), ["check"]));
 
 finish();

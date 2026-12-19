@@ -1,7 +1,7 @@
 {
   "rules": {
     "no-console-except-error": {
-      "ignorePaths": ["ts-server/tools/probe.ts", "ts-server/tools/", "ts-server/test/", "ts-server/scripts/", "ts-server/config-cli.ts"]
+      "ignorePaths": ["tools/", "e2e/"]
     }
   }
 }

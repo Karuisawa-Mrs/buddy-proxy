@@ -1,6 +1,6 @@
 // plugins/intern-ai/index.js — 书生·端砚额度插件（JS 形态）。
 //
-// 数据面照 TS 现行平移（源：ts-server/lib/intern-ai/，只读对照）：
+// 数据面照 TS 现行平移（源：旧 TS 版/lib/intern-ai/，只读对照）：
 //   config.ts        地址常量（SSO / Discovery 控制台 / 推理）与 client id
 //   quota-plugin.ts  墨点视图、blocked/no_quota 归约、recoverAt、probe 状态归约
 //   quota.ts         余额与批次的解析（墨点、窗口、批次）

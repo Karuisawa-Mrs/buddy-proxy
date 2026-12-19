@@ -9,11 +9,5 @@
     "types": ["node"],
     "allowImportingTsExtensions": true
   },
-  "include": [
-    "e2e.config.ts",
-    "check-privacy.ts",
-    "tools/**/*.ts",
-    "test/**/*.ts",
-    "tests/**/*.ts"
-  ]
+  "include": ["e2e.config.ts", "tests/**/*.ts"]
 }

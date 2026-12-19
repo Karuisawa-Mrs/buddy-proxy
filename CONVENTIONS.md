@@ -12,7 +12,7 @@
 
 ## 测试只跑覆盖你改动的那一组
 
-**统一跑 `mise run verify`。** 它按 diff 算出你改了哪些路径、该跑哪几组门禁，然后顺序跑（`--plan` 只打印计划，`--base <rev>` 指定基线）。表留作案头参考，改了表格也要同步改 `ts-server/tools/verify-changes.ts` 的规则。
+**统一跑 `mise run verify`。** 它按 diff 算出你改了哪些路径、该跑哪几组门禁，然后顺序跑（`--plan` 只打印计划，`--base <rev>` 指定基线）。表留作案头参考，改了表格也要同步改 `tools/verify-changes.ts` 的规则。
 
 `mise run check` 是主代理提交前的全量门禁。开发过程中只跑覆盖你改动的那一组：
 
@@ -21,8 +21,8 @@
 | `mise run check:go` | Go 网关与宿主机插件运行时契约（`go vet ./...`、`go test ./...`，只跑合成插件） |
 | `mise run check:plugins` | 每个插件自己的真实运行时 e2e（`test:plugins`）、测试 SDK 冒烟、插件仓库边界检查（`plugins/**`、`tools/plugin-test-sdk/**`） |
 | `mise run check:web` | 面板前端，不启浏览器（`web/src`） |
-| `mise run check:panel` | 面板端到端，真浏览器（`ts-server/tests/**`，需要系统 chromium） |
-| `mise run check:misc` | 隐私扫描器自测与门禁选择器测试（`ts-server/check-privacy.ts`、`ts-server/tools/verify-changes.ts`） |
+| `mise run check:panel` | 面板端到端，真浏览器（`e2e/tests/**`，需要系统 chromium） |
+| `mise run check:misc` | 隐私扫描器自测与门禁选择器测试（`tools/check-privacy.ts`、`tools/verify-changes.ts`） |
 
 改动 `proto/**` 时自己跑 `mise run proto`（生成到 `web/.gen`）与 `buf generate --template buf.gen.go.yaml`（生成到 `go/gen`），生成物不得手改。
 改动了 `web/**` 里的用户可见文案或渲染条件时，`check:web` 不够：文案在 e2e 里也有断言，跑一次 `mise run check:panel`，否则单测全绿、面板 e2e 红。
