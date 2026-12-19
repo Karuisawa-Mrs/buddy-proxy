@@ -352,7 +352,7 @@ func (s *service) GetUsageSummary(
 		atTokens := at.GetPromptTokens() + at.GetCompletionTokens()
 		btTokens := bt.GetPromptTokens() + bt.GetCompletionTokens()
 		if btTokens != atTokens {
-			return btTokens > atTokens
+			return atTokens > btTokens
 		}
 		return bySession[i].Key < bySession[j].Key
 	})
@@ -369,7 +369,7 @@ func (s *service) GetUsageSummary(
 		atTokens := byParent[i].Summary.GetPromptTokens() + byParent[i].Summary.GetCompletionTokens()
 		btTokens := byParent[j].Summary.GetPromptTokens() + byParent[j].Summary.GetCompletionTokens()
 		if btTokens != atTokens {
-			return btTokens > atTokens
+			return atTokens > btTokens
 		}
 		return byParent[i].Key < byParent[j].Key
 	})
