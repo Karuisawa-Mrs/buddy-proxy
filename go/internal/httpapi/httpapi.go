@@ -209,7 +209,12 @@ type Server struct {
 	// (phase 1: upstream response id → platform/account/dialect). Optional;
 	// nil falls back to Store when it satisfies ResponseSessionStore.
 	ResponseSessions ResponseSessionStore
-	AdminToken       string
+	// ResponseHistoryFetcher is the reserved phase 3 seam for previous_response_id
+	// rows produced by a Responses upstream (local history empty) when a later
+	// request targets a different upstream. Nil means such requests fail with an
+	// explicit ModelError in phase 2.
+	ResponseHistoryFetcher ResponsesHistoryFetcher
+	AdminToken             string
 	// PanelDist, when non-empty, is the built panel directory (web/dist)
 	// served under /admin/ — the TS staticMiddleware face. Empty → no
 	// panel routes at all: /admin/* falls to the 404 catch-all, exactly
@@ -1406,7 +1411,6 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			var diags []ir.ConversionDiagnostic
 			var ferr error
 			lastPlatform := ""
-			var sessionTarget pipeline.Target
 			if hasRouting {
 				_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 					t := s.targetOf(c)
@@ -1428,14 +1432,23 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 							lastPlatform = at.Group
 						}
 						runCtx := pipeline.WithTarget(ctx, at)
+						upAt := at.Upstream(up)
+						plan, planErr := s.responsesAttemptPlan(ctx, clientDialect, body, at, upAt)
+						if planErr != nil {
+							return planErr
+						}
+						attemptBody := body
+						if plan != nil {
+							attemptBody = plan.body
+						}
 						var evs []ir.Event
 						var dg []ir.ConversionDiagnostic
 						var err error
 						var fstatus int
 						if at.UsePlugin(pipe.Host) {
-							fstatus, evs, dg, err = pipe.ForwardViaPlugin(runCtx, clientDialect, body, at.PluginID, at.AccountRef)
+							fstatus, evs, dg, err = pipe.ForwardViaPlugin(runCtx, clientDialect, attemptBody, at.PluginID, at.AccountRef)
 						} else {
-							fstatus, evs, dg, err = pipe.Forward(runCtx, clientDialect, body, at.Upstream(up))
+							fstatus, evs, dg, err = pipe.Forward(runCtx, clientDialect, attemptBody, upAt)
 						}
 						diags = dg
 						if err == nil {
@@ -1443,14 +1456,18 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 								err = perr
 							}
 						}
-						if len(evs) > 0 {
-							events = pipeline.ApplyLabel(evs, at.Label)
-							tokens = tokensOfEventsFor(evs, anthropicUsage(at.PluginID, at.PlatformKind, at.Dialect))
-						}
 						if err != nil {
 							return pipeline.TagFailure(err)
 						}
-						sessionTarget = at
+						clientEvents := pipeline.ApplyLabel(evs, at.Label)
+						if plan != nil && plan.mintedResponseID != "" {
+							clientEvents = responsesEventsWithID(clientEvents, plan.mintedResponseID, responsesFallbackModel(plan, at.Label))
+						}
+						if len(evs) > 0 || (plan != nil && plan.mintedResponseID != "") {
+							events = clientEvents
+							tokens = tokensOfEventsFor(evs, anthropicUsage(at.PluginID, at.PlatformKind, at.Dialect))
+						}
+						s.recordResponsesAttempt(ctx, plan, evs)
 						return nil
 					}
 					var aerr error
@@ -1470,9 +1487,26 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			} else {
 				aStart := time.Now()
 				var fstatus int
-				fstatus, events, diags, ferr = pipe.Forward(ctx, clientDialect, body, up)
-				sessionTarget = staticSessionTarget(up)
-				s.recordAttempt(ctx, meta, staticUsageTarget(up), aStart, statusOrOK(fstatus, ferr), ferr, tokensOfEventsFor(events, isAnthropicDialect(up.Dialect)))
+				var rawEvents []ir.Event
+				staticTarget := staticSessionTarget(up)
+				plan, planErr := s.responsesAttemptPlan(ctx, clientDialect, body, staticTarget, up)
+				if planErr != nil {
+					ferr = planErr
+				} else {
+					attemptBody := body
+					if plan != nil {
+						attemptBody = plan.body
+					}
+					fstatus, rawEvents, diags, ferr = pipe.Forward(ctx, clientDialect, attemptBody, up)
+					events = rawEvents
+					if ferr == nil {
+						if plan != nil && plan.mintedResponseID != "" {
+							events = responsesEventsWithID(rawEvents, plan.mintedResponseID, responsesFallbackModel(plan, ""))
+						}
+						s.recordResponsesAttempt(ctx, plan, rawEvents)
+					}
+				}
+				s.recordAttempt(ctx, meta, staticUsageTarget(up), aStart, statusOrOK(fstatus, ferr), ferr, tokensOfEventsFor(rawEvents, isAnthropicDialect(up.Dialect)))
 				noteOutcome(up.PlatformID, ferr)
 			}
 			logDiags(log, clientDialect, up.Dialect, diags)
@@ -1491,7 +1525,6 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 				writeErr(w, http.StatusBadGateway, "api_error", "encode response: "+err.Error())
 				return
 			}
-			s.recordResponseSession(clientDialect, up, sessionTarget, body, responseIDFromEvents(events), len(events))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(out)
@@ -1513,11 +1546,6 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 	go func() {
 		var ferr error
 		lastPlatform := ""
-		var (
-			sessionTarget pipeline.Target
-			sessionRespID string
-			sessionEvents int
-		)
 		if hasRouting {
 			_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 				t := s.targetOf(c)
@@ -1539,20 +1567,21 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 						lastPlatform = at.Group
 					}
 					tokens = tokenTotals{anthropic: anthropicUsage(at.PluginID, at.PlatformKind, at.Dialect)}
+					upAt := at.Upstream(up)
+					plan, planErr := s.responsesAttemptPlan(ctx, clientDialect, body, at, upAt)
+					if planErr != nil {
+						return planErr
+					}
+					attemptBody := body
+					if plan != nil {
+						attemptBody = plan.body
+					}
+					fallbackModel := responsesFallbackModel(plan, at.Label)
 					var kerrs []ir.Event
-					attemptRespID := ""
-					attemptEvents := 0
+					var upstreamEvents []ir.Event
+					sentStart := false
 					runCtx := pipeline.WithTarget(ctx, at)
-					sink := func(ev ir.Event) error {
-						attemptEvents++
-						if ev.Kind == ir.KStart && attemptRespID == "" && ev.MsgID != "" {
-							attemptRespID = ev.MsgID
-						}
-						tokens.observe(ev)
-						if ev.Kind == ir.KError {
-							kerrs = append(kerrs, ev)
-						}
-						ev = pipeline.LabelEvent(ev, at.Label)
+					emit := func(ev ir.Event) error {
 						select {
 						case events <- ev:
 							return nil
@@ -1560,30 +1589,61 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 							return ctx.Err()
 						}
 					}
+					sink := func(ev ir.Event) error {
+						upstreamEvents = append(upstreamEvents, ev)
+						tokens.observe(ev)
+						if ev.Kind == ir.KError {
+							kerrs = append(kerrs, ev)
+						}
+						ev = pipeline.LabelEvent(ev, at.Label)
+						if plan != nil && plan.mintedResponseID != "" {
+							if ev.Kind == ir.KStart {
+								ev.MsgID = plan.mintedResponseID
+								if ev.Model == "" {
+									ev.Model = fallbackModel
+								}
+								sentStart = true
+							} else if !sentStart {
+								start := ir.Event{Kind: ir.KStart, MsgID: plan.mintedResponseID, Model: ev.Model}
+								if start.Model == "" {
+									start.Model = fallbackModel
+								}
+								sentStart = true
+								if err := emit(start); err != nil {
+									return err
+								}
+							}
+						}
+						return emit(ev)
+					}
 					if at.UsePlugin(pipe.Host) {
-						fstatus, dg, err := pipe.ForwardStreamViaPlugin(runCtx, clientDialect, body, at.PluginID, at.AccountRef, sink)
+						fstatus, dg, err := pipe.ForwardStreamViaPlugin(runCtx, clientDialect, attemptBody, at.PluginID, at.AccountRef, sink)
 						logDiags(log, clientDialect, up.Dialect, dg)
 						if err == nil {
 							if perr := pluginForwardFailure(fstatus, kerrs); perr != nil {
 								err = perr
 							}
 						}
+						if err == nil {
+							if perr := s.finishResponsesStreamAttempt(ctx, plan, upstreamEvents, &sentStart, emit, fallbackModel); perr != nil {
+								err = perr
+							}
+						}
 						if err != nil {
 							return pipeline.TagFailure(err)
 						}
-						sessionTarget = at
-						sessionRespID = attemptRespID
-						sessionEvents = attemptEvents
 						return nil
 					}
-					_, dg, err := pipe.ForwardStream(runCtx, clientDialect, body, at.Upstream(up), sink)
+					_, dg, err := pipe.ForwardStream(runCtx, clientDialect, attemptBody, upAt, sink)
 					logDiags(log, clientDialect, up.Dialect, dg)
+					if err == nil {
+						if perr := s.finishResponsesStreamAttempt(ctx, plan, upstreamEvents, &sentStart, emit, fallbackModel); perr != nil {
+							err = perr
+						}
+					}
 					if err != nil {
 						return pipeline.TagFailure(err)
 					}
-					sessionTarget = at
-					sessionRespID = attemptRespID
-					sessionEvents = attemptEvents
 					return nil
 				}
 				var aerr error
@@ -1603,27 +1663,65 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			tokens := tokenTotals{anthropic: isAnthropicDialect(up.Dialect)}
 			aStart := time.Now()
 			var kerrs []ir.Event
-			sessionTarget = staticSessionTarget(up)
-			fstatus, diags, err := pipe.ForwardStream(ctx, clientDialect, body, up, func(ev ir.Event) error {
-				sessionEvents++
-				if ev.Kind == ir.KStart && sessionRespID == "" && ev.MsgID != "" {
-					sessionRespID = ev.MsgID
+			staticTarget := staticSessionTarget(up)
+			plan, planErr := s.responsesAttemptPlan(ctx, clientDialect, body, staticTarget, up)
+			var fstatus int
+			var err error
+			var diags []ir.ConversionDiagnostic
+			if planErr != nil {
+				err = planErr
+			} else {
+				attemptBody := body
+				if plan != nil {
+					attemptBody = plan.body
 				}
-				tokens.observe(ev)
-				if ev.Kind == ir.KError {
-					kerrs = append(kerrs, ev)
+				fallbackModel := responsesFallbackModel(plan, "")
+				var upstreamEvents []ir.Event
+				sentStart := false
+				emit := func(ev ir.Event) error {
+					select {
+					case events <- ev:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
-				select {
-				case events <- ev:
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
+				fstatus, diags, err = pipe.ForwardStream(ctx, clientDialect, attemptBody, up, func(ev ir.Event) error {
+					upstreamEvents = append(upstreamEvents, ev)
+					tokens.observe(ev)
+					if ev.Kind == ir.KError {
+						kerrs = append(kerrs, ev)
+					}
+					if plan != nil && plan.mintedResponseID != "" {
+						if ev.Kind == ir.KStart {
+							ev.MsgID = plan.mintedResponseID
+							if ev.Model == "" {
+								ev.Model = fallbackModel
+							}
+							sentStart = true
+						} else if !sentStart {
+							start := ir.Event{Kind: ir.KStart, MsgID: plan.mintedResponseID, Model: ev.Model}
+							if start.Model == "" {
+								start.Model = fallbackModel
+							}
+							sentStart = true
+							if err := emit(start); err != nil {
+								return err
+							}
+						}
+					}
+					return emit(ev)
+				})
+				logDiags(log, clientDialect, up.Dialect, diags)
+				if err == nil {
+					if perr := pluginForwardFailure(fstatus, kerrs); perr != nil {
+						err = perr
+					}
 				}
-			})
-			logDiags(log, clientDialect, up.Dialect, diags)
-			if err == nil {
-				if perr := pluginForwardFailure(fstatus, kerrs); perr != nil {
-					err = perr
+				if err == nil {
+					if perr := s.finishResponsesStreamAttempt(ctx, plan, upstreamEvents, &sentStart, emit, fallbackModel); perr != nil {
+						err = perr
+					}
 				}
 			}
 			ferr = err
@@ -1633,9 +1731,6 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			noteOutcome(lastPlatform, ferr)
 		} else {
 			noteOutcome(up.PlatformID, ferr)
-		}
-		if ferr == nil {
-			s.recordResponseSession(clientDialect, up, sessionTarget, body, sessionRespID, sessionEvents)
 		}
 		errCh <- ferr // buffered: never blocks even if the handler left early
 		close(events)
