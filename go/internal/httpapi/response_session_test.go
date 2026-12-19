@@ -54,6 +54,7 @@ func newResponseSessionGateway(t *testing.T, st *store.Store, upBase string) *ht
 		Routing:          catalog,
 		RoutingSelector:  pipeline.DefaultRoutingSelector(),
 		ResponseSessions: st,
+		Store:            st,
 	}
 	gw := httptest.NewServer(srv.Handler())
 	t.Cleanup(gw.Close)

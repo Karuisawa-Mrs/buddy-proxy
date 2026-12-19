@@ -62,6 +62,7 @@ func newHistoryGateway(t *testing.T, st *store.Store, sessions ResponseSessionSt
 		Routing:          catalog,
 		RoutingSelector:  pipeline.DefaultRoutingSelector(),
 		ResponseSessions: sessions,
+		Store:            st,
 	}
 	gw := httptest.NewServer(srv.Handler())
 	t.Cleanup(gw.Close)
@@ -609,8 +610,8 @@ func TestResponsesHistoryErrorsWithoutUpstream(t *testing.T) {
 		if status != http.StatusBadRequest {
 			t.Fatalf("status = %d (%s), want 400", status, body)
 		}
-		if !strings.Contains(string(body), "invalid_request_error") || !strings.Contains(string(body), "phase 3") {
-			t.Fatalf("body = %s, want explicit phase 3 history error", body)
+		if !strings.Contains(string(body), "invalid_request_error") || !strings.Contains(string(body), "acct-other") {
+			t.Fatalf("body = %s, want explicit invalid_request_error naming the missing origin account", body)
 		}
 		if n := len(up.Requests()); n != 0 {
 			t.Fatalf("upstream requests = %d, want 0 (must not reuse previous_response_id)", n)

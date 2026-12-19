@@ -1437,6 +1437,9 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 						if planErr != nil {
 							return planErr
 						}
+						if plan != nil && plan.rewroteBody && clientDialect == dialect.DialectResponses && upAt.Dialect == dialect.DialectResponses {
+							upAt.PassthroughBody = true
+						}
 						attemptBody := body
 						if plan != nil {
 							attemptBody = plan.body
@@ -1493,6 +1496,9 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 				if planErr != nil {
 					ferr = planErr
 				} else {
+					if plan != nil && plan.rewroteBody && clientDialect == dialect.DialectResponses && up.Dialect == dialect.DialectResponses {
+						up.PassthroughBody = true
+					}
 					attemptBody := body
 					if plan != nil {
 						attemptBody = plan.body
@@ -1571,6 +1577,9 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 					plan, planErr := s.responsesAttemptPlan(ctx, clientDialect, body, at, upAt)
 					if planErr != nil {
 						return planErr
+					}
+					if plan != nil && plan.rewroteBody && clientDialect == dialect.DialectResponses && upAt.Dialect == dialect.DialectResponses {
+						upAt.PassthroughBody = true
 					}
 					attemptBody := body
 					if plan != nil {
@@ -1671,6 +1680,9 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			if planErr != nil {
 				err = planErr
 			} else {
+				if plan != nil && plan.rewroteBody && clientDialect == dialect.DialectResponses && up.Dialect == dialect.DialectResponses {
+					up.PassthroughBody = true
+				}
 				attemptBody := body
 				if plan != nil {
 					attemptBody = plan.body

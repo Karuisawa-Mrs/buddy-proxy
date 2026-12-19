@@ -99,6 +99,12 @@ type Upstream struct {
 	// published alias (TS route.model = target.upstreamModel,
 	// lib/router/handle/aggregate.ts routeInGroup).
 	UpstreamModel string
+	// PassthroughBody, when true and the target dialect matches the client
+	// dialect, forwards the request body bytes verbatim (only rewriting the
+	// top-level model for UpstreamModel) instead of decoding→encoding through
+	// IR. previous_response_id expansion sets this for Responses targets so raw
+	// history item fields survive to the upstream.
+	PassthroughBody bool
 }
 
 // Pipe forwards normalized requests. It holds no state beyond what each

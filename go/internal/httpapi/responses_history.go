@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -321,6 +322,7 @@ type responsesAttemptPlan struct {
 	responsesRecord    bool
 	priorHistory       []json.RawMessage
 	currentItems       []json.RawMessage
+	rewroteBody        bool
 }
 
 // responsesAttemptPlan computes how one attempt against (target, up) should be
@@ -395,6 +397,7 @@ func (s *Server) planResponsesTarget(ctx context.Context, rb *responsesRequestBo
 		return nil, responsesInvalidRequestError(fmt.Sprintf("expand previous_response_id %q: %v", prev, err))
 	}
 	plan.body = expanded
+	plan.rewroteBody = true
 	plan.priorHistory = prior
 	plan.currentItems = current
 	return plan, nil
@@ -418,6 +421,7 @@ func (s *Server) expandResponsesTargetFromFetcher(ctx context.Context, rb *respo
 		return nil, responsesInvalidRequestError(fmt.Sprintf("expand previous_response_id %q: %v", prev, err))
 	}
 	plan.body = expanded
+	plan.rewroteBody = true
 	plan.priorHistory = prior
 	plan.currentItems = current
 	return plan, nil
@@ -474,31 +478,150 @@ func (s *Server) planNonResponsesTarget(ctx context.Context, rb *responsesReques
 		return nil, responsesInvalidRequestError(fmt.Sprintf("expand previous_response_id %q: %v", prev, err))
 	}
 	plan.body = expanded
+	plan.rewroteBody = true
 	plan.priorHistory = prior
 	return plan, nil
 }
 
-// fetchRemoteResponsesHistory is the phase 3 entry point. Phase 2 has no
-// fetcher wired: return the explicit unsupported ModelError without sending
-// the stale previous_response_id upstream.
+// fetchRemoteResponsesHistory expands the previous_response_id seam for
+// responses-origin rows with no local history. Phase 3 default: resolve the
+// recorded origin account/platform into its target and fetch the exchange
+// from that origin upstream using the current request context (client headers
+// included). An injected ResponseHistoryFetcher overrides the origin fetch.
+// A non-responses row with empty history is corrupt and never fetched.
 func (s *Server) fetchRemoteResponsesHistory(ctx context.Context, prev string, row store.ResponseSessionRow) ([]json.RawMessage, error) {
-	if s.ResponseHistoryFetcher == nil {
+	if row.Dialect != string(dialect.DialectResponses) {
 		return nil, responsesInvalidRequestError(fmt.Sprintf(
-			"previous_response_id %q belongs to Responses upstream dialect %q with no local history; fetching history from the original upstream is not implemented (phase 3)",
+			"previous_response_id %q belongs to %q dialect with no local history; only a Responses origin can restore it",
 			prev, row.Dialect))
 	}
-	items, err := s.ResponseHistoryFetcher.FetchResponsesHistory(ctx, prev, row)
-	if err != nil {
-		return nil, &pipeline.ModelError{
-			Status:  502,
-			Type:    "api_error",
-			Message: fmt.Sprintf("fetch history for previous_response_id %q: %v", prev, err),
+	var items []json.RawMessage
+	if s.ResponseHistoryFetcher != nil {
+		got, err := s.ResponseHistoryFetcher.FetchResponsesHistory(ctx, prev, row)
+		if err != nil {
+			var me *pipeline.ModelError
+			if errors.As(err, &me) {
+				return nil, me
+			}
+			return nil, &pipeline.ModelError{
+				Status:  502,
+				Type:    "api_error",
+				Message: fmt.Sprintf("fetch history for previous_response_id %q: %v", prev, err),
+			}
 		}
+		items = got
+	} else {
+		got, err := s.fetchOriginResponsesHistory(ctx, prev, row)
+		if err != nil {
+			return nil, mapOriginResponsesHistoryError(prev, err)
+		}
+		items = got
 	}
 	if items == nil {
 		items = []json.RawMessage{}
 	}
 	return items, nil
+}
+
+// fetchOriginResponsesHistory resolves the recorded origin account into a
+// Responses target (bypassing live eligibility filters so a disabled/cooling
+// account can still answer for its own earlier response) and downloads the
+// previous exchange with that account's own key. The current request's client
+// headers ride on ctx; the origin Upstream carries the origin account's
+// APIKey/BaseURL/Headers/AccountID.
+func (s *Server) fetchOriginResponsesHistory(ctx context.Context, prev string, row store.ResponseSessionRow) ([]json.RawMessage, error) {
+	if strings.TrimSpace(row.AccountID) == "" {
+		return nil, responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q has no origin account recorded; cannot restore history from origin", prev))
+	}
+	if s.Store == nil {
+		return nil, responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q origin account %q cannot be resolved: store is not configured", prev, row.AccountID))
+	}
+	providers, err := s.Store.ListProviders(ctx)
+	if err != nil {
+		return nil, &pipeline.ModelError{
+			Status:  502,
+			Type:    "api_error",
+			Message: fmt.Sprintf("list origin providers for previous_response_id %q: %v", prev, err),
+		}
+	}
+	var originRow store.ProviderRow
+	found := false
+	for _, p := range providers {
+		if p.ID == row.AccountID {
+			originRow = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q origin account %q not found; cannot restore history from origin", prev, row.AccountID))
+	}
+	if row.PlatformID != "" && originRow.Platform != row.PlatformID {
+		return nil, responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q origin platform %q does not match account %q platform %q; cannot restore history from origin",
+			prev, row.PlatformID, row.AccountID, originRow.Platform))
+	}
+	if s.Routing == nil {
+		return nil, responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q origin target cannot be resolved: routing is not configured", prev))
+	}
+	target := s.Routing.TargetForProvider(ctx, originRow)
+	if target.Dialect != dialect.DialectResponses {
+		return nil, responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q origin platform/account %q/%q speaks dialect %q, not responses; cannot restore Responses history",
+			prev, originRow.Platform, originRow.ID, target.Dialect))
+	}
+	def := s.Upstream
+	if s.Pipe != nil && def.Client == nil {
+		def.Client = s.Pipe.Upstream.Client
+	}
+	origin := target.Upstream(def)
+	// Prefer the current request's client header bag bound on ctx over any
+	// static bag carried by the default upstream.
+	origin.Forwarded = nil
+	if origin.Dialect != dialect.DialectResponses {
+		return nil, responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q origin target dialect %q is not responses", prev, origin.Dialect))
+	}
+	return pipeline.FetchResponsesHistoryItems(ctx, origin, prev)
+}
+
+// mapOriginResponsesHistoryError turns origin fetch failures into the
+// client-facing ModelError shape: 404/410 from the origin means the previous
+// response is gone (400 invalid_request_error); malformed/empty origin history
+// is also a 400; other upstream statuses and transport failures are 502.
+func mapOriginResponsesHistoryError(prev string, err error) error {
+	var me *pipeline.ModelError
+	if errors.As(err, &me) {
+		return me
+	}
+	var ue *pipeline.UpstreamError
+	if errors.As(err, &ue) {
+		if ue.Status == 404 || ue.Status == 410 {
+			return responsesInvalidRequestError(fmt.Sprintf(
+				"previous_response_id %q history not found at origin (HTTP %d)", prev, ue.Status))
+		}
+		msg := fmt.Sprintf("fetch history for previous_response_id %q from origin failed (HTTP %d)", prev, ue.Status)
+		if body := strings.TrimSpace(string(ue.Body)); body != "" {
+			if runes := []rune(body); len(runes) > 512 {
+				body = string(runes[:512])
+			}
+			msg += ": " + body
+		}
+		return &pipeline.ModelError{Status: 502, Type: "api_error", Message: msg}
+	}
+	if errors.Is(err, pipeline.ErrResponsesHistoryEmpty) || errors.Is(err, pipeline.ErrResponsesHistoryInvalid) {
+		return responsesInvalidRequestError(fmt.Sprintf(
+			"previous_response_id %q history could not be restored from origin: %v", prev, err))
+	}
+	return &pipeline.ModelError{
+		Status:  502,
+		Type:    "api_error",
+		Message: fmt.Sprintf("fetch history for previous_response_id %q from origin: %v", prev, err),
+	}
 }
 
 // responsesEventsWithID returns a copy of events whose KStart carries id,

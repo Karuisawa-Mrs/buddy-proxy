@@ -1591,6 +1591,55 @@ func stripHostedTools(tools []ir.Tool) []ir.Tool {
 // and forwards the original request exactly as before this wiring
 // existed (zero-regression default; opt-in stays opt-in).
 func (p *Pipe) preparePeek(ctx context.Context, clientDialect dialect.Dialect, body []byte, up Upstream, Stream bool) (*http.Request, *ir.Request, []ir.ConversionDiagnostic, error) {
+	if up.PassthroughBody && clientDialect == up.Dialect {
+		// Raw-body path (previous_response_id expansion to a same-dialect
+		// Responses upstream): forward the gateway-rewritten body verbatim so
+		// raw history item fields survive, instead of a lossy decode→encode
+		// round trip. Hosted-tool interception, when configured, still probes
+		// the decoded request first.
+		if p.searcher() != nil {
+			dec := dialect.NewDecoder(clientDialect)
+			req, decDiags, err := dec.DecodeRequest(body)
+			if err != nil {
+				return nil, nil, decDiags, fmt.Errorf("pipeline: decode %s request: %w", clientDialect, err)
+			}
+			backfillPathModel(ctx, req)
+			if up.UpstreamModel != "" && req != nil {
+				req.Model = up.UpstreamModel
+			}
+			if Stream {
+				req.Stream = true
+			}
+			if toolsearch.ShouldIntercept(req, toolsearch.TargetCap{NativeHosted: nativeHostedOf(up.Dialect)}) {
+				return nil, req, decDiags, nil
+			}
+		}
+		upBody := body
+		if up.UpstreamModel != "" {
+			rewritten, rerr := rewriteTopLevelModelRaw(body, up.UpstreamModel)
+			if rerr != nil {
+				return nil, nil, nil, fmt.Errorf("pipeline: rewrite %s upstream model: %w", up.Dialect, rerr)
+			}
+			upBody = rewritten
+		}
+		rawURL, uerr := up.targetURL(ctx, Stream)
+		if uerr != nil {
+			return nil, nil, nil, uerr
+		}
+		httpReq, rerr := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(upBody))
+		if rerr != nil {
+			return nil, nil, nil, fmt.Errorf("pipeline: build upstream request: %w", rerr)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "application/json")
+		if up.APIKey != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+up.APIKey)
+		}
+		if err := applyForwardedHeaders(ctx, httpReq.Header, up, body); err != nil {
+			return nil, nil, nil, err
+		}
+		return httpReq, nil, nil, nil
+	}
 	dec := dialect.NewDecoder(clientDialect)
 	req, decDiags, err := dec.DecodeRequest(body)
 	if err != nil {
