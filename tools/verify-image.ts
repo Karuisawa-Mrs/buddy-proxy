@@ -1,6 +1,7 @@
 // tools/verify-image.ts — 证明「镜像里到底是哪份代码」。
 //
 //   node --experimental-strip-types tools/verify-image.ts [tag]
+//   VERIFY_PLATFORM=linux/arm64 node --experimental-strip-types tools/verify-image.ts [tag]
 //
 // 为什么有这个东西：以前「镜像里是不是有我刚改的那段代码」靠手敲几条 grep，
 // 换一批字符串，检查强度就跟着心情漂。这个脚本把那件事固定下来：构建之后跑
@@ -32,6 +33,18 @@ const DEFAULT_TAG = "localhost/agentfacade:latest";
  * --format / run / rm -f 子命令形状一致，所以这里只换名字，不写两套逻辑。
  */
 const CLI = (process.env.CONTAINER_CLI || "").trim() || "podman";
+
+/**
+ * 要验证的镜像平台（例如 linux/amd64、linux/arm64）。留空时按本机默认
+ * 平台运行，本机验证行为不变；CI 多架构发布会对两种平台各设一次。
+ */
+const PLATFORM = (process.env.VERIFY_PLATFORM || "").trim();
+
+/** 给容器运行命令补上 --platform（未指定时原样返回）。 */
+function runWithPlatform(args: string[]): string[] {
+  if (!PLATFORM) return args;
+  return [args[0], "--platform", PLATFORM, ...args.slice(1)];
+}
 
 /** 仓库根目录：这个脚本在 tools/ 下面。 */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -135,6 +148,23 @@ function inspectImage(tag: string): Record<string, unknown> {
   return image as Record<string, unknown>;
 }
 
+/**
+ * 3.5 架构：设置了 VERIFY_PLATFORM 时，本机拉到的镜像架构必须与它一致。
+ * docker pull --platform 若没有真正换掉 tag，这里会先红，避免拿 amd64
+ * 镜像冒充当 arm64 验证。
+ */
+function checkPlatform(image: Record<string, unknown>): string | null {
+  if (!PLATFORM) return null;
+  const want = PLATFORM.split("/").filter((part) => part !== "").pop() || "";
+  const got = typeof image["Architecture"] === "string" ? image["Architecture"] : "";
+  if (got !== want) {
+    throw new CheckFailure(
+      "镜像架构对不上：要验证 " + PLATFORM + "（" + want + "），本机的镜像架构是 " + (got || "（未知）")
+    );
+  }
+  return "架构一致：" + got;
+}
+
 /** 镜像上的一个 label。
  *
  * 两个 CLI 的 inspect 形状不一样，两处都要看：docker 只把 label 放在
@@ -211,7 +241,7 @@ function checkVersion(image: Record<string, unknown>, tag: string): string {
 
 /** 读镜像里的一个文件。 */
 function readImageFile(tag: string, file: string): string {
-  const result = tryRun(CLI, ["run", "--rm", "--pull=never", "--entrypoint", "cat", tag, file]);
+  const result = tryRun(CLI, runWithPlatform(["run", "--rm", "--pull=never", "--entrypoint", "cat", tag, file]));
   if (!result.ok) {
     throw new CheckFailure("镜像里没有 " + file + "：" + (result.err || "没有更多说明"));
   }
@@ -231,7 +261,7 @@ function checkPanel(tag: string): string {
   if (refs.size === 0) {
     throw new CheckFailure("镜像里的面板 index.html 没有引用任何 assets/ 资源，面板是空的");
   }
-  const listed = tryRun(CLI, ["run", "--rm", "--pull=never", "--entrypoint", "ls", tag, PANEL_DIR + "/assets"]);
+  const listed = tryRun(CLI, runWithPlatform(["run", "--rm", "--pull=never", "--entrypoint", "ls", tag, PANEL_DIR + "/assets"]));
   const names = new Set(
     (listed.ok ? listed.out : "")
       .split("\n")
@@ -259,14 +289,14 @@ async function checkRuns(tag: string): Promise<string> {
   fs.chmodSync(dataDir, 0o777);
   const name = "agentfacade-verify-" + process.pid + "-" + Date.now();
   try {
-    const started = tryRun(CLI, [
+    const started = tryRun(CLI, runWithPlatform([
       "run", "-d", "--name", name, "--pull=never",
       "-p", "127.0.0.1:" + port + ":6450",
       "-e", "ROUTER_PORT=6450",
       "-e", "FACADE_DATA_DIR=" + CONTAINER_DATA_DIR,
       "-v", dataDir + ":" + CONTAINER_DATA_DIR,
       tag,
-    ]);
+    ]));
     if (!started.ok) {
       throw new CheckFailure("镜像起不来：" + (started.err || "没有更多说明"));
     }
@@ -367,6 +397,8 @@ async function main(argv: string[]): Promise<number> {
     notes.push(checkCli());
     notes.push(checkWorktreeClean());
     const image = inspectImage(tag);
+    const platformNote = checkPlatform(image);
+    if (platformNote) notes.push(platformNote);
     notes.push(checkRevision(image));
     notes.push(checkVersion(image, tag));
     notes.push(checkPanel(tag));

@@ -100,34 +100,41 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # 多架构构建需要 QEMU 模拟 arm64 上的 RUN 步骤；后面的 arm64 容器验证也靠它。
+      - name: Set up QEMU (linux/arm64)
+        uses: docker/setup-qemu-action@v3
+
       - name: Set up docker buildx
         uses: docker/setup-buildx-action@v3
 
       # 构建并推送。GIT_REVISION 与 APP_VERSION 是构建参数，版本号与提交号
       # 都不写死：它们来自 tag 与这次构建的提交。
-      # platforms 只有 linux/amd64：NAS 是 x86_64，别的架构没人用。
+      # 同时构建 linux/amd64（NAS 是 x86_64）与 linux/arm64（aarch64 主机）。
       - name: Build and push the image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
             GIT_REVISION=${{ github.sha }}
             APP_VERSION=${{ steps.meta.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
 
-      # 刚推上去的那份镜像拉回本机验证：标签、提交号、面板产物、容器起不来
-      # 这些问题要在这一步暴露，而不是等别人 pull 的时候才发现。
-      - name: Pull the pushed image back
-        run: docker pull ${{ steps.meta.outputs.image }}
-
-      - name: Verify the pushed image
+      # 刚推上去的两种架构都拉回本机验证：标签、提交号、面板产物、容器起不来
+      # 这些问题要在这一步暴露，而不是等别人 pull 的时候才发现。arm64 容器在
+      # x86 runner 上通过 QEMU 运行。
+      - name: Pull and verify the pushed image for both architectures
         shell: bash
         env:
           CONTAINER_CLI: docker
           IMAGE: ${{ steps.meta.outputs.image }}
         run: |
-          mise exec -- node --experimental-strip-types \
-            tools/verify-image.ts "$IMAGE"
+          set -euo pipefail
+          for platform in linux/amd64 linux/arm64; do
+            echo "── $platform ──"
+            docker pull --platform "$platform" "$IMAGE"
+            VERIFY_PLATFORM="$platform" mise exec -- node --experimental-strip-types \
+              tools/verify-image.ts "$IMAGE"
+          done
