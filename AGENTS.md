@@ -9,7 +9,7 @@ LLM 代理网关。对外提供 OpenAI 与 Anthropic 方言接口；平台分为
 - `go/`：Go 网关，生产实现；新功能与缺陷修复落在此处。
 - `web/`：面板前端。
 - `plugins/<id>/`：独立插件仓库（manifest、钩子、测试与 README）。插件仅使用宿主原语，不跨插件引用，不依赖 Node 全局对象。
-- `ts-server/`：旧 TypeScript 实现，已冻结；只作参考，不修改。
+- `ts-server/`：面板端到端测试（真浏览器）、隐私扫描与仓库工具脚本；不含网关运行时。
 - `proto/`：管理面契约源。修改后运行 `mise run proto` 生成 `web/.gen`，并运行 `buf generate --template buf.gen.go.yaml` 生成 `go/gen`；生成物不得手改。
 - `docs/references/`：设计文档与报告；禁止写入 `/mnt/data`。
 

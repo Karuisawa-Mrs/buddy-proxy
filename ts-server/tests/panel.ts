@@ -12,9 +12,18 @@ import { readFileSync } from 'node:fs';
 import { expect, credentials } from 'e2e';
 import type { Screen } from 'e2e';
 import type { Browser } from '@e2e-dev/web';
-import { ADMIN_ERROR_HEADER, PLATFORM_ALREADY_EXISTS } from '../lib/admin/error-codes.ts';
-import { isSimulatedClientId, SIMULATED_CLIENTS } from '../lib/upstream/platform-catalog.ts';
+const ADMIN_ERROR_HEADER = 'buddy-error';
+const PLATFORM_ALREADY_EXISTS = 'PLATFORM_ALREADY_EXISTS';
 
+/** 六个插件注册平台的固定 id / 显示名 / kind，与 plugins/<id> 的 manifest 一致。 */
+const PLUGIN_PLATFORMS = [
+  { id: 'minimax', label: 'MiniMax Code', kind: 'minimax' },
+  { id: 'qoder', label: 'Qoder（全球区）', kind: 'qoder' },
+  { id: 'qoder-cn', label: 'Qoder（中国区）', kind: 'qoder' },
+  { id: 'workbuddy-cn', label: 'WorkBuddy（中国区）', kind: 'workbuddy' },
+  { id: 'workbuddy-global', label: 'WorkBuddy（国际区）', kind: 'workbuddy' },
+  { id: 'zcode', label: 'ZCode', kind: 'zcode' },
+] as const;
 /** 被测实例的地址（`e2e.config.ts` 里给网关定的端口）。 */
 export const BASE = `http://127.0.0.1:${process.env.PANEL_E2E_PORT ?? '6799'}`;
 
@@ -58,18 +67,10 @@ export async function adminRpc<T = Record<string, unknown>>(
   return (text ? JSON.parse(text) : {}) as T;
 }
 
-/**
- * 补一行预置模拟客户端的平台：启动播种没了，用例要用它就得自己建。
- *
- * 身份只从产品那份目录取（id / 名字 / kind），不在这里抄第二份。同一个网关实例
- * 在整轮 e2e 里共用，所以「已经建过」当成功；重名的机器码在响应头上，不是正文。
- */
+/** 补一行插件平台：启动不再播种，用例要用它时按固定目录建。 */
 export async function ensurePlatform(id: string): Promise<void> {
-  if (!isSimulatedClientId(id)) {
-    throw new Error(`ensurePlatform 只认预置模拟客户端：${id}`);
-  }
-  const preset = SIMULATED_CLIENTS.find((client) => client.id === id && !client.hidden);
-  if (!preset) throw new Error(`预置目录里没有可见的 ${id}`);
+  const preset = PLUGIN_PLATFORMS.find((item) => item.id === id);
+  if (!preset) throw new Error(`ensurePlatform 只认插件注册平台：${id}`);
   const res = await adminFetch('AddPlatform', {
     id: preset.id,
     label: preset.label,
@@ -143,7 +144,7 @@ export async function addAccount(
 ): Promise<string> {
   // 启动不再播种预置行：模拟客户端用到它时按目录补建（已建过当成功）。
   // 开放平台的行由用例自己 seedPlatform，不在这里凭空造。
-  if (isSimulatedClientId(platform)) await ensurePlatform(platform);
+  if (PLUGIN_PLATFORMS.some((item) => item.id === platform)) await ensurePlatform(platform);
   const result = await adminRpc<{ id?: string }>('AddAccount', {
     platform,
     alias,

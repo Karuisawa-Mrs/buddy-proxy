@@ -1,23 +1,13 @@
 // tests/seed-usage.ts — 给面板 e2e 铺用量事件（离线测试数据）。
 //
-//   FACADE_DATA_DIR=<这次运行的数据目录> node --experimental-strip-types \
+//   FACADE_DATA_DIR=<数据目录> node --experimental-strip-types \
 //     tests/seed-usage.ts <preset> <upstreamId>
 //
-// 为什么需要它：用量页的「按会话 / 按主会话 / 按子代理」三块卡片要从
-// GetUsageSummary 的分桶里摆数据，而分桶来自真实的请求记账 —— 没有一条
-// 真请求能凭空长出十二个会话来。所以这一步把用量事件直接写进库
-// （`lib/store/usage.ts` 的 `recordUsage`，与网关记账走同一条路径），铺完之后
-// 面板照常从库里聚出来。这一套验的是「面板把分桶摆成什么」，不是记账
-// 本身 —— 后者有别的用例。
-//
-// 事件都记在测试自备的 upstreamId 名下：用例用地址参数
-// `/admin/usage?upstream=<id>` 把页面筛到这一份上，别的用例（签到跑腿那种
-// 会记账的）留下的用量不会混进来。
-//
-// 不建平台、不改任何配置；只碰 FACADE_DATA_DIR 那一份库，绝不落回
-// ~/.agentfacade 或 NAS 上的库。
+// 直接写 usage_event，形状与网关记账落库的一致；事件都在测试自备的
+// upstreamId 名下，面板按 upstream 筛选时不会混入别的用例。
 
-import { recordUsage } from '../lib/store/usage.ts';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const [preset, upstreamId] = process.argv.slice(2);
 
@@ -30,21 +20,19 @@ if (!preset || !upstreamId) {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/**
- * 每个事件一份不同的令牌数：总量随序号递增，分桶按令牌从大到小排出来的
- * 顺序就是确定的（lib/admin/usage.ts 的 byTokens），用例才能断言「截的是
- * 排序后的前 10」。
- */
 function tokensFor(index: number): { promptTokens: number; completionTokens: number } {
   return { promptTokens: (13 - index) * 1000, completionTokens: index * 10 };
 }
 
-function event(index: number, extra: {
-  sessionId: string;
-  parentSessionId?: string;
-  agentName?: string;
-  agent?: string;
-}) {
+function event(
+  index: number,
+  extra: {
+    sessionId: string;
+    parentSessionId?: string;
+    agentName?: string;
+    agent?: string;
+  },
+) {
   const { promptTokens, completionTokens } = tokensFor(index);
   return {
     upstreamId,
@@ -55,7 +43,7 @@ function event(index: number, extra: {
     parentSessionId: extra.parentSessionId ?? '',
     agentName: extra.agentName ?? '',
     client: '',
-    ok: true,
+    ok: 1,
     status: 200,
     promptTokens,
     completionTokens,
@@ -66,25 +54,16 @@ function event(index: number, extra: {
 }
 
 let events: ReturnType<typeof event>[];
-
 switch (preset) {
-  // 12 个不同的主代理会话：超过 10 条的那一档。
   case 'sessions-12':
-    events = Array.from({ length: 12 }, (_, i) =>
-      event(i + 1, { sessionId: `ses_e2etop-s${pad(i + 1)}` }));
+    events = Array.from({ length: 12 }, (_, i) => event(i + 1, { sessionId: `ses_e2etop-s${pad(i + 1)}` }));
     break;
-  // 3 个会话：不足 10 条。
   case 'sessions-3':
-    events = Array.from({ length: 3 }, (_, i) =>
-      event(i + 1, { sessionId: `ses_e2etop3-s${pad(i + 1)}` }));
+    events = Array.from({ length: 3 }, (_, i) => event(i + 1, { sessionId: `ses_e2etop3-s${pad(i + 1)}` }));
     break;
-  // 正好 10 个会话：截断的边界。
   case 'sessions-10':
-    events = Array.from({ length: 10 }, (_, i) =>
-      event(i + 1, { sessionId: `ses_e2etop10-s${pad(i + 1)}` }));
+    events = Array.from({ length: 10 }, (_, i) => event(i + 1, { sessionId: `ses_e2etop10-s${pad(i + 1)}` }));
     break;
-  // 12 个子代理：每个事件自己的会话、自己的父会话、自己的 agent 名 ——
-  // 按会话 / 按主会话 / 按子代理三块在同一份播种里各得 12 桶。
   case 'subagents-12':
     events = Array.from({ length: 12 }, (_, i) =>
       event(i + 1, {
@@ -92,11 +71,50 @@ switch (preset) {
         parentSessionId: `ses_e2e4-p${pad(i + 1)}`,
         agentName: `w${pad(i + 1)}`,
         agent: 'e2e-sub',
-      }));
+      }),
+    );
     break;
   default:
     throw new Error(`不认识的形状：${preset}`);
 }
 
-for (const e of events) recordUsage(e);
+const db = new DatabaseSync(path.join(process.env.FACADE_DATA_DIR, 'agentfacade.db'));
+const insert = db.prepare(
+  `INSERT INTO usage_event
+   (ts, day, hour, upstream_id, upstream_model, agent_model, agent, session_id,
+    parent_session_id, session_name, agent_name, client, ok, status,
+    prompt_tokens, completion_tokens, reasoning_tokens, latency_ms, error)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+);
+db.exec('BEGIN');
+try {
+  for (const [i, item] of events.entries()) {
+    const at = new Date(Date.now() - (events.length - i) * 1000);
+    const day = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+    insert.run(
+      at.getTime(),
+      day,
+      at.getHours(),
+      item.upstreamId,
+      item.upstreamModel,
+      item.agentModel,
+      item.agent,
+      item.sessionId,
+      item.parentSessionId,
+      item.agentName,
+      item.client,
+      item.ok,
+      item.status,
+      item.promptTokens,
+      item.completionTokens,
+      item.reasoningTokens,
+      item.latencyMs,
+      item.error,
+    );
+  }
+  db.exec('COMMIT');
+} finally {
+  db.close();
+}
+
 console.log(JSON.stringify({ preset, upstream: upstreamId, seeded: events.length }));

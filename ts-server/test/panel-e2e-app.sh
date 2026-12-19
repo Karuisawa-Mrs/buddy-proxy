@@ -132,31 +132,23 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# ── 目标切换：默认起 Go 网关二进制，PANEL_E2E_TARGET=ts 时才起 TS ──
-# 数据目录 + marker 纪律本段不碰：上面已建好并写好，下面两个分支共用。
-# Go 网关已托管面板静态面（web/dist 经 FACADE_PANEL_DIST 或 ./web/dist 解析，
-# 见 go/cmd/server 的 panelDistDir），默认跑 Go 面才是真验收：面板的浏览器
-# 用例直接打在 Go 网关上。TS 分支保留作对照（PANEL_E2E_TARGET=ts）。
-PANEL_E2E_TARGET="${PANEL_E2E_TARGET:-go}"
-if [ "$PANEL_E2E_TARGET" = "go" ]; then
-  echo "  面板 e2e 目标：go（go/cmd/server 二进制；Go 网关已托管面板静态面，面板浏览器用例在本面真跑）"
-  # 二进制兜底：PANEL_E2E_GO_BIN 未设时构建当前 checkout 的 go/cmd/server 到临时文件。
-  # 构建失败要明确报错，不能静默回落到 TS（那会把「Go 面没验」伪装成「跑过了」）。
-  GO_BIN="${PANEL_E2E_GO_BIN:-}"
-  if [ -z "$GO_BIN" ]; then
-    GO_BIN="$(mktemp /tmp/buddy-panel-e2e-go-bin.XXXXXX)"; GO_TMP_BIN="$GO_BIN"
-    echo "  构建 Go 网关二进制：$GO_BIN"
-    (cd ../go && CGO_ENABLED=0 go build -o "$GO_BIN" ./cmd/server)
-  fi
-  # cwd 是 ts-server（config 所在目录）：面板产物与插件目录都在仓库根，
-  # 用绝对路径指过去，Go 面与 TS 面托管同一份 web/dist。
-  REPO_ROOT="$(cd .. && pwd)"
-  export FACADE_PANEL_DIST="${FACADE_PANEL_DIST:-$REPO_ROOT/web/dist}"
-  export FACADE_PLUGINS_DIR="${FACADE_PLUGINS_DIR:-$REPO_ROOT/plugins}"
-  "$GO_BIN" &
-else
-  node --experimental-strip-types router-proxy.ts &
+# ── 起 Go 网关二进制 ──
+# 数据目录 + marker 纪律本段不碰：上面已建好并写好。
+# Go 网关托管面板静态面（web/dist 经 FACADE_PANEL_DIST 或 ./web/dist 解析）。
+echo "  面板 e2e 目标：go（go/cmd/server 二进制）"
+# 二进制兜底：PANEL_E2E_GO_BIN 未设时构建当前 checkout 的 go/cmd/server 到临时文件。
+GO_BIN="${PANEL_E2E_GO_BIN:-}"
+if [ -z "$GO_BIN" ]; then
+  GO_BIN="$(mktemp /tmp/buddy-panel-e2e-go-bin.XXXXXX)"; GO_TMP_BIN="$GO_BIN"
+  echo "  构建 Go 网关二进制：$GO_BIN"
+  (cd ../go && CGO_ENABLED=0 go build -o "$GO_BIN" ./cmd/server)
 fi
+# cwd 是 ts-server（config 所在目录）：面板产物与插件目录都在仓库根，
+# 用绝对路径指过去。
+REPO_ROOT="$(cd .. && pwd)"
+export FACADE_PANEL_DIST="${FACADE_PANEL_DIST:-$REPO_ROOT/web/dist}"
+export FACADE_PLUGINS_DIR="${FACADE_PLUGINS_DIR:-$REPO_ROOT/plugins}"
+"$GO_BIN" &
 APP_PID=$!
 # 看门狗：e2e 中途被硬杀（SIGKILL 掉整个 worker，来不及给任何信号）时，网关会
 # 变成孤儿一直活着、数据目录也跟着留下。所以这条脚本的命跟着把它拉起来的进程走：

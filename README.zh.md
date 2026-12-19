@@ -17,9 +17,9 @@
 - **同一平台多个账号。**
   权重决定先试谁。降级平台上，当前账号失败、额度见底或进入冷却时自动换人；
   响应里写明不可用账号的恢复时间。账号花光额度不会删掉模型。
-- **模拟客户端。**
-  只认自家桌面客户端的平台，我们在请求指纹上与该平台客户端对齐，
-  使平台愿意响应。这不是绕过认证：账号仍需合法登录与有效凭据。
+- **插件。**
+  插件注册平台在 `plugins/<id>/` 声明登录、额度与转发能力；
+  其它 OpenAI 或 Anthropic 兼容端点作为开放平台在面板里添加。
 - **一张发布的模型清单。**
   一个发布出去的模型名可以指向多个上游；面板显示当前由谁服务、流量怎么分。
   不能服务的上游会带着原因从清单里消失，而不是返回 404。
@@ -41,12 +41,13 @@ docker run -d --name agentfacade \
   shaylulimo/agentfacade:latest
 ```
 
-node：
+本地 Go 工具链：
+（用 `mise install` 安装 Go 1.27.5，然后安装并构建面板，再起网关）
 
 ```bash
-mise install      # 项目期望的工具版本
-pnpm install
-mise run serve    # node router-proxy.ts，监听 http://localhost:6450
+mise install
+mise run web:install && mise run web:build
+mise run serve    # 运行 go/cmd/server，监听 http://localhost:6450
 ```
 
 网关地址 `http://<host>:6450`，面板在 `http://<host>:6450/admin/`。
