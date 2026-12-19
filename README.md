@@ -19,10 +19,9 @@ Anthropic clients share one port.
   first. On a fallback platform, another account takes over when the current
   one fails, runs out of quota or enters cooldown; the response says when the
   unavailable account will recover.
-- **Simulated clients.** For platforms that only answer their own desktop
-  client, our requests align with that client's request fingerprint so the
-  platform answers us. This is not authentication bypass: the account still
-  needs a legitimate login and valid credentials.
+- **Plugins.** Plugin-registered platforms declare login, quota and forwarding
+  behavior in `plugins/<id>/`; other OpenAI- or Anthropic-compatible endpoints
+  are open platforms added in the panel.
 - **One published model list.** A published model name can point to several
   upstreams. The panel shows which one is serving and how traffic is split.
   Upstreams that cannot serve leave the list with a reason, not a 404.
@@ -42,14 +41,13 @@ docker run -d --name agentfacade \
   shaylulimo/agentfacade:latest
 ```
 
-With node:
+With the local Go toolchain:
 
 ```bash
-mise install      # tool versions this project expects
-pnpm install
-mise run serve    # node router-proxy.ts, on http://localhost:6450
+mise install      # installs Go 1.27.5 and the panel tools
+mise run web:install && mise run web:build
+mise run serve    # runs go/cmd/server on http://localhost:6450
 ```
-
 The gateway answers on `http://<host>:6450`; the panel is at
 `http://<host>:6450/admin/`. Sign in with the token in `<FACADE_DATA_DIR>/admin-token`,
 written on first start. No account is enabled initially — add one in the panel's

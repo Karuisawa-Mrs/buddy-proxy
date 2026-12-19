@@ -1,7 +1,0 @@
-{
-  "model": "muse-ember-1.1-free",
-  "messages": [{ "role": "user", "content": "say ok" }],
-  "max_tokens": 16,
-  "stream": false,
-  "thinking": { "type": "enabled" }
-}

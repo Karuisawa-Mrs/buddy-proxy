@@ -39,7 +39,26 @@
 
 import { createServer, type Server } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { decodeLegacyBody, legacyModelKey } from '../test/shared/legacy-wire.ts';
+const CUSTOM_ALPHABET = '_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!';
+const STD_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const FROM_CUSTOM = new Map<string, string>();
+for (let i = 0; i < STD_ALPHABET.length; i++) FROM_CUSTOM.set(CUSTOM_ALPHABET[i]!, STD_ALPHABET[i]!);
+FROM_CUSTOM.set('$', '=');
+
+/** Qoder 老协议正文的解码（原 legacy-wire helper）。 */
+function decodeLegacyBody(raw: string): Record<string, any> {
+  const rearranged = [...raw].map((ch) => FROM_CUSTOM.get(ch) ?? ch).join('');
+  const split = Math.floor(rearranged.length / 3);
+  const first = rearranged.slice(rearranged.length - split);
+  const middle = rearranged.slice(split, rearranged.length - split);
+  const last = rearranged.slice(0, split);
+  return JSON.parse(Buffer.from(first + middle + last, 'base64').toString('utf8')) as Record<string, any>;
+}
+
+/** 取老协议请求里的模型 key。 */
+function legacyModelKey(body: Record<string, any>): string {
+  return String(body?.model_config?.key ?? body?.chat_context?.extra?.modelConfig?.key ?? '');
+}
 
 /** 假上游的端口：`test/panel-e2e-app.sh` 里的默认值与这里必须一致。 */
 export const UPSTREAM_PORT = Number(process.env.PANEL_E2E_UPSTREAM_PORT ?? 6820);

@@ -1,7 +1,0 @@
-{
-  "model": "deepseek-v4.1-flash",
-  "messages": [{ "role": "user", "content": "say ok" }],
-  "max_tokens": 16,
-  "stream": false,
-  "reasoning_effort": "none"
-}
