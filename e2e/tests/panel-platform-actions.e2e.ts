@@ -1,33 +1,34 @@
-// tests/panel-platform-actions.e2e.ts — 「平台」页的动作列在窄视口下不被挤出可视区。
+// tests/panel-platform-actions.e2e.ts — 「平台」页的动作入口在窄视口下不被挤出可视区。
 //
-// 曾经的毛病：1024 视口下表格最小宽 972px > 内容区 724px（侧栏 256px），操作列
-// 整个落在屏幕外 —— 编辑 / 刷新模型目录 / 删除 / 新增账号 都看不见也点不到。
-//
-// 这里量的是「真的能点」：按钮可见、可使能，并且按钮中心点上的元素就是按钮自己
-// （elementFromPoint）—— 被别的元素盖住、或者被推出视口，都算点不到。
-// 除了量，还要真的点：点开弹窗就是点到了。
+// 平台行上的入口现在分两处：模型那一列是 facts 按钮（打开自定义模型弹窗）与
+// 刷新模型目录，操作列是编辑 / 新增账号 / 删除；图标按钮的可访问名在
+// aria-label / title 上（不再是文字）。这里量的是「真的能点」：按钮可见、
+// 可使能，并且按钮中心点上的元素就是按钮自己（elementFromPoint）—— 被别的
+// 元素盖住、或者被推出视口，都算点不到。除了量，还要真的点开弹窗。
 
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
-import type { Screen } from 'e2e';
+import type { Locator } from 'e2e';
 import {
   addAccount,
   dropPlatform,
-  login,
   openAdminPage,
   seedPlatform,
   setAccountKey,
 } from './panel.ts';
 
-/** 平台行上那一组动作按钮。 */
-const PLATFORM_ACTIONS = [
-  '自定义模型',
-  '编辑',
-  '刷新模型目录',
-  '删除',
-  '新增账号',
-];
+/** 平台行上的五个动作入口（按可访问名里的关键字）。 */
+const PLATFORM_ACTIONS = ['个模型', '刷新模型目录', '编辑', '新增账号', '删除'];
+
+/** 操作列那三颗按钮。 */
+const OPERATION_BUTTONS = ['编辑', '新增账号', '删除'];
+
+/** 平台行上的按钮定位（模型 facts 按钮的可访问名带模型数与更新时间）。 */
+function actionButton(row: Locator, name: string): Locator {
+  if (name === '个模型') return row.getByRole('button', { name: /个模型/ });
+  return row.getByRole('button', { name });
+}
 
 /** 一个按钮的几何与命中情况。 */
 type Hit = {
@@ -41,13 +42,11 @@ type Hit = {
   rect: { x: number; y: number; width: number; height: number } | null;
 };
 
-/** 进「平台」页。 */
-
 /**
  * 在含有 `rowText` 的那一行里，量这几个按钮。
  *
  * 量的是视口坐标（getBoundingClientRect）与 elementFromPoint —— 后者说的是
- * 「那个点上真正接收事件的是谁」。
+ * 「那个点上真正接收事件的是谁」。可访问名按 aria-label / title / 文字取。
  */
 async function hitTest(
   browser: Browser,
@@ -62,6 +61,8 @@ async function hitTest(
       );
       return rows.length ? rows[rows.length - 1] : null;
     };
+    const accName = (b) =>
+      (b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim();
     const label = ${JSON.stringify(rowText)};
     const names = ${JSON.stringify(names)};
     const row = innermostRow(label);
@@ -70,9 +71,7 @@ async function hitTest(
     }));
     const buttons = Array.from(row.querySelectorAll('button'));
     return names.map((name) => {
-      const button = buttons.find(
-        (b) => (b.textContent || '').trim().includes(name),
-      );
+      const button = buttons.find((b) => accName(b).includes(name));
       if (!button) {
         return { name, found: false, ok: false, disabled: false, hit: null, rect: null };
       }
@@ -100,11 +99,11 @@ async function hitTestGlobal(
 ): Promise<Hit[]> {
   return browser.evaluate<Hit[]>(`(() => {
     const names = ${JSON.stringify(names)};
+    const accName = (b) =>
+      (b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim();
     const buttons = Array.from(document.querySelectorAll('button'));
     return names.map((name) => {
-      const button = buttons.find(
-        (b) => (b.textContent || '').trim().includes(name),
-      );
+      const button = buttons.find((b) => accName(b).includes(name));
       if (!button) {
         return { name, found: false, ok: false, disabled: false, hit: null, rect: null };
       }
@@ -150,8 +149,8 @@ async function tableOverflow(
   })()`);
 }
 
-/** 那一行里的动作按钮有几个。 */
-async function actionCount(
+/** 那一行操作列的按钮有几个。 */
+async function operationCount(
   browser: Browser,
   rowText: string,
 ): Promise<number> {
@@ -186,7 +185,7 @@ test('1024 视口：平台行的五个动作按钮都可见、可使能、点得
 
   // 逐个：可见、可使能。
   for (const name of PLATFORM_ACTIONS) {
-    const button = row.getByRole('button', { name });
+    const button = actionButton(row, name);
     await expect(button).toBeVisible();
     await expect(button).toBeEnabled();
   }
@@ -206,7 +205,7 @@ test('1024 视口：平台行的五个动作按钮都可见、可使能、点得
   }
 
   // 真的点：点开了弹窗就是点到了。
-  await row.getByRole('button', { name: '自定义模型' }).click();
+  await actionButton(row, '个模型').click();
   await expect(screen.getByRole('dialog')).toBeVisible();
   await screen.getByRole('button', { name: '取消' }).click();
   await expect(screen.getByRole('dialog')).toBeHidden();
@@ -245,7 +244,7 @@ test('900 视口：平台行的五个动作按钮都可见、可使能、点得�
   await expect(row).toBeVisible();
 
   for (const name of PLATFORM_ACTIONS) {
-    const button = row.getByRole('button', { name });
+    const button = actionButton(row, name);
     await expect(button).toBeVisible();
     await expect(button).toBeEnabled();
   }
@@ -255,7 +254,7 @@ test('900 视口：平台行的五个动作按钮都可见、可使能、点得�
     expect(hit.found, `按钮「${hit.name}」不在这一行里`).toBe(true);
     expect(
       hit.ok,
-      `按钮「${hit.name}」点不到（中心点命中的是 ${hit.hit ?? '什么都没有'}）`,
+      `按钮「${hit.name}」点不到（中心点命中的是 ${hit.hit ?? '什么都没有'}；按钮矩形 ${JSON.stringify(hit.rect)}）`,
     ).toBe(true);
   }
 
@@ -270,7 +269,7 @@ test('900 视口：平台行的五个动作按钮都可见、可使能、点得�
   await dropPlatform('e2e-narrow-900');
 });
 
-test('1920 视口：五个动作按钮还在一行摆开，表格没有横向溢出', async ({
+test('1920 视口：五个动作入口还在一行摆开，表格没有横向溢出', async ({
   app,
   screen,
   browser,
@@ -284,12 +283,13 @@ test('1920 视口：五个动作按钮还在一行摆开，表格没有横向溢
   await expect(row).toBeVisible();
 
   for (const name of PLATFORM_ACTIONS) {
-    await expect(row.getByRole('button', { name })).toBeVisible();
-    await expect(row.getByRole('button', { name })).toBeEnabled();
+    const button = actionButton(row, name);
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
   }
 
-  // 还是那五个按钮。
-  expect(await actionCount(browser, 'E2E 宽屏站')).toBe(PLATFORM_ACTIONS.length);
+  // 操作列仍是那三颗按钮。
+  expect(await operationCount(browser, 'E2E 宽屏站')).toBe(OPERATION_BUTTONS.length);
 
   // 一行摆开：几个按钮的 y 坐标一样（差值不超过按钮高度的一半）。
   const hits = await hitTest(browser, 'E2E 宽屏站', PLATFORM_ACTIONS);
@@ -337,13 +337,16 @@ test('1024 视口：账号子表里的动作按钮也可见、可点', async ({
   const accountRow = screen.getByRole('row').filter({ hasText: '探针一号' }).last();
   await expect(accountRow).toBeVisible();
 
-  // 账号这一行的动作按钮：凭据入口、登录、注销。
+  // 账号这一行的动作按钮：凭据入口、测试、注销。开放平台没有 LOGIN 插件能力，
+  // 不给「登录」按钮（那一颗只对带登录能力的插件平台出现）。
   const credentialButton = accountRow.getByRole('button', {
     name: /API Key|凭据/,
   });
   await expect(credentialButton).toBeVisible();
   await expect(credentialButton).toBeEnabled();
-  await expect(accountRow.getByRole('button', { name: '登录' })).toBeVisible();
+  await expect(accountRow.getByRole('button', { name: '测试' })).toBeVisible();
+  await expect(accountRow.getByRole('button', { name: '测试' })).toBeEnabled();
+  await expect(accountRow.getByRole('button', { name: '登录' })).toHaveCount(0);
   await expect(
     accountRow.getByRole('button', { name: '注销 探针一号' }),
   ).toBeVisible();
@@ -351,7 +354,7 @@ test('1024 视口：账号子表里的动作按钮也可见、可点', async ({
   const hits = await hitTest(browser, '探针一号', [
     'API Key',
     '凭据',
-    '登录',
+    '测试',
     '注销',
   ]);
   // 凭据入口的文案是「API Key」或「凭据」，两个都算它在。
@@ -376,15 +379,15 @@ test('1024 视口：账号子表里的动作按钮也可见、可点', async ({
   await screen.getByRole('button', { name: '取消' }).click();
   await expect(screen.getByRole('dialog')).toBeHidden();
 
-  // 凭据那张表（7 列）里的「试一下」也一样点得到（不点：它会打上游）。
-  const probe = screen.getByRole('button', { name: '试一下' });
+  // 账号行上的「测试」也点得到（不真点：它会打上游）。
+  const probe = screen.getByRole('button', { name: '测试' });
   await expect(probe).toBeVisible();
-  const probeHit = await hitTestGlobal(browser, ['试一下']);
+  const probeHit = await hitTestGlobal(browser, ['测试']);
   for (const hit of probeHit) {
-    expect(hit.found, '凭据那一行没有「试一下」按钮').toBe(true);
+    expect(hit.found, '账号行没有「测试」按钮').toBe(true);
     expect(
       hit.ok,
-      `按钮「试一下」点不到（中心点命中的是 ${hit.hit ?? '什么都没有'}）`,
+      `按钮「测试」点不到（中心点命中的是 ${hit.hit ?? '什么都没有'}）`,
     ).toBe(true);
   }
 

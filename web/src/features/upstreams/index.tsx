@@ -423,7 +423,7 @@ export function UpstreamsPage() {
                         {/* 模型信息单独一列：第一行模型数、第二行更新时间，点这一块
                             打开自定义模型弹窗。刷新目录只给开放平台（插件平台的目录
                             归代码）。 */}
-                        <TableCell className='whitespace-normal'>
+                        <TableCell className='min-w-40 whitespace-normal'>
                           <div className='grid gap-0.5'>
                             <div className='flex items-center gap-1'>
                               <PlatformModelsButton

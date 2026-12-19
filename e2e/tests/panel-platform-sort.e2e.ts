@@ -1,11 +1,10 @@
 // tests/panel-platform-sort.e2e.ts — 平台页的排序模式：拖拽、键盘、localStorage
-// 持久化、坏数据容错，以及额度页 / 签到页跟着同一份次序走。
+// 持久化、坏数据容错，以及额度页跟着同一份次序走（签到次序在 panel-checkin）。
 //
 // 次序只存浏览器（`localStorage['buddy.panel.platformOrder']`），不传后端：
 // 所以断言的真相有两处 —— 存着的那份 JSON，和页面上行的先后。
-// 预置的六个模拟客户端永远在，用例自己再铺三个开放平台（id 带排序前缀），
-// 只对这三个断言相对次序，不假设预置平台的摆法。每条用例收尾删干净。
-
+// 新库没有预置平台；用例自己铺三个开放平台（id 带排序前缀），只对这三个断言
+// 相对次序。每条用例收尾删干净。平台地址对上额度插件，额度页才有这三行。
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
@@ -14,11 +13,11 @@ import {
   dragByPointer,
   dropPlatform,
   finishDrag,
-  login,
   markPage,
   openPlatforms,
   expectSamePage,
   seedPlatform,
+  QINIU_BASE_URL,
 } from './panel.ts';
 
 /** 次序存的那个 localStorage 键（`web/src/lib/platform-order.ts` 的常量）。 */
@@ -39,7 +38,12 @@ async function seedAll(): Promise<void> {
     await dropPlatform(row.id).catch(() => {});
   }
   for (const row of SEEDED) {
-    await seedPlatform({ id: row.id, label: row.label, kind: 'openai' });
+    await seedPlatform({
+      id: row.id,
+      label: row.label,
+      kind: 'openai',
+      baseUrl: QINIU_BASE_URL,
+    });
   }
 }
 
@@ -360,7 +364,7 @@ test('容错：localStorage 里混着不存在的平台 id，页面不炸、坏 
   await cleanupAll();
 });
 
-test('跨页一致：改完次序，额度页与签到页的行次序跟着走', async ({
+test('跨页一致：改完次序，额度页的行次序跟着走（签到次序在 panel-checkin）', async ({
   app,
   screen,
   browser,
@@ -382,8 +386,7 @@ test('跨页一致：改完次序，额度页与签到页的行次序跟着走',
   expect(seededOrder).toEqual(['sort-gamma', 'sort-alpha', 'sort-beta']);
   await screen.getByRole('button', { name: '完成排序' }).click();
 
-  // 额度页：新库里只有本用例铺的三条，全部直接可见（不再有启动播种的六条，
-  // 所以没有「展开全部」按钮）；等真行出来再读行的先后。
+  // 额度页：铺的三家地址对上额度插件（QINIU_BASE_URL），都有额度能力、都成行。
   await screen.getByRole('link', { name: '额度' }).click();
   await expect(screen.getByRole('heading', { name: '额度' })).toBeVisible();
   for (const id of SEEDED_IDS) {
@@ -394,15 +397,6 @@ test('跨页一致：改完次序，额度页与签到页的行次序跟着走',
     `[...document.querySelectorAll('ul[aria-label="平台额度"] > li')].map((li) => (li.getAttribute('aria-label') ?? '').split(' ')[0])`,
   );
   expect(balanceOrder.filter((id) => SEEDED_IDS.includes(id))).toEqual(seededOrder);
-
-  // 签到页：排的那三个是开放平台，没有签到能力 —— 能力过滤生效，整行
-  // 不出现（跨页一致的签到页次序断言在 panel-checkin.e2e 里，用
-  // 有签到能力的平台验）。
-  await screen.getByRole('link', { name: '签到' }).click();
-  await expect(screen.getByRole('heading', { name: '签到' })).toBeVisible();
-  for (const id of SEEDED_IDS) {
-    await expect(screen.getByLabel(`${id} 签到行`, { exact: true })).toHaveCount(0);
-  }
 
   await cleanupAll();
 });
