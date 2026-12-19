@@ -193,17 +193,18 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	svc.SeedCatalogAtStartup(context.Background())
 	adminPath, adminHandler := admin.NewServerForService(svc)
 	srv := &httpapi.Server{
-		Pipe:             pipe,
-		Upstream:         up,
-		Routing:          catalog,
-		Models:           modelsListerOf(svc),
-		AggregateModels:  aggregateListerOf(svc),
-		AdminToken:       token,
-		PanelDist:        panelDistDir(),
-		RoutingSelector:  routingSelectorOf(st, log),
-		Usage:            usageRecorderOf(st),
-		ResponseSessions: responseSessionStoreOf(st),
-		Logger:           log,
+		Pipe:                     pipe,
+		Upstream:                 up,
+		Routing:                  catalog,
+		Models:                   modelsListerOf(svc),
+		AggregateModels:          aggregateListerOf(svc),
+		AdminToken:               token,
+		PanelDist:                panelDistDir(),
+		RoutingSelector:          routingSelectorOf(st, log),
+		Usage:                    usageRecorderOf(st),
+		ResponseSessions:         responseSessionStoreOf(st),
+		Logger:                   log,
+		ResponseHistoryEnabledOf: func(context.Context) bool { return responsesHistoryCacheEnabledOf(st) },
 		// /health wiring: store rows feed the platform/account tables;
 		// admin's runtime-equivalent read face (benefits lastRun, quota
 		// probes, credential slots, snapshot round state) comes through

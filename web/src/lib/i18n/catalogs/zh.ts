@@ -831,6 +831,7 @@ export const zh = {
   'benefits.detailEntry': '{{id}} {{label}} 签到明细条目',
 
   'configPage.title': '配置',
+  'configPage.beta': 'Beta',
   'configPage.description':
     '各设置项当前生效的值和值的来源。环境变量优先，部署里钉住的值面板改不动。',
   'configPage.empty': '网关未返回任何配置项',

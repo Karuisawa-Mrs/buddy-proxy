@@ -67,12 +67,13 @@ func newPhase3Gateway(t *testing.T, st *store.Store, published map[string][]pipe
 	}
 	upst := pipeline.Upstream{Base: "http://unused.invalid", Dialect: dialect.DialectResponses}
 	srv := &Server{
-		Pipe:             &pipeline.Pipe{Upstream: upst},
-		Upstream:         upst,
-		Routing:          catalog,
-		RoutingSelector:  pipeline.DefaultRoutingSelector(),
-		ResponseSessions: st,
-		Store:            st,
+		Pipe:                     &pipeline.Pipe{Upstream: upst},
+		Upstream:                 upst,
+		Routing:                  catalog,
+		RoutingSelector:          pipeline.DefaultRoutingSelector(),
+		ResponseSessions:         st,
+		Store:                    st,
+		ResponseHistoryEnabledOf: func(context.Context) bool { return true },
 	}
 	gw := httptest.NewServer(srv.Handler())
 	t.Cleanup(gw.Close)
@@ -602,6 +603,7 @@ func TestResponsesHistoryPhase3InputItemsSecondPageError(t *testing.T) {
 	srv := &Server{
 		Pipe: &pipeline.Pipe{Upstream: upst}, Upstream: upst, Routing: catalog,
 		RoutingSelector: pipeline.DefaultRoutingSelector(), ResponseSessions: rec, Store: st,
+		ResponseHistoryEnabledOf: func(context.Context) bool { return true },
 	}
 	gw := httptest.NewServer(srv.Handler())
 	t.Cleanup(gw.Close)
@@ -798,6 +800,7 @@ func TestResponsesHistoryPhase3ErrorMappings(t *testing.T) {
 		srv := &Server{
 			Pipe: &pipeline.Pipe{Upstream: upst}, Upstream: upst, Routing: catalog,
 			RoutingSelector: pipeline.DefaultRoutingSelector(), ResponseSessions: rec, Store: st,
+			ResponseHistoryEnabledOf: func(context.Context) bool { return true },
 		}
 		gw := httptest.NewServer(srv.Handler())
 		t.Cleanup(gw.Close)

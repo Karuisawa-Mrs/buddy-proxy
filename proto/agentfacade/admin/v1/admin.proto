@@ -405,6 +405,8 @@ message ConfigItem {
   // 非空时后端只在该插件 state=启用中 时回这一项，前端按它分组进「插件」TAB，
   // 不再按 group 的 benefits/qoder 固定组硬匹配。
   string plugin_id = 17;
+  // 这一项是 Beta 能力：面板在名字旁显示 Beta 标识。
+  bool beta = 18;
 }
 
 message ListConfigResponse {

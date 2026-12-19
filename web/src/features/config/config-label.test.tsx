@@ -97,4 +97,39 @@ describe('配置页的名字', () => {
     expect(name).toHaveAttribute('title', 'MYSTERY_KEY')
     expect(screen.queryByText('MYSTERY_KEY')).not.toBeInTheDocument()
   })
+
+  it('beta 项在名字旁显示 Beta 标识，普通项不显示', async () => {
+    const client = mockAdminClient({
+      ListConfig: () =>
+        create(ListConfigResponseSchema, {
+          items: [
+            create(ConfigItemSchema, {
+              key: 'RESPONSES_HISTORY_CACHE_ENABLED',
+              label: 'Responses 续接缓存',
+              value: 'false',
+              source: 'default',
+              fallback: 'false',
+              group: 'general',
+              beta: true,
+            }),
+            create(ConfigItemSchema, {
+              key: 'NORMAL_SETTING',
+              label: '普通设置',
+              value: 'true',
+              source: 'default',
+              fallback: 'true',
+              group: 'general',
+            }),
+          ],
+        }),
+    })
+
+    renderWithClient({ client, children: <ConfigPage /> })
+
+    const betaRow = (await screen.findByText('Responses 续接缓存')).closest('tr')
+    const normalRow = screen.getByText('普通设置').closest('tr')
+    expect(screen.getAllByText('Beta')).toHaveLength(1)
+    expect(betaRow).toContainElement(screen.getByText('Beta'))
+    expect(normalRow).not.toContainElement(screen.getByText('Beta'))
+  })
 })

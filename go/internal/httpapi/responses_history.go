@@ -327,6 +327,14 @@ type responsesAttemptPlan struct {
 
 // responsesAttemptPlan computes how one attempt against (target, up) should be
 // sent. Non-Responses client requests pass through untouched.
+// responseHistoryEnabled reports whether the Responses history cache
+// (stages 2-3) is active for this request; unset means off.
+func (s *Server) responseHistoryEnabled(ctx context.Context) bool {
+	if s.ResponseHistoryEnabledOf != nil {
+		return s.ResponseHistoryEnabledOf(ctx)
+	}
+	return false
+}
 func (s *Server) responsesAttemptPlan(ctx context.Context, clientDialect dialect.Dialect, body []byte, target pipeline.Target, up pipeline.Upstream) (*responsesAttemptPlan, error) {
 	if clientDialect != dialect.DialectResponses {
 		return &responsesAttemptPlan{body: body}, nil
@@ -342,6 +350,14 @@ func (s *Server) responsesAttemptPlan(ctx context.Context, clientDialect dialect
 	}
 	plan.previousResponseID = rb.previousResponseID
 	plan.target = sessionTargetInfoOf(target, up)
+	if !s.responseHistoryEnabled(ctx) {
+		// Cache off: stage 1 only — keep the body untouched so a same-dialect
+		// Responses target still receives previous_response_id verbatim and
+		// recordResponsesAttempt still records its id mapping; non-Responses
+		// targets get neither history storage nor expansion nor a minted id.
+		plan.responsesRecord = plan.target.Dialect == dialect.DialectResponses
+		return plan, nil
+	}
 	if plan.target.Dialect == dialect.DialectResponses {
 		return s.planResponsesTarget(ctx, rb, plan)
 	}

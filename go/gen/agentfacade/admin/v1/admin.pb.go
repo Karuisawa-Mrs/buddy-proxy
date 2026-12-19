@@ -2237,7 +2237,9 @@ type ConfigItem struct {
 	// 这一项归哪个插件（manifest.id）。空 = 平台固定项（general/gateway 组）。
 	// 非空时后端只在该插件 state=启用中 时回这一项，前端按它分组进「插件」TAB，
 	// 不再按 group 的 benefits/qoder 固定组硬匹配。
-	PluginId      string `protobuf:"bytes,17,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	PluginId string `protobuf:"bytes,17,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	// 这一项是 Beta 能力：面板在名字旁显示 Beta 标识。
+	Beta          bool `protobuf:"varint,18,opt,name=beta,proto3" json:"beta,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2389,6 +2391,13 @@ func (x *ConfigItem) GetPluginId() string {
 		return x.PluginId
 	}
 	return ""
+}
+
+func (x *ConfigItem) GetBeta() bool {
+	if x != nil {
+		return x.Beta
+	}
+	return false
 }
 
 type ListConfigResponse struct {
@@ -10314,7 +10323,7 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12'\n" +
 	"\x0fpending_restart\x18\x02 \x01(\bR\x0ependingRestart\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\"\x13\n" +
-	"\x11ListConfigRequest\"\x87\x04\n" +
+	"\x11ListConfigRequest\"\x9b\x04\n" +
 	"\n" +
 	"ConfigItem\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -10334,7 +10343,8 @@ const file_agentfacade_admin_v1_admin_proto_rawDesc = "" +
 	"\tmin_value\x18\x0e \x01(\x03R\bminValue\x12\x17\n" +
 	"\ahas_max\x18\x0f \x01(\bR\x06hasMax\x12\x1b\n" +
 	"\tmax_value\x18\x10 \x01(\x03R\bmaxValue\x12\x1b\n" +
-	"\tplugin_id\x18\x11 \x01(\tR\bpluginId\"u\n" +
+	"\tplugin_id\x18\x11 \x01(\tR\bpluginId\x12\x12\n" +
+	"\x04beta\x18\x12 \x01(\bR\x04beta\"u\n" +
 	"\x12ListConfigResponse\x126\n" +
 	"\x05items\x18\x01 \x03(\v2 .agentfacade.admin.v1.ConfigItemR\x05items\x12'\n" +
 	"\x0fpending_restart\x18\x02 \x01(\bR\x0ependingRestart\"P\n" +

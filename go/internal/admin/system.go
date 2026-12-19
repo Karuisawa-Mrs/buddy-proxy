@@ -70,7 +70,7 @@ func (s *service) systemStoreOf() systemStore {
 	return st
 }
 
-// ── the 16 user-facing settings (lib/admin/config.ts) ──
+// ── the 17 user-facing settings (lib/admin/config.ts) ──
 
 const (
 	streamFirstFrameDefaultMs = 300_000
@@ -85,6 +85,7 @@ type settingDef struct {
 	Label       string
 	Description string
 	Hot         bool
+	Beta        bool
 }
 
 // userSettings is USER_FACING in TS order with its labels/descriptions.
@@ -105,6 +106,7 @@ var userSettings = []settingDef{
 	{Key: "QODER_SKIP_QUEUE_WAIT", Type: "boolean", Fallback: "false", Label: "排队时不等待", Description: "开着时排队不等待，直接交给下一个目标。关着时先等一次再放弃", Hot: true},
 	{Key: "UPSTREAM_BREAKER_ENABLED", Type: "boolean", Fallback: "false", Label: "上游级熔断", Description: "开着时某个上游连续失败几次就暂时不往它发请求，到点放一个探测进去"},
 	{Key: "SESSION_HEADER", Type: "string", Fallback: "", Label: "自定义会话头", Description: "balance 策略的自定义会话头名（可逗号分隔多个，按顺序试）。它是追加在内置头之后，不会覆盖内置头。空表示不用", Hot: true},
+	{Key: "RESPONSES_HISTORY_CACHE_ENABLED", Type: "boolean", Fallback: "false", Label: "Responses 续接缓存", Description: "开启后缓存 Responses 对话历史：跨方言续接会展开完整历史，跨账号或平台时从原上游拉回历史再展开；关闭时只透传 Responses 到 Responses 的 previous_response_id 并记录会话归属", Hot: true, Beta: true},
 }
 
 var userSettingByKey = func() map[string]settingDef {
@@ -146,7 +148,7 @@ func groupOfKey(key string) string {
 	switch {
 	case strings.HasPrefix(key, "ROUTER_"), strings.HasPrefix(key, "HEALTH_"),
 		strings.HasPrefix(key, "REQUIRE_"), strings.HasPrefix(key, "USAGE_"),
-		strings.HasPrefix(key, "PERIODIC_"):
+		strings.HasPrefix(key, "PERIODIC_"), strings.HasPrefix(key, "RESPONSES_"):
 		return "gateway"
 	default:
 		return "general"
@@ -383,7 +385,7 @@ func (s *service) ListConfig(
 			Key: def.Key, Label: def.Label, Value: shown, Source: source,
 			Fallback: def.Fallback, Group: group,
 			Description: def.Description, Secret: secret, HasValue: hasValue,
-			PluginId: ownerID,
+			PluginId: ownerID, Beta: def.Beta,
 		}
 		switch def.Type {
 		case "number":

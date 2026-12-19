@@ -359,8 +359,15 @@ export function ConfigItemsTable({
       <TableRow key={item.key}>
       <TableCell>
         <div className='grid gap-0.5'>
-          <span className='font-medium' title={item.key}>
-            {itemTitle(item) || t('configPage.unknown')}
+          <span className='flex items-center gap-1.5'>
+            <span className='font-medium' title={item.key}>
+              {itemTitle(item) || t('configPage.unknown')}
+            </span>
+            {item.beta ? (
+              <Badge variant='outline' className='text-[10px]'>
+                {t('configPage.beta')}
+              </Badge>
+            ) : null}
           </span>
           {itemDescription(item) ? (
             <span className='text-xs text-muted-foreground'>

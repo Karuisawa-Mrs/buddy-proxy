@@ -513,3 +513,28 @@ test('配置页插件项：启用带 BENEFITS 的插件后仍不出现「插件�
     await adminRpc('DeletePlatform', { id: 'qoder-cn' }).catch(() => {});
   }
 });
+
+test('配置页：Responses 续接缓存是默认关闭的 Beta 开关', async ({
+  app,
+  screen,
+}) => {
+  const listed = await adminRpc<{
+    items?: Array<{ key: string; label: string; value: string; beta?: boolean }>;
+  }>('ListConfig');
+  const item = (listed.items ?? []).find(
+    (entry) => entry.key === 'RESPONSES_HISTORY_CACHE_ENABLED',
+  );
+  expect(item).toBeTruthy();
+  expect(item?.label).toBe('Responses 续接缓存');
+  expect(item?.value).toBe('false');
+  expect(item?.beta).toBe(true);
+
+  await app.open();
+  await login(screen);
+  await screen.getByRole('link', { name: '配置' }).click();
+  await screen.getByRole('tab', { name: /网关/ }).click();
+  const row = screen.getByRole('row').filter({ hasText: 'Responses 续接缓存' });
+  await expect(row).toBeVisible();
+  await expect(row.getByText('Beta', { exact: true })).toBeVisible();
+  await expect(row).toContainText('关闭');
+});

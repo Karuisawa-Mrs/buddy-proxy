@@ -846,6 +846,7 @@ export const en: Record<keyof typeof zh, string> = {
   'benefits.detailEntry': '{{id}} {{label}} check-in detail',
 
   'configPage.title': 'Configuration',
+  'configPage.beta': 'Beta',
   'configPage.description':
     'Effective values and where they come from. Environment variables take precedence; values pinned at deploy time cannot be changed here.',
   'configPage.empty': 'The gateway returned no settings',

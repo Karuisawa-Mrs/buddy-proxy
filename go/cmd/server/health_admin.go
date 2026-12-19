@@ -104,13 +104,13 @@ func parseBoolSetting(raw string) (bool, bool) {
 	return false, false
 }
 
-// requireAPIKeyOf resolves REQUIRE_API_KEY (TS requireApiKey, api-keys.ts
-// configFlag("REQUIRE_API_KEY", false)): env > DB config row > false — the
-// same order the panel's system settings use for the same key. Called per
-// request so runtime DB config changes show up in /health auth. A DB read
-// failure logs a WARN instead of silently looking like "off".
-func requireAPIKeyOf(st *store.Store) bool {
-	if raw := strings.TrimSpace(os.Getenv("REQUIRE_API_KEY")); raw != "" {
+// configBoolOf resolves one boolean setting (TS configFlag): env > DB config
+// row > false — the same order the panel's system settings use for the same
+// key. Called per request so runtime DB config changes show up without a
+// restart. A DB read failure logs a WARN instead of silently looking like
+// "off".
+func configBoolOf(st *store.Store, key string) bool {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
 		v, _ := parseBoolSetting(raw)
 		return v
 	}
@@ -119,14 +119,26 @@ func requireAPIKeyOf(st *store.Store) bool {
 	}
 	rows, err := st.ListConfigRows(context.Background())
 	if err != nil {
-		slog.Warn("require api key: read config rows failed; answering false", "err", err)
+		slog.Warn("config flag: read config rows failed; answering false", "key", key, "err", err)
 		return false
 	}
 	for _, r := range rows {
-		if r.Key == "REQUIRE_API_KEY" {
+		if r.Key == key {
 			v, _ := parseBoolSetting(r.Value)
 			return v
 		}
 	}
 	return false
+}
+
+// requireAPIKeyOf resolves REQUIRE_API_KEY (TS requireApiKey, api-keys.ts
+// configFlag("REQUIRE_API_KEY", false)): env > DB config row > false.
+func requireAPIKeyOf(st *store.Store) bool {
+	return configBoolOf(st, "REQUIRE_API_KEY")
+}
+
+// responsesHistoryCacheEnabledOf resolves the Responses history cache beta
+// toggle (env > DB config row > off).
+func responsesHistoryCacheEnabledOf(st *store.Store) bool {
+	return configBoolOf(st, "RESPONSES_HISTORY_CACHE_ENABLED")
 }

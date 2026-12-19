@@ -214,7 +214,12 @@ type Server struct {
 	// request targets a different upstream. Nil means such requests fail with an
 	// explicit ModelError in phase 2.
 	ResponseHistoryFetcher ResponsesHistoryFetcher
-	AdminToken             string
+	// ResponseHistoryEnabledOf reports whether the Responses history cache
+	// (stages 2-3: cross-dialect history storage/expansion and origin fetch)
+	// is enabled. Nil or false leaves only stage 1 passthrough + session
+	// recording active.
+	ResponseHistoryEnabledOf func(ctx context.Context) bool
+	AdminToken               string
 	// PanelDist, when non-empty, is the built panel directory (web/dist)
 	// served under /admin/ — the TS staticMiddleware face. Empty → no
 	// panel routes at all: /admin/* falls to the 404 catch-all, exactly

@@ -57,12 +57,13 @@ func newHistoryGateway(t *testing.T, st *store.Store, sessions ResponseSessionSt
 		sessions = st
 	}
 	srv := &Server{
-		Pipe:             &pipeline.Pipe{Upstream: upst},
-		Upstream:         upst,
-		Routing:          catalog,
-		RoutingSelector:  pipeline.DefaultRoutingSelector(),
-		ResponseSessions: sessions,
-		Store:            st,
+		Pipe:                     &pipeline.Pipe{Upstream: upst},
+		Upstream:                 upst,
+		Routing:                  catalog,
+		RoutingSelector:          pipeline.DefaultRoutingSelector(),
+		ResponseSessions:         sessions,
+		Store:                    st,
+		ResponseHistoryEnabledOf: func(context.Context) bool { return true },
 	}
 	gw := httptest.NewServer(srv.Handler())
 	t.Cleanup(gw.Close)
@@ -850,9 +851,10 @@ func TestResponsesHistoryStaticPathExpandsAndRecords(t *testing.T) {
 	up := historyChatFake(t, "static-reply")
 	upst := pipeline.Upstream{Base: up.URL(), Dialect: dialect.DialectChat}
 	srv := &Server{
-		Pipe:             &pipeline.Pipe{Upstream: upst},
-		Upstream:         upst,
-		ResponseSessions: st,
+		Pipe:                     &pipeline.Pipe{Upstream: upst},
+		Upstream:                 upst,
+		ResponseSessions:         st,
+		ResponseHistoryEnabledOf: func(context.Context) bool { return true },
 	}
 	gw := httptest.NewServer(srv.Handler())
 	t.Cleanup(gw.Close)
