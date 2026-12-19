@@ -161,9 +161,8 @@ test('排队中：第一次排队之后仍是「就绪」，两次之后才是�
     expect(second.status).toBe(429);
 
     const afterTwo = await waitForState(screen, browser, '排队中');
-    // 徽章说的是排队，状态说明说的是「排进队列」。
+    // 徽章说的是排队，不再附带一行状态说明。
     expect(afterTwo).toContain('排队中');
-    expect(afterTwo).toContain('排进队列');
     // 不是冷却、也不是限流：排队不冷却账号（那会把同一个账号别的模型一起带走）。
     expect(afterTwo).not.toContain('冷却中');
     expect(afterTwo).not.toContain('限流');
