@@ -21,35 +21,9 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { addAccount, dropPlatform, login, seedPlatform } from './panel.ts';
+import { accountRow, addAccount, dropPlatform, login, openAccountsOf, seedPlatform } from './panel.ts';
 
-/** 进「平台」页并展开某个平台那一行的账号区。 */
-async function openAccountsOf(
-  screen: Screen,
-  browser: Browser,
-  platformId: string,
-): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await screen
-    .getByRole('button', { name: `展开 ${platformId} 的账号与凭据` })
-    .click();
-  await expect(
-    screen.getByRole('button', { name: `收起 ${platformId} 的账号与凭据` }),
-  ).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
-/**
- * 账号那一行。
- *
- * 展开之后有两层 `<tr>` 名字里都带别名：外面那一行包着整张账号子表。账号那一行
- * 自己（子表里的）名字**以别名开头**（第一列就是账号），外层那行以表头开头。
- */
-function accountRow(screen: Screen, alias: string): Locator {
-  return screen.getByRole('row', { name: new RegExp(`^${alias}`) });
-}
 
 /** 点账号行上的「登录」。 */
 async function clickLogin(screen: Screen, alias: string): Promise<void> {

@@ -3,31 +3,34 @@
 // 前置数据用 admin RPC 铺（面板上要验的是「点了之后立刻变」，把平台一条条点出来
 // 只是给断言添噪声）。每条测试自己收尾，不把平台留给下一个。
 
-import { createServer } from 'node:http';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
+import type { ServerResponse } from 'node:http';
 import {
   adminRpc,
-  BASE,
+  clientCatalog,
   dropPlatform,
   expectSamePage,
   login,
   ensurePlatform,
+  listUpstreams,
   markPage,
+  openPlatforms,
+  rowOf,
   seedOpenPlatform,
   addAccount,
+  ACCOUNT_KEY,
   seedPlatform,
   setAccountKey,
+  waitUntil,
   QINIU_BASE_URL,
 } from './panel.ts';
+import { startEphemeralUpstream } from './panel-upstream.ts';
+import type { UpstreamHit } from './panel-upstream.ts';
 const SIMULATED = ['MiniMax Code', 'Qoder（全球区）', 'Qoder（中国区）', 'WorkBuddy（中国区）', 'WorkBuddy（国际区）', 'ZCode'];
 
-/** 找到平台上那一行（按名字或 id）。 */
-function rowOf(screen: Screen, text: string): Locator {
-  return screen.getByRole('row').filter({ hasText: text });
-}
 
 /**
  * 弹窗底部的提交按钮在 900px 视口外时（多填几格/几条头就够高，弹窗固定
@@ -49,12 +52,6 @@ async function submitDialogByKeyboard(
 }
 
 /** 进「平台」页。 */
-async function openPlatforms(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
 test('平台页：新库不自动建模拟客户端；按目录建出 qoder 后，行里没有地址与额度插件', async ({
   app,
@@ -264,8 +261,7 @@ test('删开放平台：确认框说清会连账号凭据一起清掉，删完�
   await expectSamePage(browser);
 
   // 服务端那边也真的没了（不只是这一页把它藏起来）。
-  const list = await adminRpc<{ upstreams?: Array<{ id: string }> }>('ListUpstreams');
-  expect((list.upstreams ?? []).map((item) => item.id)).not.toContain('e2e-delete');
+  expect((await listUpstreams()).map((item) => item.id)).not.toContain('e2e-delete');
 });
 
 /**
@@ -430,20 +426,16 @@ test('模型接口 URL：填了重开在、不填重开为空、清掉重开为�
 });
 
 /**
- * 假上游：只答 GET /models（模型目录刷新走的那一条），状态码与正文可配。
- * 收下来的请求记在 hits 里：断言「刷新真的打到了上游」要靠它，光看面板
- * 的说法证明不了请求出了机器。
+ * 假上游的答复：只答 GET /models（模型目录刷新走的那一条），状态码与正文可配。
+ * 收下来的请求记在 `startEphemeralUpstream` 的 hits 里：断言「刷新真的打到了上游」
+ * 要靠它，光看面板的说法证明不了请求出了机器。
  */
-async function startFakeCatalogUpstream(options: { status?: number; models?: string[] } = {}): Promise<{
-  base: string;
-  hits: string[];
-  close: () => Promise<void>;
-}> {
+function catalogAnswer(
+  options: { status?: number; models?: string[] } = {},
+): (hit: UpstreamHit, res: ServerResponse) => void {
   const status = options.status ?? 200;
   const models = options.models ?? ['e2e-facts-alpha', 'e2e-facts-beta'];
-  const hits: string[] = [];
-  const server = createServer((req, res) => {
-    hits.push(req.url ?? '');
+  return (_hit, res) => {
     if (status !== 200) {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'fake upstream refuses' }));
@@ -451,19 +443,9 @@ async function startFakeCatalogUpstream(options: { status?: number; models?: str
     }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  return {
-    base: `http://127.0.0.1:${port}`,
-    hits,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
 
-/** 账号上那把 key —— 编造的样例，只用来证明刷新请求真的带上了它。 */
-const ACCOUNT_KEY = 'sk-E2E-PLATFORM-TESTONLY'; // privacy:allow — 编造的样例
 
 /**
  * 报障钉子（facts 没更新）：刷新模型目录成功后，平台行小字必须从
@@ -476,7 +458,7 @@ test('刷新模型目录后 facts 行更新：模型数与上次拉取时刻都�
   screen,
   browser,
 }) => {
-  const upstream = await startFakeCatalogUpstream();
+  const upstream = await startEphemeralUpstream(catalogAnswer());
   const platform = 'e2e-refresh-facts';
   try {
     await seedPlatform({
@@ -505,7 +487,7 @@ test('刷新模型目录后 facts 行更新：模型数与上次拉取时刻都�
     await expect(row).not.toContainText('上次拉取：没拉过');
 
     // 假上游真的收到了一次 GET /v1/models：刷新不是面板自己编的数。
-    const calls = upstream.hits.filter((path) => path === '/v1/models');
+    const calls = upstream.hits.filter((hit) => hit.path === '/v1/models');
     expect(calls).toHaveLength(1);
   } finally {
     await upstream.close();
@@ -566,7 +548,7 @@ test('启用插件后平台认领：kind=responses 的平台行也挂上额度�
  * 与请求 URL（服务端给的话，面板原样显示在行内，不弹 toast 说一遍）。
  */
 test('刷新失败：错误行可见，含状态码 401 与请求 URL', async ({ app, screen, browser }) => {
-  const upstream = await startFakeCatalogUpstream({ status: 401 });
+  const upstream = await startEphemeralUpstream(catalogAnswer({ status: 401 }));
   const platform = 'e2e-refresh-error';
   try {
     await seedPlatform({
@@ -607,7 +589,7 @@ test('刷新失败：错误行可见，含状态码 401 与请求 URL', async ({
  * 失败输出——这正是报障「模型数为 0」的钉子）。
  */
 test('目录自动拉：不点刷新，平台行 facts 自己从 0 变成非零', async ({ app, screen, browser }) => {
-  const upstream = await startFakeCatalogUpstream({ models: ['e2e-auto-alpha', 'e2e-auto-beta'] });
+  const upstream = await startEphemeralUpstream(catalogAnswer({ models: ['e2e-auto-alpha', 'e2e-auto-beta'] }));
   const platform = 'e2e-auto-catalog';
   try {
     await seedPlatform({
@@ -628,7 +610,7 @@ test('目录自动拉：不点刷新，平台行 facts 自己从 0 变成非零'
     await expect(row).toContainText('模型目录：2 个模型', { timeout: 30_000 });
     await expect(row).not.toContainText('上次拉取：没拉过');
     // 假上游真的被后台问过（不是面板自己编的数)——至少一次 GET /v1/models。
-    expect(upstream.hits.filter((path) => path === '/v1/models').length).toBeGreaterThanOrEqual(1);
+    expect(upstream.hits.filter((hit) => hit.path === '/v1/models').length).toBeGreaterThanOrEqual(1);
   } finally {
     await upstream.close();
     await dropPlatform(platform).catch(() => {});
@@ -646,7 +628,7 @@ test('目录自动拉：不点刷新，平台行 facts 自己从 0 变成非零'
  * 自动拉坏了也能绿，钉不住报障。等法同上：轮询 GET /v1/models 最多 30 秒。
  */
 test('/v1/models 非空：自动拉到目录后含假上游的模型名（不手动刷新）', async ({ app }) => {
-  const upstream = await startFakeCatalogUpstream({ models: ['e2e-auto-alpha', 'e2e-auto-beta'] });
+  const upstream = await startEphemeralUpstream(catalogAnswer({ models: ['e2e-auto-alpha', 'e2e-auto-beta'] }));
   const platform = 'e2e-auto-models';
   try {
     await seedPlatform({
@@ -661,15 +643,13 @@ test('/v1/models 非空：自动拉到目录后含假上游的模型名（不手
 
     // 轮询真网关的客户端目录面：自动拉进来即非空且含假上游模型名。
     let ids: string[] = [];
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      const res = await fetch(`${BASE}/v1/models`);
-      const payload = (await res.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
-      ids = (payload.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean);
-      if (ids.includes('e2e-auto-alpha')) break;
-      if (Date.now() > deadline) break;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
+    await waitUntil(
+      async () => {
+        ids = await clientCatalog();
+        return ids.includes('e2e-auto-alpha');
+      },
+      { timeoutMs: 30_000, intervalMs: 1000 },
+    );
     expect(ids).toContain('e2e-auto-alpha');
     expect(ids).toContain('e2e-auto-beta');
     expect(ids.length).toBeGreaterThan(0);

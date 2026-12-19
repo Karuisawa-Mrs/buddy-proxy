@@ -14,6 +14,8 @@ import {
   expectSamePage,
   login,
   markPage,
+  openPlatforms,
+  upstreamById,
 } from './panel.ts';
 
 const ID = 'e2e-headers';
@@ -26,12 +28,6 @@ function rowOf(screen: Screen, text: string): Locator {
 }
 
 /** 进「平台」页。 */
-async function openPlatforms(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
 test('开放平台注入头：刷新后从服务端读回、列表可见、删光清空、EN 文案', async ({
   app,
@@ -109,11 +105,7 @@ test('开放平台注入头：刷新后从服务端读回、列表可见、删�
     await expect(reopened.getByLabel('头名 1')).toHaveCount(0);
     await expect(reopened.getByRole('button', { name: '加一条' })).toBeVisible();
 
-    const list = await adminRpc<{
-      upstreams?: Array<{ id: string; headers?: Array<{ name: string }> }>;
-    }>('ListUpstreams');
-    const serverRow = (list.upstreams ?? []).find((item) => item.id === ID);
-    expect(serverRow?.headers ?? []).toEqual([]);
+    expect((await upstreamById(ID))?.headers ?? []).toEqual([]);
   } finally {
     await dropPlatform(ID).catch(() => {});
   }

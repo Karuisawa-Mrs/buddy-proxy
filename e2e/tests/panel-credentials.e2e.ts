@@ -20,7 +20,6 @@
 // 列的第二行），id 是 id，不是类型；要读的类型只有「类型」那一列。所以整页断
 // 言先把 id 抠掉，再查那四个词；类型那一列则一个例外都不给。
 
-import { execFileSync } from 'node:child_process';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
@@ -28,10 +27,13 @@ import type { Locator, Screen } from 'e2e';
 import {
   addAccount,
   adminRpc,
-  dataDir,
+  credentialRows,
+  credentialTable,
+  credentialsOnServer,
   dropPlatform,
-  login,
+  openAccountsOf,
   QINIU_BASE_URL,
+  runSeed,
   seedPlatform,
 } from './panel.ts';
 
@@ -41,46 +43,6 @@ const KINDS = ['登录会话', '推理 Key', '额度 Cookie'] as const;
 /** 契约里的协议值：屏幕上不该出现（凭据 id 里那几段除外，见文件开头）。 */
 const PROTOCOL_WORDS = ['api_key', 'cookie', 'session', 'login'] as const;
 
-/** 进「平台」页并展开某个平台那一行的账号区。 */
-async function openAccountsOf(
-  screen: Screen,
-  browser: Browser,
-  platformId: string,
-): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await screen
-    .getByRole('button', { name: `展开 ${platformId} 的账号与凭据` })
-    .click();
-  await expect(
-    screen.getByRole('button', { name: `收起 ${platformId} 的账号与凭据` }),
-  ).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
-
-/**
- * 凭据那张表。
- *
- * 三条判据，缺一不可：
- *   · 有「指纹」列 —— 只有凭据表有；按「凭据」认不行，账号表里也有一列叫
- *     「凭据」（那一格是条数）。
- *   · 没有「账号」列 —— 平台那一行把整张凭据表包在**自己**那张表里，光看
- *     「有没有指纹列」外层那张也会命中（`has` 认的是后代）。
- */
-function credentialTable(screen: Screen): Locator {
-  return screen
-    .getByRole('table')
-    .filter({ has: screen.getByRole('columnheader', { name: '指纹' }) })
-    .filter({ hasNot: screen.getByRole('columnheader', { name: '账号' }) });
-}
-
-/** 凭据表里的数据行（表头那行没有 `cell`，只有 `columnheader`）。 */
-function credentialRows(screen: Screen): Locator {
-  return credentialTable(screen)
-    .getByRole('row')
-    .filter({ has: screen.getByRole('cell') });
-}
 
 /** 每一行的「类型」列：第二格（凭据 / 类型 / 掩码 / 指纹 / 状态 / 到期 / 操作）。 */
 async function kindBadges(screen: Screen): Promise<string[]> {
@@ -115,11 +77,7 @@ function withoutCredentialIds(text: string): string {
 
 /** 用 `tests/seed-credentials.ts` 把凭据铺进这次运行的库。 */
 function seedCredentials(shape: 'minimax', accountId: string): void {
-  execFileSync(
-    process.execPath,
-    ['--experimental-strip-types', 'tests/seed-credentials.ts', shape, accountId],
-    { env: { ...process.env, FACADE_DATA_DIR: dataDir() }, stdio: 'pipe' },
-  );
+  runSeed('seed-credentials', [shape, accountId]);
 }
 
 /**
@@ -140,10 +98,7 @@ async function dropPlatformAndAccount(platformId: string, accountId: string): Pr
 
 /** 服务端那边这个账号现在有哪几条凭据（拿来看屏上的断言是不是空转）。 */
 async function kindsOnServer(accountId: string): Promise<string[]> {
-  const listed = await adminRpc<{
-    credentials?: Array<{ accountId?: string; kind?: string; label?: string }>;
-  }>('ListCredentials', { accountId });
-  return (listed.credentials ?? [])
+  return (await credentialsOnServer(accountId))
     .filter((entry) => entry.accountId === accountId)
     .map((entry) => String(entry.kind ?? ''));
 }

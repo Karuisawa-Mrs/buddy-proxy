@@ -19,37 +19,16 @@
 // 启动前那句「删一天以前的」清掉。
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { E2EConfig } from 'e2e';
+import { BASE, DATA_DIR_MARKER, PANEL_PORT, UPSTREAM_PORT, adminToken, dataDir } from './tests/paths.ts';
 import { web } from '@e2e-dev/web';
 
 /** 运行期那些东西（数据目录、app 日志、报告）都落在这里，整目录 gitignore。 */
 const OUTPUT = '.e2e';
 
-/**
- * app 命令把这次运行的数据目录路径写在这儿，测试与凭据靠它找令牌。
- *
- * app 命令退出时会连这个文件带外面的目录一起删掉（`tests/panel.ts` 写死了这条
- * 路径，所以位置不能挪）。
- */
-const DATA_DIR_MARKER = `${OUTPUT}/tmp/panel-data-dir`;
-
-/**
- * 这次运行的面板数据目录。
- *
- * app 命令（`panel-e2e-app.sh`）先建目录、把路径写进 marker，再起网关；
- * 凭据的 provider 在填令牌时才读，那时 marker 一定在了。
- */
-function panelDataDir(): string {
-  return readFileSync(DATA_DIR_MARKER, 'utf8').trim();
-}
-
-/** 面板登录令牌。网关启动时生成在数据目录里，只给面板用。 */
-function panelToken(): string {
-  return readFileSync(join(panelDataDir(), 'admin-token'), 'utf8').trim();
-}
 
 /** 这台机器上 chromium 在哪儿。 */
 const CHROME = process.env.CHROME_PATH ?? '/run/current-system/sw/bin/chromium';
@@ -76,7 +55,7 @@ process.on('SIGTERM', () => process.exit(1));
 function chromiumProfile(): string {
   let base: string;
   try {
-    base = panelDataDir();
+    base = dataDir();
   } catch {
     return mkdtempSync(join(tmpdir(), 'e2e-chromium-'));
   }
@@ -143,13 +122,13 @@ export default {
         viewport: { width: 1440, height: 900 },
       }),
       app: {
-        url: `http://127.0.0.1:${process.env.PANEL_E2E_PORT ?? '6799'}/admin/`,
+        url: `${BASE}/admin/`,
         command: {
           executable: 'bash',
           args: ['panel-e2e-app.sh'],
           env: {
             DATA_DIR_MARKER,
-            ROUTER_PORT: process.env.PANEL_E2E_PORT ?? '6799',
+            ROUTER_PORT: String(PANEL_PORT),
             // 自测不碰任何平台：定时任务（换令牌、签到）一律不跑。
             PERIODIC_ENABLED: 'false',
             // app 命令的 env 是白名单（只继承 PATH / HOME / 临时目录），
@@ -160,7 +139,7 @@ export default {
             // （PANEL_E2E_GO_BIN）都真生效，不被子进程的白名单 env 吃掉。
             PANEL_E2E_TARGET: process.env.PANEL_E2E_TARGET ?? 'go',
             PANEL_E2E_GO_BIN: process.env.PANEL_E2E_GO_BIN ?? '',
-            PANEL_E2E_UPSTREAM_PORT: process.env.PANEL_E2E_UPSTREAM_PORT ?? '6820',
+            PANEL_E2E_UPSTREAM_PORT: String(UPSTREAM_PORT),
           },
           startupTimeout: 60_000,
           log: `${OUTPUT}/logs/app.log`,
@@ -178,7 +157,7 @@ export default {
   credentials: {
     // 令牌只经 `credentials.user('admin').password` 填进去，模型和报告里只出现
     // `<secret:admin.password>`。面板没有用户名这一格，用户名只是填满契约。
-    admin: { username: 'admin', password: panelToken },
+    admin: { username: 'admin', password: adminToken },
   },
   output: OUTPUT,
 } satisfies E2EConfig;

@@ -21,92 +21,19 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
+import { adminRpc, dropPlatform, openCataloguedPlatform, rowOf } from './panel.ts';
+import { startPanelUpstream } from './panel-upstream.ts';
 import {
-  addAccount,
-  adminRpc,
-  dropPlatform,
-  login,
-  seedPlatform,
-  setAccountKey,
-} from './panel.ts';
-import { UPSTREAM_BASE, startPanelUpstream } from './panel-upstream.ts';
-
-/** 带计费那份目录里的三条模型（`test/fixtures/panel-e2e/catalog-models-billing.json`）。 */
-const PRICED = 'billing-probe-priced';
-const PARTIAL = 'billing-probe-partial';
-const UNPRICED = 'billing-probe-unpriced';
-
-/** 账号上那把 key —— 编造的样例。 */
-const ACCOUNT_KEY = 'sk-E2E-BILLING-TESTONLY'; // privacy:allow — 编造的样例
-
-/** 平台那一行。 */
-function rowOf(screen: Screen, text: string): Locator {
-  return screen.getByRole('row').filter({ hasText: text });
-}
-
-/** 进面板的「平台」页（每个 attempt 都是新浏览器，所以每个测试都要走一遍）。 */
-async function enterPanel(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
-
-/** 点某个平台那一行的「模型数量」入口，返回自定义模型弹窗（前提：已经在「平台」页）。 */
-async function openModels(screen: Screen, label: string): Promise<Locator> {
-  const row = rowOf(screen, label);
-  await expect(row).toBeVisible();
-  await row.getByRole('button', { name: /个模型/ }).click();
-  const dialog = screen.getByRole('dialog', { name: `自定义模型 · ${label}` });
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-/**
- * 在弹窗的「模型 id」下拉里选一条目录模型。
- *
- * 选完要等弹窗内容重新可读：下拉开着的那一段（含收起动画）弹窗主体不在
- * 可访问性树里，不等就断言「什么都不摆」会空过 —— 那一段里本来就什么都查不到。
- * 下拉触发器里会写出选中那条的 id，等到它说明这一条模型的字段已经摆出来了。
- */
-async function pickModel(
-  screen: Screen,
-  dialog: Locator,
-  id: string,
-): Promise<void> {
-  await dialog.getByRole('combobox', { name: '模型 id' }).click();
-  await screen.getByRole('option', { name: id, exact: true }).click();
-  await expect(dialog.getByRole('combobox', { name: '模型 id' })).toContainText(id);
-}
-
-/**
- * 「什么都不摆」：逐个断言，不是只查一个元素。
- *
- * 没报价那条最容易错成 `$0` —— 把「不知道」说成免费。所以币种符号、单位、
- * 「平台报价」「人工填写」「不收费」这几个字一个都不许出现。
- */
-async function expectNoBilling(dialog: Locator): Promise<void> {
-  for (const text of ['¥', '$', '每百万 token', '平台报价', '人工填写', '不收费']) {
-    // exact: false 才是子串匹配（这个框架里字符串默认整段相等）：
-    // 不写它，「¥」只配得上文本恰好是 ¥ 的节点，这条断言就空了。
-    await expect(dialog.getByText(text, { exact: false })).toHaveCount(0);
-  }
-}
-
-/**
- * 那行只读文字在：来源看得见（平台报价 / 人工填写），且弹窗文本里摆着指定的那串价。
- *
- * 它是渲染出来的文本（getByText 找得到），不是输入框里的值。
- */
-async function expectBillingLine(
-  dialog: Locator,
-  source: '平台报价' | '人工填写',
-  price: string,
-): Promise<void> {
-  await expect(dialog.getByText(source, { exact: true })).toBeVisible();
-  const text = (await dialog.textContent()) ?? '';
-  expect(text).toContain(price);
-}
+  ACCOUNT_KEY,
+  PARTIAL,
+  PRICED,
+  UNPRICED,
+  enterPanel,
+  expectBillingLine,
+  expectNoBilling,
+  openModels,
+  pickModel,
+} from './panel-model-dialog.ts';
 
 test('自定义模型（上游报了价）：有价的摆一行、没报价的一个字不摆；那行跟着选中项走', async ({
   app,
@@ -120,21 +47,14 @@ test('自定义模型（上游报了价）：有价的摆一行、没报价的�
   const platform = 'opencode-go';
   const label = 'E2E 计费站';
   try {
-    await seedPlatform({
+    const row = await openCataloguedPlatform(app, screen, browser, {
       id: platform,
       label,
-      kind: 'openai',
-      baseUrl: `${UPSTREAM_BASE}/billing/v1`,
+      catalogPath: '/billing/v1',
+      accountAlias: '计费一号',
+      key: ACCOUNT_KEY,
+      modelCount: 3,
     });
-    const account = await addAccount(platform, '计费一号');
-    await setAccountKey(account, ACCOUNT_KEY);
-
-    await app.open();
-    await enterPanel(screen, browser);
-    const row = rowOf(screen, label);
-    await expect(row).toBeVisible();
-    await row.getByRole('button', { name: '刷新模型目录' }).click();
-    await expect(row).toContainText('3 个模型');
     expect(
       upstream.hits.filter((hit) => hit.path === '/billing/v1/models'),
     ).toHaveLength(1);

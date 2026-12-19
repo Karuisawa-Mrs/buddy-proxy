@@ -16,15 +16,9 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Screen } from 'e2e';
-import { dropPlatform, ensurePlatform, login, QINIU_BASE_URL, seedPlatform } from './panel.ts';
+import { dropPlatform, ensurePlatform, openPlatforms, QINIU_BASE_URL, seedPlatform } from './panel.ts';
 
 /** 进「平台」页。 */
-async function openPlatforms(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
 test('缺 forward 的平台行有黄标「接不了请求」；只缺 quota 之类的不出徽章', async ({
   app,

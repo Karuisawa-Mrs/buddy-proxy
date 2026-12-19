@@ -16,7 +16,7 @@
 set -euo pipefail
 
 : "${DATA_DIR_MARKER:?需要 DATA_DIR_MARKER（e2e.config.ts 给的）}"
-: "${ROUTER_PORT:=6799}"
+: "${ROUTER_PORT:?需要 ROUTER_PORT（e2e.config.ts 从 tests/paths.ts 传）}"
 
 # 兜底：上一轮被 kill -9、或者框架直接杀了整组时，这个脚本没机会收尾，一轮一个
 # 目录。两小时以前的才删 —— 正常跑一轮两分钟，两小时还留着的必然是没人管的；
@@ -60,7 +60,7 @@ export ROUTER_PORT
 # 主机）也躲不开同一条：环境变量本身只在进程启动时进得来 —— 测试进程起来的时候
 # 网关已经在跑了，所以只能在这儿给。
 # 注释里是原来的值 —— 漏掉一格，那就是一条发往真上游的请求。
-PANEL_E2E_UPSTREAM_PORT="${PANEL_E2E_UPSTREAM_PORT:-6820}"
+: "${PANEL_E2E_UPSTREAM_PORT:?需要 PANEL_E2E_UPSTREAM_PORT（e2e.config.ts 从 tests/paths.ts 传）}"
 UPSTREAM="http://127.0.0.1:${PANEL_E2E_UPSTREAM_PORT}"
 
 # MiniMax Code：设备流的 origin（原值 https://account.minimax.cn），

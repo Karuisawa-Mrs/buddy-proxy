@@ -14,16 +14,15 @@
 // 签到跑腿器的结果留在网关进程里，但只对开着账号的 benefits 类平台可见，
 // 账号删掉就不出现在任何一行上。
 
-import { execFileSync } from 'node:child_process';
 import { expect } from 'e2e';
 import type { Locator, Screen } from 'e2e';
 import { test } from '@e2e-dev/web';
 import {
   addAccount,
   adminRpc,
-  dataDir,
   dropPlatform,
   login,
+  runSeed,
   seedOpenPlatform,
 } from './panel.ts';
 import { startPanelUpstream, workbuddyCheckinControl } from './panel-upstream.ts';
@@ -62,11 +61,7 @@ async function seedWorkBuddyAccount(alias: string): Promise<string> {
   // 新装的账号默认是关着的；签到跑腿器只看开着的账号（benefitUpstreams），
   // 不打开它就没有任何一行有结论、总览的签到卡也不出现。
   await adminRpc('SetAccountEnabled', { accountId: account, enabled: true });
-  execFileSync(
-    process.execPath,
-    ['--experimental-strip-types', 'tests/seed-session.ts', 'workbuddy-cn', account],
-    { env: { ...process.env, FACADE_DATA_DIR: dataDir() }, stdio: 'pipe' },
-  );
+  runSeed('seed-session', ['workbuddy-cn', account]);
   return account;
 }
 

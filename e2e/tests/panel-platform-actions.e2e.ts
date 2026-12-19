@@ -15,6 +15,7 @@ import {
   addAccount,
   dropPlatform,
   login,
+  openAdminPage,
   seedPlatform,
   setAccountKey,
 } from './panel.ts';
@@ -41,11 +42,6 @@ type Hit = {
 };
 
 /** 进「平台」页。 */
-async function openPlatforms(screen: Screen): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-}
 
 /**
  * 在含有 `rowText` 的那一行里，量这几个按钮。
@@ -183,7 +179,7 @@ test('1024 视口：平台行的五个动作按钮都可见、可使能、点得
   await seedPlatform({ id: 'e2e-narrow-1024', label: 'E2E 窄屏站1024', kind: 'openai' });
   await app.open();
   await browser.setViewport({ width: 1024, height: 800 });
-  await openPlatforms(screen);
+  await openAdminPage(screen, browser, { link: '平台', heading: '平台' });
 
   const row = screen.getByRole('row').filter({ hasText: 'E2E 窄屏站1024' });
   await expect(row).toBeVisible();
@@ -243,7 +239,7 @@ test('900 视口：平台行的五个动作按钮都可见、可使能、点得�
   await seedPlatform({ id: 'e2e-narrow-900', label: 'E2E 窄屏站900', kind: 'openai' });
   await app.open();
   await browser.setViewport({ width: 900, height: 800 });
-  await openPlatforms(screen);
+  await openAdminPage(screen, browser, { link: '平台', heading: '平台' });
 
   const row = screen.getByRole('row').filter({ hasText: 'E2E 窄屏站900' });
   await expect(row).toBeVisible();
@@ -282,7 +278,7 @@ test('1920 视口：五个动作按钮还在一行摆开，表格没有横向溢
   await seedPlatform({ id: 'e2e-wide-1920', label: 'E2E 宽屏站', kind: 'openai' });
   await app.open();
   await browser.setViewport({ width: 1920, height: 900 });
-  await openPlatforms(screen);
+  await openAdminPage(screen, browser, { link: '平台', heading: '平台' });
 
   const row = screen.getByRole('row').filter({ hasText: 'E2E 宽屏站' });
   await expect(row).toBeVisible();
@@ -331,7 +327,7 @@ test('1024 视口：账号子表里的动作按钮也可见、可点', async ({
   await setAccountKey(accountId, 'e2e-probe-key');
   await app.open();
   await browser.setViewport({ width: 1024, height: 800 });
-  await openPlatforms(screen);
+  await openAdminPage(screen, browser, { link: '平台', heading: '平台' });
 
   const row = screen.getByRole('row').filter({ hasText: 'E2E 账号站' });
   await expect(row).toBeVisible();

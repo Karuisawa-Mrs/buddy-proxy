@@ -10,17 +10,16 @@
 // 平台清单是那 6 条预置行（lib/upstream/platform-catalog.ts），加上用例自己加的。
 // 整个运行里网关是同一个实例，所以每个用例收尾都要把自己加的平台与账号删掉。
 
-import { execFileSync } from 'node:child_process';
 import { expect } from 'e2e';
 import type { Locator, Screen } from 'e2e';
 import { test } from '@e2e-dev/web';
 import {
   addAccount,
   adminRpc,
-  dataDir,
   dropPlatform,
   login,
   QINIU_BASE_URL,
+  runSeed,
   seedPlatform,
 } from './panel.ts';
 import { qoderQuotaControl, startPanelUpstream } from './panel-upstream.ts';
@@ -61,12 +60,7 @@ async function openBalance(screen: Screen, app: { open(): Promise<void> }): Prom
  */
 async function seedQoderAccount(alias: string, token?: string): Promise<string> {
   const account = await addAccount('qoder-cn', alias);
-  const args = ['--experimental-strip-types', 'tests/seed-session.ts', 'qoder-cn', account];
-  if (token) args.push(token);
-  execFileSync(process.execPath, args, {
-    env: { ...process.env, FACADE_DATA_DIR: dataDir() },
-    stdio: 'pipe',
-  });
+  runSeed('seed-session', token ? ['qoder-cn', account, token] : ['qoder-cn', account]);
   return account;
 }
 

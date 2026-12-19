@@ -17,9 +17,10 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import {
-  BASE,
   addAccount,
   adminRpc,
+  ACCOUNT_KEY,
+  clientChat,
   dropPlatform,
   login,
   seedPlatform,
@@ -30,7 +31,6 @@ import { openRegionErrorControl, startPanelUpstream, UPSTREAM_BASE } from './pan
 const PLATFORM = 'e2e-errors';
 const MODEL_ID = 'e2e-errors-model';
 const UPSTREAM_MODEL = 'fake-model-region';
-const ACCOUNT_KEY = 'sk-E2E-TESTONLY-0002'; // privacy:allow — 编造的样例
 
 
 /** 报错表里这一个平台 · 模型的行。 */
@@ -41,17 +41,6 @@ function rowOf(screen: Screen): Locator {
     .filter({ hasText: UPSTREAM_MODEL });
 }
 
-/** 客户端用主路由模型发一次请求：走的不是接口塞数据，是网关真的转发。 */
-async function sendClientRequest(): Promise<Response> {
-  return await fetch(`${BASE}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: MODEL_ID,
-      messages: [{ role: 'user', content: 'say ok' }],
-    }),
-  });
-}
 
 test('报错页：真转发失败的一行——归类、正文、次数、状态码都来自那次失败；归类卡能筛、能取消', async ({
   app,
@@ -90,7 +79,7 @@ test('报错页：真转发失败的一行——归类、正文、次数、状�
     // 打开开关，发两次同一个模型的请求：每次都真的打到假上游、真的失败。
     openRegionErrorControl.enabled = true;
     for (const expected of [1, 2]) {
-      const answer = await sendClientRequest();
+      const answer = await clientChat({ model: MODEL_ID, content: 'say ok' });
       // 客户端拿到的是一个失败答复（网关把上游的 403 包成自己的失败码）；
       // 那次失败本身留给下面的两处断言去钉：hits 里的一次真转发、页面上的 403。
       expect(answer.status).toBeGreaterThanOrEqual(400);

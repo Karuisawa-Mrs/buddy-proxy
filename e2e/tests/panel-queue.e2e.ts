@@ -17,12 +17,19 @@
 // 排队等待那一次是关掉的（`QODER_SKIP_QUEUE_WAIT`，面板上的热设置）：录下来的
 // 答复说等 60 秒，等完还是排队（见 lib/qoder/queue.ts），这一条不花那一分钟。
 
-import { execFileSync } from 'node:child_process';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { BASE, addAccount, adminRpc, dataDir, dropPlatform, login } from './panel.ts';
+import {
+  addAccount,
+  adminRpc,
+  clientChat,
+  dropPlatform,
+  login,
+  platformExists,
+  runSeed,
+} from './panel.ts';
 import { FIXTURE, startPanelUpstream } from './panel-upstream.ts';
 
 /** 平台那一行（Qoder 中国区，插件启用后由插件平台表播种）。 */
@@ -85,14 +92,7 @@ async function waitForState(
  * 了现在该做什么（换上游/换模型，或稍后再试）。
  */
 async function sendOnce(): Promise<{ status: number; body: string }> {
-  const answer = await fetch(`${BASE}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: PUBLISHED_MODEL,
-      messages: [{ role: 'user', content: '排上队了吗' }],
-    }),
-  });
+  const answer = await clientChat({ model: PUBLISHED_MODEL, content: '排上队了吗' });
   return { status: answer.status, body: await answer.text() };
 }
 
@@ -105,8 +105,7 @@ test('排队中：第一次排队之后仍是「就绪」，两次之后才是�
   upstream.reset();
   let account = '';
   let saved = false;
-  const listed = await adminRpc<{ upstreams?: { id: string }[] }>('ListUpstreams');
-  const platformExisted = (listed.upstreams ?? []).some((u) => u.id === PLATFORM);
+  const platformExisted = await platformExists(PLATFORM);
   try {
     // 平台按 manifest 播种为 OFF；要先启用插件，平台行与转发能力才在。
     await adminRpc('SetPluginState', { pluginId: PLATFORM, state: 'PLUGIN_STATE_ACTIVE' });
@@ -115,11 +114,7 @@ test('排队中：第一次排队之后仍是「就绪」，两次之后才是�
 
     account = await addAccount(PLATFORM, '排队一号');
     // 会话铺进去（登录要人点同意，那份答复没录；见 tests/seed-session.ts）。
-    execFileSync(
-      process.execPath,
-      ['--experimental-strip-types', 'tests/seed-session.ts', PLATFORM, account],
-      { env: { ...process.env, FACADE_DATA_DIR: dataDir() }, stdio: 'pipe' },
-    );
+    runSeed('seed-session', [PLATFORM, account]);
 
     // 网关按主路由模型发布一条目标：客户端问 PUBLISHED_MODEL，上游收到 UPSTREAM_MODEL。
     await adminRpc('SavePublishedModel', {

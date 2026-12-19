@@ -11,9 +11,12 @@ import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import {
+  dragByPointer,
   dropPlatform,
+  finishDrag,
   login,
   markPage,
+  openPlatforms,
   expectSamePage,
   seedPlatform,
 } from './panel.ts';
@@ -48,12 +51,6 @@ async function cleanupAll(): Promise<void> {
 }
 
 /** 进「平台」页。 */
-async function openPlatforms(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
 /** 进入排序模式，等拖拽列表出来、表格退场。 */
 async function enterSortMode(screen: Screen): Promise<void> {
@@ -88,65 +85,6 @@ function sortOrder(browser: Browser): Promise<string[]> {
   );
 }
 
-/** 量一次拖拽列表的行几何（横向取行中点；位移只改 transform 不改行高，整场有效）。 */
-type RowRect = { x: number; top: number; height: number };
-
-async function rowRects(browser: Browser): Promise<RowRect[]> {
-  return await browser.evaluate<RowRect[]>(
-    `[...document.querySelectorAll('ul[aria-label="平台排序"] > li')].map((li) => {
-      const r = li.getBoundingClientRect();
-      return { x: r.x + r.width / 2, top: r.top, height: r.height };
-    })`,
-  );
-}
-
-/**
- * 用真实指针序列走半场拖动：mouse.down 起于第 from 行、分步 mouse.move 移到
- * 第 to 行上沿，不落手 —— 拖动过程的状态留在 DOM 里给断言看，之后由调用方
- * mouse.up 落位（finishPointerDrag）。
- *
- * 落点取第 to 行的上沿而不是中心：DragSortList 的悬停判定按各行中点切
- * （`hoverFromPointer`），正中那一点会被切到下一行 —— 上沿的悬停位就是第
- * to 行。移动分多步：组件靠 pointermove 逐次算切行，一步到位收到的 move
- * 不够。指针被 setPointerCapture 抓在起拖行上，移出行外也收得到 move / up。
- */
-async function startPointerDrag(
-  browser: Browser,
-  from: number,
-  to: number,
-): Promise<void> {
-  const rects = await rowRects(browser);
-  const startY = rects[from].top + rects[from].height / 2;
-  const targetY = rects[to].top + 2;
-  await browser.mouse.move(rects[from].x, startY);
-  await browser.mouse.down();
-  const steps = 8;
-  for (let step = 1; step <= steps; step++) {
-    await browser.mouse.move(
-      rects[from].x,
-      startY + ((targetY - startY) * step) / steps,
-    );
-  }
-  // 等拖动状态的渲染追上指针：后面的断言读的是 DOM 里的拖拽态。
-  await browser.evaluate<null>(
-    'new Promise((resolve) => setTimeout(() => resolve(null), 50))',
-  );
-}
-
-/** 收半场拖动：落手，让次序真正提交。 */
-async function finishPointerDrag(browser: Browser): Promise<void> {
-  await browser.mouse.up();
-}
-
-/** 把第 from 行拖到第 to 行：完整的一次真实指针拖放。 */
-async function dragRowToIndex(
-  browser: Browser,
-  from: number,
-  to: number,
-): Promise<void> {
-  await startPointerDrag(browser, from, to);
-  await finishPointerDrag(browser);
-}
 
 /** 平台页表格里数据行的先后（行文本里都带着平台 id，按行文本认）。 */
 async function tableOrder(browser: Browser): Promise<string[]> {
@@ -188,7 +126,7 @@ test('拖动让位：拖动进行中其余行带 transition-transform 或 inline
   // 半场拖动：起于排序丙、悬到第一行，不落手。
   const from = before.indexOf('sort-gamma');
   expect(from).toBeGreaterThan(0);
-  await startPointerDrag(browser, from, 0);
+  await dragByPointer(browser, { listLabel: '平台排序', from, to: 0 });
 
   // 拖动进行中：被拖行（排序丙）跟指针（inline transform、无过渡），
   // 它上方的行已经让出位移（computeOffsets：hover < from 时 [hover, from)
@@ -219,7 +157,7 @@ test('拖动让位：拖动进行中其余行带 transition-transform 或 inline
   }
 
   // 落手收尾：次序真正换掉，页面不炸。
-  await finishPointerDrag(browser);
+  await finishDrag(browser);
   const draggedOrder = await sortOrder(browser);
   expect(draggedOrder[0]).toBe('sort-gamma');
 
@@ -281,7 +219,8 @@ test('拖拽：把排序丙拖到列表第一位，退出后表格第一行就�
   const gammaFrom = before.indexOf('sort-gamma');
   expect(gammaFrom).toBeGreaterThan(0);
 
-  await dragRowToIndex(browser, gammaFrom, 0);
+  await dragByPointer(browser, { listLabel: '平台排序', from: gammaFrom, to: 0 });
+  await finishDrag(browser);
 
   // 换位立刻生效：列表第一行是它，localStorage 里它排第一。
   expect((await sortOrder(browser))[0]).toBe('sort-gamma');
@@ -361,7 +300,12 @@ test('刷新保持：改完次序 reload，表格行的先后还在', async ({
   await enterSortMode(screen);
 
   const before = await sortOrder(browser);
-  await dragRowToIndex(browser, before.indexOf('sort-gamma'), 0);
+  await dragByPointer(browser, {
+    listLabel: '平台排序',
+    from: before.indexOf('sort-gamma'),
+    to: 0,
+  });
+  await finishDrag(browser);
   const dragged = await sortOrder(browser);
   expect(dragged).not.toEqual(before);
   await screen.getByRole('button', { name: '完成排序' }).click();
@@ -427,7 +371,12 @@ test('跨页一致：改完次序，额度页与签到页的行次序跟着走',
   await enterSortMode(screen);
 
   const crossBefore = await sortOrder(browser);
-  await dragRowToIndex(browser, crossBefore.indexOf('sort-gamma'), 0);
+  await dragByPointer(browser, {
+    listLabel: '平台排序',
+    from: crossBefore.indexOf('sort-gamma'),
+    to: 0,
+  });
+  await finishDrag(browser);
   const dragged = await sortOrder(browser);
   const seededOrder = dragged.filter((id) => SEEDED_IDS.includes(id));
   expect(seededOrder).toEqual(['sort-gamma', 'sort-alpha', 'sort-beta']);

@@ -23,9 +23,12 @@ import {
   expectSamePage,
   login,
   markPage,
+  openPlatforms,
   QINIU_BASE_URL,
   seedPlatform,
+  upstreamById,
 } from './panel.ts';
+import type { UpstreamRow } from './panel.ts';
 
 /**
  * 厂商专用的那几种 kind：它们不再出现在「新增平台」的类型下拉里。
@@ -44,12 +47,6 @@ function rowOf(screen: Screen, text: string): Locator {
 }
 
 /** 进「平台」页。 */
-async function openPlatforms(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
 /** 打开「新增平台」弹窗，展开类型下拉，把它交回去。 */
 async function openKindDropdown(screen: Screen): Promise<Locator> {
@@ -61,18 +58,8 @@ async function openKindDropdown(screen: Screen): Promise<Locator> {
 }
 
 /** 服务端现在认的那一行（断言库里的状态，不只看这一页把它画成什么）。 */
-async function rowInStore(
-  id: string,
-): Promise<{ id: string; label: string; kind: string; baseUrl: string } | undefined> {
-  const list = await adminRpc<{
-    upstreams?: Array<{
-      id: string;
-      label: string;
-      kind: string;
-      baseUrl: string;
-    }>;
-  }>('ListUpstreams');
-  return (list.upstreams ?? []).find((item) => item.id === id);
+async function rowInStore(id: string): Promise<UpstreamRow | undefined> {
+  return await upstreamById(id);
 }
 
 /**

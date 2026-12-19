@@ -20,31 +20,10 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { addAccount, adminRpc, login } from './panel.ts';
+import { accountRow, addAccount, adminRpc, credentialsOnServer, login, openAccountsOf } from './panel.ts';
 import { FIXTURE, readFixture, startPanelUpstream } from './panel-upstream.ts';
 
-/** 进「平台」页并展开某个平台那一行的账号区（与 panel-login.e2e.ts 同一套动作）。 */
-async function openAccountsOf(
-  screen: Screen,
-  browser: Browser,
-  platformId: string,
-): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await screen
-    .getByRole('button', { name: `展开 ${platformId} 的账号与凭据` })
-    .click();
-  await expect(
-    screen.getByRole('button', { name: `收起 ${platformId} 的账号与凭据` }),
-  ).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
-/** 账号那一行（名字以别名开头的那一条，见 panel-login.e2e.ts 的说明）。 */
-function accountRow(screen: Screen, alias: string): Locator {
-  return screen.getByRole('row', { name: new RegExp(`^${alias}`) });
-}
 
 /** 点账号行上的「登录」，返回登录弹窗。 */
 async function startLogin(screen: Screen, alias: string): Promise<Locator> {
@@ -77,10 +56,7 @@ async function cancelLogin(
   expect(account).toBeDefined();
   // missing = 没登录（凭据那一行在，但它是空的）；usable 才是「登录完成、能推理」。
   expect(account?.status).toBe('missing');
-  const credentials = await adminRpc<{
-    credentials?: Array<{ accountId?: string; status?: string; kind?: string }>;
-  }>('ListCredentials', { accountId });
-  const mine = (credentials.credentials ?? []).filter(
+  const mine = (await credentialsOnServer(accountId)).filter(
     (entry) => entry.accountId === accountId,
   );
   // 登录没完成：这个账号上一条能用的凭据都没有。
