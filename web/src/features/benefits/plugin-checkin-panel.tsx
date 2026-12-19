@@ -5,7 +5,9 @@ import { Button } from '@/components/ui/button'
 import { useBenefitStatus, useRunBenefitNow } from '@/features/upstreams/benefits'
 import { describeErrorText } from '@/lib/errors'
 import { useOrderedPlatforms } from '@/lib/platform-order'
+import { BenefitRunResult } from '@/features/benefits/checkin-item'
 import { PlatformCheckinRow } from '@/features/benefits/platform-checkin-row'
+import { accountDisplayName } from '@/features/upstreams/account-name'
 import type { BenefitStatus, Upstream } from '@/gen/agentfacade/admin/v1/admin_pb'
 
 /** 停用账号的 id：签到只列启用的账号（停用的签不了，占一行说「未知」是噪声）。 */
@@ -49,17 +51,17 @@ export function PluginCheckinPanel({ platforms }: { platforms: Upstream[] }) {
     return map
   }, [platforms, status.data])
 
-  // 账号别名：明细里每条记录要能看出是哪个账号，拿别名，拿不到退回 id。
+  // 账号名：明细里每条记录要能看出是哪个账号。别名空白按「未命名账号」算，
+  // 与账号行、额度明细同一套规则（见 accountDisplayName）。
   const accountAliases = useMemo(() => {
     const map = new Map<string, string>()
     for (const upstream of platforms) {
       for (const account of upstream.accounts) {
-        const alias = account.alias?.trim()
-        if (alias) map.set(account.id, alias)
+        map.set(account.id, accountDisplayName(account, t))
       }
     }
     return map
-  }, [platforms])
+  }, [platforms, t])
 
   const ordered = useOrderedPlatforms(platforms)
   const rows = useMemo(
@@ -73,7 +75,6 @@ export function PluginCheckinPanel({ platforms }: { platforms: Upstream[] }) {
     [benefits, ordered]
   )
 
-  const runLines = run.data?.lines ?? []
 
   return (
     <div className='grid gap-3'>
@@ -116,27 +117,7 @@ export function PluginCheckinPanel({ platforms }: { platforms: Upstream[] }) {
         </p>
       ) : null}
 
-      {run.data ? (
-        <div
-          aria-label={t('benefits.thisRun')}
-          className='grid gap-1 rounded-lg border px-4 py-3'
-        >
-          <span className='text-sm font-medium'>{t('benefits.thisRun')}</span>
-          {runLines.length > 0 ? (
-            <ul className='grid gap-0.5 text-sm'>
-              {runLines.map((line, index) => (
-                <li key={`${index}-${line}`} className='break-words'>
-                  {line}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <span className='text-sm text-muted-foreground'>
-              {t('benefits.noOutput')}
-            </span>
-          )}
-        </div>
-      ) : null}
+      {run.data ? <BenefitRunResult result={run.data} /> : null}
     </div>
   )
 }

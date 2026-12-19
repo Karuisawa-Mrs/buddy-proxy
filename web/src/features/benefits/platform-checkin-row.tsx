@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { ExpandableRow } from '@/components/expandable-row'
 import { Badge } from '@/components/ui/badge'
-import { formatLocalMoment } from '@/lib/format'
+import { CheckinItem } from '@/features/benefits/checkin-item'
 import i18n from '@/lib/i18n'
 import { CheckinState, type BenefitStatus } from '@/gen/agentfacade/admin/v1/admin_pb'
 
@@ -101,37 +101,17 @@ export function PlatformCheckinRow({
                 accountAliases.get(benefit.accountId)?.trim() ||
                 benefit.accountId
               return (
-                <div
+                <CheckinItem
                   key={benefit.accountId}
-                  aria-label={t('benefits.detailEntry', { id: upstreamId, label })}
-                  className='grid gap-0.5 text-sm'
-                >
-                  <span className='font-medium'>{label}</span>
-                  {benefit.summary.trim() ? (
-                    <span className='text-muted-foreground'>
-                      {benefit.summary}
-                    </span>
-                  ) : null}
-                  {benefit.lines.length > 0 ? (
-                    <ul className='grid gap-0.5 text-muted-foreground'>
-                      {benefit.lines.map((line, index) => (
-                        <li key={`${index}-${line}`} className='break-words'>
-                          {line}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {benefit.checkedAt > 0n ? (
-                    <span className='text-xs text-muted-foreground'>
-                      {t(
-                        benefit.checkinState === CheckinState.UNKNOWN
-                          ? 'benefits.lastChecked'
-                          : 'benefits.lastCheckin',
-                        { time: formatLocalMoment(benefit.checkedAt) }
-                      )}
-                    </span>
-                  ) : null}
-                </div>
+                  benefit={benefit}
+                  label={label}
+                  failure='none'
+                  ariaLabel={t('benefits.detailEntry', {
+                    id: upstreamId,
+                    label,
+                  })}
+                  className='text-sm'
+                />
               )
             })}
           </div>

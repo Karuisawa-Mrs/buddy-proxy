@@ -145,10 +145,10 @@ describe('错误统计页', () => {
 
   it('TAB 是「全部」加服务端 byStatus 的每个状态码与次数，顺序照服务端', () => {
     renderView()
-    const tabs = screen.getAllByRole('tab')
+    const tabs = screen.getAllByRole('radio')
     expect(tabs).toHaveLength(3)
     expect(tabs[0]).toHaveTextContent('全部')
-    expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
+    expect(tabs[0]).toHaveAttribute('aria-checked', 'true')
     expect(tabs[1]).toHaveTextContent('429')
     expect(tabs[1]).toHaveTextContent('8')
     expect(tabs[2]).toHaveTextContent('403')
@@ -160,21 +160,42 @@ describe('错误统计页', () => {
     const onStatusChange = vi.fn()
     renderView({ onStatusChange })
 
-    await user.click(screen.getByRole('tab', { name: /429/ }))
+    await user.click(screen.getByRole('radio', { name: /429/ }))
     expect(onStatusChange).toHaveBeenCalledWith(429)
 
-    await user.click(screen.getByRole('tab', { name: '全部' }))
+    await user.click(screen.getByRole('radio', { name: '全部' }))
     expect(onStatusChange).toHaveBeenCalledWith(0)
+  })
+
+  it('筛选组按单选组走键盘：只有选中那档在 Tab 序列，方向键换档并带走焦点', async () => {
+    const user = userEvent.setup()
+    const onStatusChange = vi.fn()
+    renderView({ onStatusChange })
+
+    const all = screen.getByRole('radio', { name: '全部' })
+    const rateLimited = screen.getByRole('radio', { name: /429/ })
+    // 组里只有一档能被 Tab 停住，其余靠方向键走。
+    expect(all).toHaveAttribute('tabindex', '0')
+    expect(rateLimited).toHaveAttribute('tabindex', '-1')
+
+    all.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(onStatusChange).toHaveBeenLastCalledWith(429)
+    expect(rateLimited).toHaveFocus()
+
+    await user.keyboard('{ArrowLeft}')
+    expect(onStatusChange).toHaveBeenLastCalledWith(0)
+    expect(all).toHaveFocus()
   })
 
   it('筛选生效时对应 TAB 选中，且不按状态码在页内二次过滤', () => {
     renderView({ statusFilter: 429 })
-    expect(screen.getByRole('tab', { name: /429/ })).toHaveAttribute(
-      'aria-selected',
+    expect(screen.getByRole('radio', { name: /429/ })).toHaveAttribute(
+      'aria-checked',
       'true'
     )
-    expect(screen.getByRole('tab', { name: '全部' })).toHaveAttribute(
-      'aria-selected',
+    expect(screen.getByRole('radio', { name: '全部' })).toHaveAttribute(
+      'aria-checked',
       'false'
     )
     expect(screen.getByText('Too many requests')).toBeInTheDocument()

@@ -34,23 +34,13 @@ import {
 } from '@/components/model-levels-field'
 import { ModelPicker } from '@/features/models/model-picker'
 import { GroupPicker } from '@/features/models/group-picker'
-import { intFieldProblem, MAX_INT32 } from '@/lib/int-field'
+import { describeIntField } from '@/lib/int-field'
+import {
+  TriStateSelect,
+  type TriState,
+} from '@/components/tri-state-select'
 import i18n from '@/lib/i18n'
 
-/**
- * 整数格子的判据仍在 lib/int-field 那份；这里只把那半句话翻成面板语言。
- * 认不出的原文原样透出（那句话不是面板写的）。
- */
-function translatedIntProblem(text: string): string | null {
-  const problem = intFieldProblem(text)
-  if (problem === null) return null
-  if (problem === '要填整数') return i18n.t('models.intNeedInteger')
-  if (problem === '不能是负数') return i18n.t('models.intNotNegative')
-  if (problem === `不能超过 ${MAX_INT32}`) {
-    return i18n.t('models.intExceedsMax', { max: MAX_INT32 })
-  }
-  return problem
-}
 import { newUid } from '@/lib/uid'
 import { cn } from '@/lib/utils'
 
@@ -61,7 +51,6 @@ import { cn } from '@/lib/utils'
  * 不给就是继承目标的值，给了就是用这个值。以前面板把它们当普通值处理，
  * 编辑一次就把「继承」写死成了具体数字。
  */
-type TriState = 'inherit' | 'yes' | 'no'
 
 type ModelDraft = {
   id: string
@@ -478,10 +467,10 @@ export function ModelDialog({
   // 两个整数格：继承时不判（那两格灰着，值不属于这一单），填了才判。
   const contextProblem = draft.contextWindowInherit
     ? null
-    : translatedIntProblem(draft.contextWindow)
+    : describeIntField(draft.contextWindow)
   const outputProblem = draft.maxOutputTokensInherit
     ? null
-    : translatedIntProblem(draft.maxOutputTokens)
+    : describeIntField(draft.maxOutputTokens)
 
   const valid =
     !basicMissing &&
@@ -579,90 +568,36 @@ export function ModelDialog({
             </div>
 
             <div className='grid gap-4 sm:grid-cols-2'>
-              <div className='grid gap-2'>
-                <Label htmlFor='model-ctx'>
-                  {t('models.contextLabel')}
-                </Label>
-                <Input
-                  id='model-ctx'
-                  inputMode='numeric'
-                  disabled={draft.contextWindowInherit}
-                  aria-invalid={contextProblem ? true : undefined}
-                  aria-describedby={
-                    contextProblem ? 'model-ctx-problem' : undefined
-                  }
-                  placeholder={
-                    draft.contextWindowInherit
-                      ? inheritedHint(draft.effectiveContextWindow)
-                      : t('models.leaveEmptyInherit')
-                  }
-                  value={draft.contextWindow}
-                  onChange={(event) =>
-                    patch({ contextWindow: event.target.value })
-                  }
-                />
-                {contextProblem ? (
-                  <p
-                    id='model-ctx-problem'
-                    className='text-xs text-destructive'
-                  >
-                    {contextProblem}
-                  </p>
-                ) : null}
-                <InheritToggle
-                  id='model-ctx-inherit'
-                  label={t('models.inheritToggle')}
-                  checked={draft.contextWindowInherit}
-                  onChange={(checked) =>
-                    patch({
-                      contextWindowInherit: checked,
-                      contextWindow: checked ? '' : draft.contextWindow,
-                    })
-                  }
-                />
-              </div>
-              <div className='grid gap-2'>
-                <Label htmlFor='model-out'>
-                  {t('models.outputLabel')}
-                </Label>
-                <Input
-                  id='model-out'
-                  inputMode='numeric'
-                  disabled={draft.maxOutputTokensInherit}
-                  aria-invalid={outputProblem ? true : undefined}
-                  aria-describedby={
-                    outputProblem ? 'model-out-problem' : undefined
-                  }
-                  placeholder={
-                    draft.maxOutputTokensInherit
-                      ? inheritedHint(draft.effectiveMaxOutputTokens)
-                      : t('models.leaveEmptyInherit')
-                  }
-                  value={draft.maxOutputTokens}
-                  onChange={(event) =>
-                    patch({ maxOutputTokens: event.target.value })
-                  }
-                />
-                {outputProblem ? (
-                  <p
-                    id='model-out-problem'
-                    className='text-xs text-destructive'
-                  >
-                    {outputProblem}
-                  </p>
-                ) : null}
-                <InheritToggle
-                  id='model-out-inherit'
-                  label={t('models.inheritToggle')}
-                  checked={draft.maxOutputTokensInherit}
-                  onChange={(checked) =>
-                    patch({
-                      maxOutputTokensInherit: checked,
-                      maxOutputTokens: checked ? '' : draft.maxOutputTokens,
-                    })
-                  }
-                />
-              </div>
+              <InheritIntField
+                id='model-ctx'
+                label={t('models.contextLabel')}
+                value={draft.contextWindow}
+                inherit={draft.contextWindowInherit}
+                effective={draft.effectiveContextWindow}
+                problem={contextProblem}
+                onValueChange={(value) => patch({ contextWindow: value })}
+                onInheritChange={(checked) =>
+                  patch({
+                    contextWindowInherit: checked,
+                    contextWindow: checked ? '' : draft.contextWindow,
+                  })
+                }
+              />
+              <InheritIntField
+                id='model-out'
+                label={t('models.outputLabel')}
+                value={draft.maxOutputTokens}
+                inherit={draft.maxOutputTokensInherit}
+                effective={draft.effectiveMaxOutputTokens}
+                problem={outputProblem}
+                onValueChange={(value) => patch({ maxOutputTokens: value })}
+                onInheritChange={(checked) =>
+                  patch({
+                    maxOutputTokensInherit: checked,
+                    maxOutputTokens: checked ? '' : draft.maxOutputTokens,
+                  })
+                }
+              />
             </div>
 
             <div className='grid gap-4 sm:grid-cols-2'>
@@ -670,49 +605,33 @@ export function ModelDialog({
                 <Label htmlFor='model-reasoning'>
                   {t('models.reasoningLabel')}
                 </Label>
-                <Select
+                <TriStateSelect
+                  id='model-reasoning'
+                  ariaLabel={t('models.reasoningLabel')}
                   value={draft.reasoning}
-                  onValueChange={(value) =>
-                    patch({ reasoning: value as TriState })
-                  }
-                >
-                  <SelectTrigger id='model-reasoning'>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value='inherit'>
-                      {t('models.inheritToggle')}
-                    </SelectItem>
-                    <SelectItem value='yes'>{t('models.supported')}</SelectItem>
-                    <SelectItem value='no'>
-                      {t('models.notSupported')}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
+                  onChange={(value) => patch({ reasoning: value })}
+                  labels={{
+                    inherit: 'models.inheritToggle',
+                    yes: 'models.supported',
+                    no: 'models.notSupported',
+                  }}
+                />
               </div>
               <div className='grid gap-2'>
                 <Label htmlFor='model-tool-call'>
                   {t('models.toolCallLabel')}
                 </Label>
-                <Select
+                <TriStateSelect
+                  id='model-tool-call'
+                  ariaLabel={t('models.toolCallLabel')}
                   value={draft.toolCall}
-                  onValueChange={(value) =>
-                    patch({ toolCall: value as TriState })
-                  }
-                >
-                  <SelectTrigger id='model-tool-call'>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value='inherit'>
-                      {t('models.inheritToggle')}
-                    </SelectItem>
-                    <SelectItem value='yes'>{t('models.supported')}</SelectItem>
-                    <SelectItem value='no'>
-                      {t('models.notSupported')}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
+                  onChange={(value) => patch({ toolCall: value })}
+                  labels={{
+                    inherit: 'models.inheritToggle',
+                    yes: 'models.supported',
+                    no: 'models.notSupported',
+                  }}
+                />
               </div>
             </div>
 
@@ -976,6 +895,65 @@ function RequiredDot() {
         'ms-1.5 inline-block size-1.5 rounded-full bg-destructive align-middle'
       )}
     />
+  )
+}
+
+/**
+ * 一个带「继承」开关的整数格：上下文长度与输出上限是同一种格子。
+ *
+ * 继承时这一格灰着，占位里摆当前实际的值（`effective`），不判填了什么 —— 继承
+ * 的值不属于这一单。关掉继承才开始判，问题挂在格子下面。
+ */
+function InheritIntField({
+  id,
+  label,
+  value,
+  inherit,
+  effective,
+  problem,
+  onValueChange,
+  onInheritChange,
+}: {
+  id: string
+  label: string
+  value: string
+  inherit: boolean
+  /** 继承时实际生效的值：摆在占位里。 */
+  effective: number | undefined
+  /** 这一格填的原文哪里不对：空着表示没问题。 */
+  problem: string | null
+  onValueChange: (value: string) => void
+  onInheritChange: (inherit: boolean) => void
+}) {
+  return (
+    <div className='grid gap-2'>
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        inputMode='numeric'
+        disabled={inherit}
+        aria-invalid={problem ? true : undefined}
+        aria-describedby={problem ? `${id}-problem` : undefined}
+        placeholder={
+          inherit
+            ? inheritedHint(effective)
+            : i18n.t('models.leaveEmptyInherit')
+        }
+        value={value}
+        onChange={(event) => onValueChange(event.target.value)}
+      />
+      {problem ? (
+        <p id={`${id}-problem`} className='text-xs text-destructive'>
+          {problem}
+        </p>
+      ) : null}
+      <InheritToggle
+        id={`${id}-inherit`}
+        label={i18n.t('models.inheritToggle')}
+        checked={inherit}
+        onChange={onInheritChange}
+      />
+    </div>
   )
 }
 

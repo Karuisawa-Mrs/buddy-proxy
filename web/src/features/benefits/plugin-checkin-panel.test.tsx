@@ -181,7 +181,7 @@ describe('插件签到详情', () => {
     expect(within(row).queryByText('状态未知')).toBeNull()
   })
 
-  it('平台显示名用 label，没有 label 用 id；明细里账号用别名', async () => {
+  it('平台显示名用 label，没有 label 用 id；明细里账号用别名，空白别名写未命名账号', async () => {
     const user = userEvent.setup({ delay: null })
     const { client } = setup({
       platforms: [
@@ -224,7 +224,7 @@ describe('插件签到详情', () => {
     await user.click(screen.getByRole('button', { name: 'minimax 签到' }))
     const detail = screen.getByRole('region', { name: 'minimax 签到明细' })
     expect(within(detail).getByText('主号')).toBeInTheDocument()
-    expect(within(detail).getByText('a2')).toBeInTheDocument()
+    expect(within(detail).getByText('未命名账号')).toBeInTheDocument()
     expect(within(detail).getByText('签到未成功')).toBeInTheDocument()
   })
 

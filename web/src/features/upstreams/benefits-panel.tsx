@@ -1,9 +1,12 @@
 import { useTranslation } from 'react-i18next'
 import { CalendarCheck, Loader2 } from 'lucide-react'
 import { ErrorState, LoadingState } from '@/components/async-state'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { formatLocalMoment } from '@/lib/format'
+import {
+  BenefitRunResult,
+  CheckinItem,
+} from '@/features/benefits/checkin-item'
+import { accountDisplayName } from '@/features/upstreams/account-name'
 import type {
   Account,
   BenefitStatus,
@@ -82,72 +85,24 @@ export function BenefitsPanel({
       </div>
 
       {/* 刚才那次签到的结果：成功失败都逐行给出来，失败时不说「失败」了事。 */}
-      {runResult && runResult.lines.length > 0 ? (
-        <div className='grid gap-1 rounded-md border p-3'>
-          <p
-            className={`text-xs font-medium ${
-              runResult.ok ? '' : 'text-destructive'
-            }`}
-          >
-            {runResult.ok
-              ? t('upstreams.benefitResult')
-              : t('upstreams.benefitResultPartial')}
-          </p>
-          {runResult.lines.map((line, index) => (
-            <p key={index} className='text-xs text-muted-foreground'>
-              {line}
-            </p>
-          ))}
-        </div>
-      ) : null}
+      {runResult ? <BenefitRunResult result={runResult} /> : null}
 
       {loading ? (
-        <LoadingState label={t('upstreams.benefitLoading')} />
+        <LoadingState label={t('benefits.loading')} />
       ) : error ? (
         <ErrorState error={error} onRetry={onRetry} />
       ) : (
         rows.map((benefit) => {
-          const account = accounts.find(
-            (row) => row.id === benefit.upstreamId
-          )
-          const name = account?.alias || t('upstreams.unnamedAccount')
-          // ok 说的是「上次签到成不成功」。从来没签过时后端也给 ok=false，
-          // 那不是失败，只是没有记录：没有记录就不标失败。
-          const failed = !benefit.ok && benefit.checkedAt > 0n
+          const account = accounts.find((row) => row.id === benefit.upstreamId)
           return (
-            <div
+            <CheckinItem
               key={benefit.upstreamId}
-              className='grid gap-1 rounded-md border p-3'
-            >
-              <div className='flex flex-wrap items-start justify-between gap-2'>
-                <div className='grid gap-0.5'>
-                  <span className='text-sm font-medium'>{name}</span>
-                </div>
-                <div className='flex items-center gap-2'>
-                  {failed ? (
-                    <Badge variant='destructive'>{t('upstreams.benefitFailed')}</Badge>
-                  ) : null}
-                  <span className='text-xs text-muted-foreground'>
-                    {benefit.checkedAt > 0n
-                      ? formatLocalMoment(benefit.checkedAt)
-                      : t('upstreams.benefitNever')}
-                  </span>
-                </div>
-              </div>
-              <p className={failed ? 'text-sm text-destructive' : 'text-sm'}>
-                {benefit.summary}
-              </p>
-              {benefit.credits > 0 ? (
-                <p className='text-xs'>
-                  {t('upstreams.benefitCredits', { n: benefit.credits })}
-                </p>
-              ) : null}
-              {benefit.lines.map((line, index) => (
-                <p key={index} className='text-xs text-muted-foreground'>
-                  {line}
-                </p>
-              ))}
-            </div>
+              benefit={benefit}
+              label={accountDisplayName(account, t)}
+              credits
+              failure='badge'
+              className='rounded-md border p-3'
+            />
           )
         })
       )}

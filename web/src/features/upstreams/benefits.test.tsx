@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import {
   AccountSchema,
   BenefitStatusSchema,
+  CheckinState,
   GetBenefitStatusResponseSchema,
   ListAccountsResponseSchema,
   ListCredentialsResponseSchema,
@@ -193,7 +194,9 @@ describe('平台上的每日签到', () => {
 
   it('签到时间换成本地时间：今天只写时刻', async () => {
     const user = userEvent.setup({ delay: null })
-    const { client } = setup({ benefits: [benefit()] })
+    const { client } = setup({
+      benefits: [benefit({ checkinState: CheckinState.SIGNED })],
+    })
 
     renderWithClient({ client, children: <UpstreamsPage /> })
 
@@ -201,11 +204,11 @@ describe('平台上的每日签到', () => {
 
     const block = await screen.findByRole('region', { name: '每日签到' })
     expect(
-      within(block).getByText(/^今天 \d{2}:\d{2}$/)
+      within(block).getByText(/^上次签到 今天 \d{2}:\d{2}$/)
     ).toBeInTheDocument()
   })
 
-  it('从来没签过：显示「还没签过」，不显示时刻', async () => {
+  it('没问过签到状态：不写「还没签过」也不写时刻，没有记录不算失败', async () => {
     const user = userEvent.setup({ delay: null })
     const { client } = setup({
       benefits: [
@@ -218,11 +221,40 @@ describe('平台上的每日签到', () => {
     await expand(user, 'minimax')
 
     const block = await screen.findByRole('region', { name: '每日签到' })
-    expect(within(block).getByText('还没签过')).toBeInTheDocument()
+    // checkedAt = 0 是「从来没问过」，不是「没签过」：不写「还没签过」，
+    // 也不摆时刻（统一签到区与平台行明细同一套规则）。
+    expect(within(block).queryByText('还没签过')).not.toBeInTheDocument()
+    expect(
+      within(block).queryByText(/上次签到|上次查询/)
+    ).not.toBeInTheDocument()
+    // 后端给的摘要照旧显示。
+    expect(within(block).getByText('暂无签到记录')).toBeInTheDocument()
     // 没有记录不是失败。
     expect(within(block).queryByText('未成功')).not.toBeInTheDocument()
     // 没有积分就不显示积分。
     expect(within(block).queryByText('+400 点')).not.toBeInTheDocument()
+  })
+
+  it('问过但状态未知：写「上次查询」带上时刻，写「上次查询」不是「上次签到」', async () => {
+    const user = userEvent.setup({ delay: null })
+    const { client } = setup({
+      benefits: [
+        benefit({
+          checkinState: CheckinState.UNKNOWN,
+          checkedAt: BigInt(Date.now()),
+          ok: false,
+          credits: 0,
+        }),
+      ],
+    })
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+
+    await expand(user, 'minimax')
+
+    const block = await screen.findByRole('region', { name: '每日签到' })
+    expect(within(block).getByText(/^上次查询 /)).toBeInTheDocument()
+    expect(within(block).queryByText(/上次签到/)).not.toBeInTheDocument()
   })
 
   it('这个平台的账号没登记签到：整块都不显示', async () => {

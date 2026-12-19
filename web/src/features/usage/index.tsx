@@ -12,13 +12,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { WindowSelect } from '@/components/window-select'
 import { useUsageSummary } from '@/features/overview/api'
 import { useUpstreams } from '@/features/upstreams/api'
 import { useUsageEvents } from '@/features/usage/api'
@@ -86,9 +80,11 @@ export function UsagePage() {
       title={t('usage.title')}
       description={t('usage.description')}
       actions={
-        <Select
+        <WindowSelect
+          windows={WINDOWS}
           value={windowFilter}
-          onValueChange={(value) =>
+          placeholder='usage.window'
+          onChange={(value) =>
             navigate({
               search: (prev) => ({
                 ...prev,
@@ -97,18 +93,7 @@ export function UsagePage() {
               replace: true,
             })
           }
-        >
-          <SelectTrigger className='w-36'>
-            <SelectValue placeholder={t('usage.window')} />
-          </SelectTrigger>
-          <SelectContent>
-            {WINDOWS.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {t(item.label)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        />
       }
     >
       {summary.isPending ? (

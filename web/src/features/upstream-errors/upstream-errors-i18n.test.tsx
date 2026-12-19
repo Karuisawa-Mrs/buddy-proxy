@@ -54,7 +54,7 @@ describe('错误统计页（双语）', () => {
 
   it('中文：状态码 TAB 与表头都是中文，旧归类文案不出现', () => {
     renderView()
-    expect(screen.getByRole('tab', { name: '全部' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '全部' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: '状态码' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: '次数' })).toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: '归类' })).not.toBeInTheDocument()
@@ -64,7 +64,7 @@ describe('错误统计页（双语）', () => {
   it('英文：切到 en 之后 TAB 与表头跟着换', async () => {
     await setLang('en')
     renderView()
-    expect(screen.getByRole('tab', { name: 'All' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'All' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Status' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'First seen' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Last seen' })).toBeInTheDocument()

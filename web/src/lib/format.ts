@@ -151,12 +151,6 @@ export function formatTokenCount(
   if (abs < 1_000_000) return `${Math.trunc(n / 1000)}K`
   return `${Math.trunc(n / 1_000_000)}M`
 }
-export function formatCny(value: number | undefined | null): string {
-  if (value === undefined || value === null || !Number.isFinite(value)) {
-    return '¥0.00'
-  }
-  return `¥${value.toFixed(2)}`
-}
 
 /**
  * 钱，带币种。

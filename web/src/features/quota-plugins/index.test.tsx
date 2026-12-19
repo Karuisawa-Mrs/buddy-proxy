@@ -446,7 +446,7 @@ describe('插件列表页', () => {
       within(region).getByRole('button', { name: 'checkin-platform 签到' })
     )
     expect(
-      within(region).getByText('checkin-platform-acc-1')
+      within(region).getByText('未命名账号')
     ).toBeInTheDocument()
   })
 
