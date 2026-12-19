@@ -20,10 +20,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"agentfacade/internal/ir"
@@ -305,100 +307,97 @@ func compactRaw(b json.RawMessage) json.RawMessage {
 }
 
 // extractKeyObjects returns, in order of appearance, the raw JSON objects
-// or arrays that follow `"key":` in body. It lets tool decoders recover the
-// verbatim schema bytes (map decoding loses key order).
+// or arrays that are the value of an object member named key anywhere in
+// body. It lets tool decoders recover the verbatim schema bytes (map
+// decoding loses key order).
+//
+// The walk is syntactic (encoding/json/jsontext, the official json/v2
+// syntax package), so only real member names match: a string value that
+// merely spells out `"parameters": {...}` (a chat message quoting a schema)
+// no longer injects a bogus schema. Extracted values keep their input key
+// order and string escapes, compacted exactly like compactRaw, so callers
+// comparing schema bytes verbatim see the same shape as before.
 func extractKeyObjects(body []byte, key string) []json.RawMessage {
-	needle := []byte(strconvQuote(key))
-	var out []json.RawMessage
-	for i := 0; i+len(needle) <= len(body); {
-		j := indexOf(body[i:], needle)
-		if j < 0 {
-			break
-		}
-		j += i + len(needle)
-		// skip whitespace and ':'
-		k := j
-		for k < len(body) && (body[k] == ' ' || body[k] == '\t' || body[k] == '\n' || body[k] == '\r') {
-			k++
-		}
-		if k >= len(body) || body[k] != ':' {
-			i = j
-			continue
-		}
-		k++
-		for k < len(body) && (body[k] == ' ' || body[k] == '\t' || body[k] == '\n' || body[k] == '\r') {
-			k++
-		}
-		if k >= len(body) || (body[k] != '{' && body[k] != '[') {
-			i = j
-			continue
-		}
-		end := scanBalanced(body, k)
-		if end < 0 {
-			break
-		}
-		out = append(out, compactRaw(body[k:end]))
-		i = end
+	if len(body) == 0 {
+		return nil
 	}
+	dec := jsontext.NewDecoder(bytes.NewReader(body),
+		// Bodies reaching here already passed parseObj (encoding/json v1),
+		// which tolerates both; keep that same input domain instead of
+		// rejecting what v1 already let through.
+		jsontext.AllowDuplicateNames(true),
+		jsontext.AllowInvalidUTF8(true),
+	)
+	var out []json.RawMessage
+	collectKeyValues(dec, key, &out)
 	return out
 }
 
-func strconvQuote(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
+// collectKeyValues walks one JSON value and appends every object member
+// named key whose value is an object or array (a scalar member is not a
+// schema and is skipped).
+func collectKeyValues(dec *jsontext.Decoder, key string, out *[]json.RawMessage) {
+	switch dec.PeekKind() {
+	case jsontext.KindBeginObject:
+		if _, err := dec.ReadToken(); err != nil {
+			return
+		}
+		for dec.PeekKind() != jsontext.KindEndObject {
+			name, err := dec.ReadToken()
+			if err != nil {
+				return
+			}
+			// The name token is dead after the next Peek, so resolve it first.
+			isKey := name.Kind() == jsontext.KindString && name.String() == key
+			// A member value is reached only after its name: a container
+			// value is walked (schemas nest inside tools/function/tools…),
+			// a scalar one is not a schema.
+			switch dec.PeekKind() {
+			case jsontext.KindBeginObject, jsontext.KindBeginArray:
+				if isKey {
+					if raw, ok := readCompactValue(dec); ok {
+						*out = append(*out, raw)
+					}
+					continue
+				}
+				collectKeyValues(dec, key, out)
+			default:
+				if err := dec.SkipValue(); err != nil {
+					return
+				}
+			}
+		}
+		_, _ = dec.ReadToken() // KindEndObject
+	case jsontext.KindBeginArray:
+		if _, err := dec.ReadToken(); err != nil {
+			return
+		}
+		for dec.PeekKind() != jsontext.KindEndArray {
+			switch dec.PeekKind() {
+			case jsontext.KindBeginObject, jsontext.KindBeginArray:
+				collectKeyValues(dec, key, out)
+			default:
+				if err := dec.SkipValue(); err != nil {
+					return
+				}
+			}
+		}
+		_, _ = dec.ReadToken() // KindEndArray
+	}
 }
 
-func indexOf(b, sub []byte) int {
-	for i := 0; i+len(sub) <= len(b); i++ {
-		match := true
-		for j := range sub {
-			if b[i+j] != sub[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
+// readCompactValue reads the next container value and returns its compacted
+// bytes (the shape compactRaw produces).
+func readCompactValue(dec *jsontext.Decoder) (json.RawMessage, bool) {
+	v, err := dec.ReadValue()
+	if err != nil {
+		return nil, false
 	}
-	return -1
-}
-
-// scanBalanced returns the index just past the balanced JSON value
-// starting at body[start] ('{' or '['), respecting strings.
-func scanBalanced(body []byte, start int) int {
-	depth := 0
-	inStr := false
-	esc := false
-	for i := start; i < len(body); i++ {
-		c := body[i]
-		if inStr {
-			if esc {
-				esc = false
-				continue
-			}
-			if c == '\\' {
-				esc = true
-				continue
-			}
-			if c == '"' {
-				inStr = false
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			inStr = true
-		case '{', '[':
-			depth++
-		case '}', ']':
-			depth--
-			if depth == 0 {
-				return i + 1
-			}
-		}
+	compact := v.Clone()
+	if err := compact.Compact(); err != nil {
+		return nil, false
 	}
-	return -1
+	return json.RawMessage(compact), true
 }
 
 // fixSchemaBytes replaces each function tool's Schema with the next
@@ -472,12 +471,7 @@ func marshalBody(v any) ([]byte, error) {
 }
 
 func sortedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return slices.Sorted(maps.Keys(m))
 }
 
 // collectUnknownRaw stores top-level fields not in known into
@@ -502,11 +496,7 @@ func mergeRawInto(dst map[string]any, req *ir.Request, to string, diags *[]ir.Co
 		return
 	}
 	prefix := to + "."
-	keys := make([]string, 0, len(req.Raw))
-	for k := range req.Raw {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(req.Raw))
 	for _, k := range keys {
 		raw := req.Raw[k]
 		if strings.HasPrefix(k, prefix) {

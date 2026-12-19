@@ -28,10 +28,8 @@ package admin
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +37,7 @@ import (
 
 	adminv1 "agentfacade/gen/agentfacade/admin/v1"
 	"agentfacade/gen/agentfacade/admin/v1/v1connect"
+	"agentfacade/internal/httpauth"
 	"agentfacade/internal/pluginrt"
 	"agentfacade/internal/store"
 	"agentfacade/internal/upstreamfailures"
@@ -149,20 +148,13 @@ func authInterceptor(expected string) connect.Interceptor {
 	})
 }
 
-// validAdminToken mirrors TS checkAdminToken (lib/admin/token.ts): the raw
-// Authorization value, trimmed; a leading "Bearer" (case-insensitive) plus
-// any following spaces is dropped when present, so both "Bearer <token>"
-// and the bare token pass; the comparison is constant-time and false for an
-// empty given token or an empty expected one (fail-closed, see Server.Token).
+// validAdminToken is the panel token check on the Connect interceptor: the
+// one shared rule lives in internal/httpauth (the /admin/_probe entry in
+// internal/httpapi uses the same function), so a token spelling accepted at
+// one admin surface is accepted at the other — "Bearer <token>" in any case
+// or the bare token, never an empty expected token.
 func validAdminToken(raw, expected string) bool {
-	raw = strings.TrimSpace(raw)
-	if len(raw) >= len("Bearer") && strings.EqualFold(raw[:len("Bearer")], "Bearer") {
-		raw = strings.TrimSpace(raw[len("Bearer"):])
-	}
-	if raw == "" || expected == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(raw), []byte(expected)) == 1
+	return httpauth.BearerMatches(raw, expected)
 }
 
 // service adapts Server to the generated AdminServiceHandler. The

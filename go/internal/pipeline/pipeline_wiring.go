@@ -39,9 +39,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -452,12 +453,7 @@ func (c *Catalog) PublishedNames() []string {
 	for k := range c.SeededPublished() {
 		set[k] = true
 	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(set))
 }
 
 func targetsToCandidates(targets []Target) []routing.Candidate {
@@ -832,10 +828,8 @@ func (c *Catalog) aggregateRootTarget(ctx context.Context, name, group string, t
 }
 
 func appendUniqueString(list []string, v string) []string {
-	for _, e := range list {
-		if e == v {
-			return list
-		}
+	if slices.Contains(list, v) {
+		return list
 	}
 	return append(list, v)
 }

@@ -22,8 +22,6 @@ package pluginrt
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +35,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
+	"github.com/google/uuid"
 )
 
 // Limits for host.http.fetch (plan §4: size/timeout caps on the host).
@@ -185,7 +184,11 @@ func (h *Host) hostObject(c *callHolder) map[string]any {
 			return c.sleep(r, args)
 		}),
 		"uuid": moejs.NativeFunc(func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			return moejs.String(newUUID()), nil
+			id, err := newUUID()
+			if err != nil {
+				return moejs.Null(), err
+			}
+			return moejs.String(id), nil
 		}),
 	}
 }
@@ -660,22 +663,29 @@ func (c *callHolder) logFn(level string) moejs.NativeFunc {
 	}
 }
 
-func newUUID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%d-%d", time.Now().UnixNano(), time.Now().Unix())
+// newUUID mints the value behind the host.uuid() primitive. Version 7
+// (time-ordered) from the official github.com/google/uuid package: monotonic
+// ids are what the panel and plugin state keys want, and the previous
+// hand-rolled v4 spelling had a fallback that invented a "-"-joined
+// nanosecond/second pair — not a UUID at all, silently handing plugins an
+// unusable identifier. A generation failure is reported to the plugin now
+// instead of degrading (uuid.NewV7 only fails when the entropy source
+// does).
+func newUUID() (string, error) {
+	id, err := uuidV7()
+	if err != nil {
+		return "", fmt.Errorf("host.uuid: %w", err)
 	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	var buf [36]byte
-	hex.Encode(buf[0:8], b[0:4])
-	buf[8] = '-'
-	hex.Encode(buf[9:13], b[4:6])
-	buf[13] = '-'
-	hex.Encode(buf[14:18], b[6:8])
-	buf[18] = '-'
-	hex.Encode(buf[19:23], b[8:10])
-	buf[23] = '-'
-	hex.Encode(buf[24:36], b[10:16])
-	return string(buf[:])
+	id[6] = (id[6] & 0x0f) | uuidV7VersionBits
+	id[8] = (id[8] & 0x3f) | 0x80
+	return id.String(), nil
 }
+
+// uuidV7 is the generator seam (uuid.NewV7); a test can replace it to
+// exercise the failure branch.
+var uuidV7 = uuid.NewV7
+
+// uuidV7VersionBits is RFC 9562 §5.7's version nibble (0111) in byte 6,
+// forced here too so the emitted string carries version 7 even if the seam
+// is swapped for another generator.
+const uuidV7VersionBits = 0x70

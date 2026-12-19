@@ -180,26 +180,17 @@ func pluginOwnsPlatformID(lister PluginLister, id string) bool {
 	return false
 }
 
-func sameStringList(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
+// sameStringList is the plugin_ids comparison (order matters): the shared
+// slices.Equal, kept as a name because the reconcile paths and their tests
+// read it.
+func sameStringList(a, b []string) bool { return slices.Equal(a, b) }
 
 // claimIfMissing appends pid to the row's plugin_ids when absent
 // (ClaimPlatformPlugin is already idempotent; the pre-check just skips
 // the redundant write on the common no-op path).
 func claimIfMissing(ctx context.Context, st pluginStore, row store.PlatformRow, pid string) error {
-	for _, id := range row.PluginIDs {
-		if id == pid {
-			return nil
-		}
+	if slices.Contains(row.PluginIDs, pid) {
+		return nil
 	}
 	if err := st.ClaimPlatformPlugin(ctx, row.ID, pid); err != nil {
 		return fmt.Errorf("admin: match platform %s plugin %s: %w", row.ID, pid, err)

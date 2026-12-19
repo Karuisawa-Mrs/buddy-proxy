@@ -28,9 +28,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"sync"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	adminv1 "agentfacade/gen/agentfacade/admin/v1"
 	"agentfacade/internal/pluginrt"
@@ -233,8 +235,12 @@ func (s *service) refreshQuotaRows(
 		return partial, nil
 	}
 	scopeRows := make([]healthScopeRow, 0, len(rows))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, quotaProbeConcurrency)
+	// Probes run concurrently up to quotaProbeConcurrency: errgroup's
+	// SetLimit blocks Go once the cap is reached, the same bound the old
+	// buffered-channel semaphore gave. A task never returns an error — its
+	// own recover folds a panic into missed — so Wait only joins the batch.
+	var g errgroup.Group
+	g.SetLimit(quotaProbeConcurrency)
 	for _, row := range rows {
 		row := row
 		platform, ok := platformRows[row.Platform]
@@ -245,28 +251,25 @@ func (s *service) refreshQuotaRows(
 		if isVendorHealthKind(kind) {
 			if healthPlugin := findVendorHealthPlugin(lister, row, kind); healthPlugin != "" {
 				scopeRows = append(scopeRows, healthScopeRow{kind: kind, accountID: row.ID})
-				wg.Add(1)
-				sem <- struct{}{}
-				go func(row store.ProviderRow, platform store.PlatformRow, kind, pluginID string) {
-					defer wg.Done()
-					defer func() { <-sem }()
+				g.Go(func() error {
 					defer func() {
 						if r := recover(); r != nil {
 							partial.markMissed(row.ID)
 							slog.Warn("vendor health probe panicked; account skipped", "account", row.ID, "kind", kind, "panic", fmt.Sprint(r))
 						}
 					}()
-					value, err := callVendorHealth(ctx, caller, pluginID, row, platform)
+					value, err := callVendorHealth(ctx, caller, healthPlugin, row, platform)
 					if err != nil {
 						partial.markMissed(row.ID)
 						slog.Warn("vendor health probe failed; account skipped", "account", row.ID, "kind", kind, "error", err.Error())
-						return
+						return nil
 					}
 					derived := quotaProbeFromHealth(kind, value, platform.Region)
 					if !partial.recordHealthRow(kind, row.ID, value, derived) {
 						partial.markMissed(row.ID)
 					}
-				}(row, platform, kind, healthPlugin)
+					return nil
+				})
 				continue
 			}
 		}
@@ -276,11 +279,7 @@ func (s *service) refreshQuotaRows(
 			accountID:    row.ID,
 			pluginBucket: pluginBucket,
 		})
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
+		g.Go(func() error {
 			defer func() {
 				if r := recover(); r != nil {
 					partial.markMissed(row.ID)
@@ -289,7 +288,7 @@ func (s *service) refreshQuotaRows(
 			}()
 			pluginID, matched, out := s.probeAccountQuota(ctx, caller, lister, row, platform)
 			if !matched {
-				return
+				return nil
 			}
 			bucket := kind
 			if pluginBucket {
@@ -298,9 +297,10 @@ func (s *service) refreshQuotaRows(
 			if out == nil || !partial.recordQuota(pluginBucket, bucket, row.ID, out) {
 				partial.markMissed(row.ID)
 			}
-		}()
+			return nil
+		})
 	}
-	wg.Wait()
+	_ = g.Wait() // tasks answer nil; a probe failure is already folded into missed
 	return partial, scopeRows
 }
 

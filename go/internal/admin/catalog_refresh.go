@@ -28,10 +28,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"agentfacade/internal/pipeline"
 	"agentfacade/internal/store"
@@ -47,18 +50,20 @@ const openPlatformCatalogTTL = 30 * time.Minute
 const catalogFailureBackoff = 5 * time.Minute
 
 // catalogPullState is the process-local catalogue pull state (TS
-// inFlight + catalogState): one in-flight round per platform, each
+// inFlight + catalogState): one round per platform (singleflight), each
 // platform's last attempt moment and whether it failed.
 type catalogPullState struct {
-	mu       sync.Mutex
-	inflight map[string]chan struct{}
+	mu sync.Mutex
+	// sf is the per-platform single flight: a caller arriving while a pull
+	// is in flight joins it (TS inFlight: 点两下不发两份) and is told the
+	// round was already asked (see pullPlatformCatalog's joiner answer).
+	sf       singleflight.Group
 	attempts map[string]time.Time
 	failed   map[string]bool
 }
 
 func newCatalogPullState() *catalogPullState {
 	return &catalogPullState{
-		inflight: map[string]chan struct{}{},
 		attempts: map[string]time.Time{},
 		failed:   map[string]bool{},
 	}
@@ -82,77 +87,99 @@ type catalogOutcome struct {
 	message string
 }
 
-// pullPlatformCatalog pulls one platform's catalogue once, writes it
-// back, and re-seeds the Published map (TS refreshOpenPlatformCatalog
-// → runRefresh → syncPlatformModels). force pierces the failure
-// backoff; single-flight still applies either way. It never errors:
-// every failure is folded into the outcome (and a WARN log for the
-// automatic faces).
+// catalogNotAskedAgain is the answer a caller gets when it did not lead the
+// pull: a round for this platform is already in flight (it joined that one),
+// or the last attempt failed inside the backoff window (TS
+// 「刚刚查询过上游，暂不重复查询」).
+const catalogNotAskedAgain = "刚刚查询过上游，暂不重复查询"
+
+// pullPlatformCatalog pulls one platform's catalogue once, writes it back,
+// and re-seeds the Published map (TS refreshOpenPlatformCatalog → runRefresh
+// → syncPlatformModels). force pierces the failure backoff; the single flight
+// still applies either way. It never errors: every failure is folded into the
+// outcome (and a WARN log for the automatic faces).
 func (s *service) pullPlatformCatalog(ctx context.Context, st platformStore, row store.PlatformRow, force bool) catalogOutcome {
 	stg := s.catalogPullOf()
 	id := row.ID
 
 	stg.mu.Lock()
-	if ch, ok := stg.inflight[id]; ok {
-		stg.mu.Unlock()
-		<-ch // 跟着在飞的那一轮走（TS inFlight：点两下不发两份）
-		return catalogOutcome{ok: false, message: "刚刚查询过上游，暂不重复查询"}
-	}
 	if !force {
 		if at, seen := stg.attempts[id]; seen && stg.failed[id] && time.Since(at) < catalogFailureBackoff {
 			stg.mu.Unlock()
-			return catalogOutcome{ok: false, message: "刚刚查询过上游，暂不重复查询"}
+			return catalogOutcome{ok: false, message: catalogNotAskedAgain}
 		}
 	}
-	ch := make(chan struct{})
-	stg.inflight[id] = ch
-	stg.attempts[id] = time.Now()
 	stg.mu.Unlock()
 
-	out := func() catalogOutcome {
-		defer func() {
-			stg.mu.Lock()
-			delete(stg.inflight, id)
-			stg.mu.Unlock()
-			close(ch)
-		}()
-		ids, traits, msg, ok := s.fetchPlatformModels(ctx, st, row)
-		if !ok {
-			stg.mu.Lock()
-			stg.failed[id] = true
-			stg.mu.Unlock()
-			return catalogOutcome{ok: false, message: msg}
-		}
-		if len(ids) == 0 {
-			// 空目录不盖掉能用的那份（TS fetchOpenPlatformModels 空清单当拉不到）。
-			stg.mu.Lock()
-			stg.failed[id] = true
-			stg.mu.Unlock()
-			return catalogOutcome{ok: false, message: "无法获取模型目录"}
-		}
-		cur := parsePlatformModels(row.Models)
-		merged := mergeModelTraits(cur.Traits, ids, traits)
-		now := time.Now()
-		next := platformModelsJSON{Items: ids, Traits: merged, FetchedAt: now.UnixMilli()}
-		raw, _ := json.Marshal(next)
-		updatedAt := now
-		if sameModelList(cur.Items, ids) && sameTraits(merged, cur.Traits) {
-			updatedAt = row.UpdatedAt // 目录没变：updated_at 不动（手动面的原语义）
-		}
-		if err := st.UpdatePlatformModels(ctx, id, string(raw), updatedAt); err != nil {
-			stg.mu.Lock()
-			stg.failed[id] = true
-			stg.mu.Unlock()
-			slog.Warn("[OPEN-PLATFORM] 模型目录没写回", "platform", id, "error", err.Error())
-			return catalogOutcome{ok: false, message: fmt.Sprintf("模型目录没写回：%s", err.Error())}
-		}
+	// One round per platform: a caller arriving while a pull is in flight
+	// waits for that round instead of asking upstream twice. The caller
+	// whose closure actually ran is this round's leader and answers with
+	// the round's own outcome; a joiner keeps the historical "not asked
+	// again" answer the sweep logs. (Result.Shared marks every caller once a
+	// duplicate joined, the leader included, so it cannot tell them apart.)
+	var led bool
+	res := <-stg.sf.DoChan(id, func() (any, error) {
+		led = true
 		stg.mu.Lock()
-		stg.failed[id] = false
+		stg.attempts[id] = time.Now()
 		stg.mu.Unlock()
-		s.reseedCatalog(ctx, st)
-		return catalogOutcome{ok: true, message: fmt.Sprintf("已获取 %d 个模型", len(ids))}
-	}()
+		return s.pullCatalogRound(ctx, st, row), nil
+	})
+	if !led {
+		return catalogOutcome{ok: false, message: catalogNotAskedAgain}
+	}
+	out, _ := res.Val.(catalogOutcome)
 	return out
+}
+
+// pullCatalogRound is one platform's pull, run by the single flight's leader
+// only. A panic (store/plugin/JSON — anything outside the folded error paths)
+// is contained here and reported as a failed round, so neither the leader nor
+// the joiners see it escape: the round as a whole never throws.
+func (s *service) pullCatalogRound(ctx context.Context, st platformStore, row store.PlatformRow) (out catalogOutcome) {
+	stg := s.catalogPullOf()
+	id := row.ID
+	markFailed := func() {
+		stg.mu.Lock()
+		stg.failed[id] = true
+		stg.mu.Unlock()
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			markFailed()
+			slog.Warn("[OPEN-PLATFORM] 模型目录拉取异常", "platform", id, "panic", fmt.Sprint(r))
+			out = catalogOutcome{ok: false, message: fmt.Sprintf("模型目录拉取异常：%v", r)}
+		}
+	}()
+	ids, traits, msg, ok := s.fetchPlatformModels(ctx, st, row)
+	if !ok {
+		markFailed()
+		return catalogOutcome{ok: false, message: msg}
+	}
+	if len(ids) == 0 {
+		// 空目录不盖掉能用的那份（TS fetchOpenPlatformModels 空清单当拉不到）。
+		markFailed()
+		return catalogOutcome{ok: false, message: "无法获取模型目录"}
+	}
+	cur := parsePlatformModels(row.Models)
+	merged := mergeModelTraits(cur.Traits, ids, traits)
+	now := time.Now()
+	next := platformModelsJSON{Items: ids, Traits: merged, FetchedAt: now.UnixMilli()}
+	raw, _ := json.Marshal(next)
+	updatedAt := now
+	if slices.Equal(cur.Items, ids) && sameTraits(merged, cur.Traits) {
+		updatedAt = row.UpdatedAt // 目录没变：updated_at 不动（手动面的原语义）
+	}
+	if err := st.UpdatePlatformModels(ctx, id, string(raw), updatedAt); err != nil {
+		markFailed()
+		slog.Warn("[OPEN-PLATFORM] 模型目录没写回", "platform", id, "error", err.Error())
+		return catalogOutcome{ok: false, message: fmt.Sprintf("模型目录没写回：%s", err.Error())}
+	}
+	stg.mu.Lock()
+	stg.failed[id] = false
+	stg.mu.Unlock()
+	s.reseedCatalog(ctx, st)
+	return catalogOutcome{ok: true, message: fmt.Sprintf("已获取 %d 个模型", len(ids))}
 }
 
 // catalogStaleOf is TS openPlatformCatalogStale: now - fetchedAt >= TTL.

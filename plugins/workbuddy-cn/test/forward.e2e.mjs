@@ -113,11 +113,11 @@ test("forward: success sends WorkBuddy chat request and returns upstream status"
         assert.match(header(req, "x-conversation-request-id"), /^[0-9a-f]{32}$/);
         assert.match(
           header(req, "x-conversation-message-id"),
-          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+          /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
         );
         assert.match(
           header(req, "x-request-id"),
-          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+          /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
         );
         assert.match(header(req, "traceparent"), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
         assert.match(header(req, "b3"), /^[0-9a-f]{32}-[0-9a-f]{16}-1-[0-9a-f]{16}$/);

@@ -1,6 +1,7 @@
 package dialect
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -966,85 +967,40 @@ func (c geminiCodec) EncodeStream(w io.Writer, next func() (ir.Event, bool)) err
 	return err
 }
 
-// lineReader is a minimal bufio-based line splitter (avoids importing bufio
+// lineReader splits a newline-delimited stream into lines with a plain
+// bufio.Reader: ReadString('\n') hands back each line as it arrives, and
+// after the reader's error (io.EOF or a hard one) the buffered tail is
+// returned as the last line instead of dropping it — a reader may hand
+// the whole remaining body over in one (n>0, io.EOF) call (an http body
+// with an exact Content-Length does exactly that), and the tail must not
+// merge into one line (that merge broke parseObj and yielded zero events).
+// Trailing '\r' (CRLF line endings) is trimmed like before.
 type lineReader struct {
-	r   io.Reader
-	buf []byte
-	// lines holds complete lines split out of buf at reader EOF (a
-	// reader may hand the whole remaining body over in one (n>0,
-	// io.EOF) call — see next), drained by later next() calls.
-	lines []string
-	// eof is set once the reader returned an error: buf/lines are
-	// drained exactly once, then next() answers ("", false) without
-	// re-reading (a re-read could block on a live connection).
-	eof bool
+	r *bufio.Reader
+	// done is set once the reader reported its end/error: no further
+	// reads happen (a re-read could block on a live connection).
+	done bool
 }
 
-func newLineReader(r io.Reader) *lineReader { return &lineReader{r: r} }
+func newLineReader(r io.Reader) *lineReader { return &lineReader{r: bufio.NewReader(r)} }
 
 func (l *lineReader) next() (string, bool) {
-	if len(l.lines) > 0 {
-		line := l.lines[0]
-		l.lines = l.lines[1:]
-		return line, true
-	}
-	if l.eof {
+	if l.done {
 		return "", false
 	}
-	chunk := make([]byte, 4096)
-	for {
-		if i := indexByte(l.buf, '\n'); i >= 0 {
-			line := string(l.buf[:i])
-			l.buf = l.buf[i+1:]
-			return strings.TrimRight(line, "\r"), true
-		}
-		n, err := l.r.Read(chunk)
-		if n > 0 {
-			l.buf = append(l.buf, chunk[:n]...)
-		}
-		if err != nil {
-			l.eof = true
-			// Split whatever is left exactly like the in-loop branch:
-			// every '\n' ends a line, a tail without '\n' is the final
-			// line. A reader can return (n>0, io.EOF) in ONE call (an
-			// http body with an exact Content-Length does exactly
-			// this) — the whole body then lands in buf at once and
-			// must be split here, not returned as one merged line
-			// (that merge broke parseObj and yielded zero events).
-			l.splitEOF()
-			if len(l.lines) > 0 {
-				line := l.lines[0]
-				l.lines = l.lines[1:]
-				return line, true
-			}
+	line, err := l.r.ReadString('\n')
+	if err != nil {
+		l.done = true
+		if line == "" {
 			return "", false
 		}
 	}
+	return trimLineEnd(line), true
 }
 
-// splitEOF drains l.buf into complete lines at reader EOF: every '\n'
-// terminates a line (trailing '\r' trimmed, same as the in-loop split);
-// a trailing chunk without '\n' is the last line.
-func (l *lineReader) splitEOF() {
-	for {
-		i := indexByte(l.buf, '\n')
-		if i < 0 {
-			break
-		}
-		l.lines = append(l.lines, strings.TrimRight(string(l.buf[:i]), "\r"))
-		l.buf = l.buf[i+1:]
-	}
-	if len(l.buf) > 0 {
-		l.lines = append(l.lines, strings.TrimRight(string(l.buf), "\r\n"))
-		l.buf = nil
-	}
-}
-
-func indexByte(b []byte, c byte) int {
-	for i, x := range b {
-		if x == c {
-			return i
-		}
-	}
-	return -1
+// trimLineEnd trims the line terminator and any CRLF spelling of it: a line
+// split on '\n' loses that byte plus an optional preceding '\r'; a tail read
+// at EOF may carry a run of them.
+func trimLineEnd(line string) string {
+	return strings.TrimRight(line, "\r\n")
 }

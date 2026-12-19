@@ -23,6 +23,7 @@ import (
 	"errors"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,11 +75,10 @@ func windowSinceMs(window string) int64 {
 		span = 30 * day
 	default:
 		if m := windowSuffixRe.FindStringSubmatch(key); m != nil {
-			var n int64
-			// m[1] is digits only (regex), parse manually.
-			for _, c := range m[1] {
-				n = n*10 + int64(c-'0')
-			}
+			// m[1] is digits only (regex); an overflowing span parses to 0
+			// and falls through to the unbounded answer, like the manual
+			// digit loop did.
+			n, _ := strconv.ParseInt(m[1], 10, 64)
 			switch m[2] {
 			case "h":
 				span = n * hour
