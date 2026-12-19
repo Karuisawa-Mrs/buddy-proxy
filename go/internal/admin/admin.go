@@ -307,10 +307,12 @@ func (s *service) ListUpstreams(
 		}
 	}
 	for _, up := range out.Upstreams {
+		if bst != nil {
+			// 插件注册的平台（qoder-cn / workbuddy 等）同样有额度快照：额度面按
+			// 账号的 quotaProbe 写入 cache，这里统一合并成平台行摘要。
+			up.Quota = s.platformQuotaOf(ctx, bst, up.Id, accountsByPlatform[up.Id])
+		}
 		if !s.isPluginKind(up.Kind) {
-			if bst != nil {
-				up.Quota = s.platformQuotaOf(ctx, bst, up.Id, accountsByPlatform[up.Id])
-			}
 			if q, ok := matchedQuotaPlugin(s.deps.Plugins, up.BaseUrl); ok {
 				up.QuotaPluginId = q.ID
 				up.QuotaPluginLabel = q.Label
