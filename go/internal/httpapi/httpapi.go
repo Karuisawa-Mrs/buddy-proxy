@@ -204,8 +204,12 @@ type Server struct {
 	// and aggregate_usage counters for aggregate published-model traffic
 	// (TS router/handle/usage.ts + catalog/aggregate.ts). Nil = accounting
 	// skipped (minimal wirings/tests keep serving).
-	Usage      UsageRecorder
-	AdminToken string
+	Usage UsageRecorder
+	// ResponseSessions persists Responses previous_response_id sessions
+	// (phase 1: upstream response id → platform/account/dialect). Optional;
+	// nil falls back to Store when it satisfies ResponseSessionStore.
+	ResponseSessions ResponseSessionStore
+	AdminToken       string
 	// PanelDist, when non-empty, is the built panel directory (web/dist)
 	// served under /admin/ — the TS staticMiddleware face. Empty → no
 	// panel routes at all: /admin/* falls to the 404 catch-all, exactly
@@ -1402,6 +1406,7 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 			var diags []ir.ConversionDiagnostic
 			var ferr error
 			lastPlatform := ""
+			var sessionTarget pipeline.Target
 			if hasRouting {
 				_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 					t := s.targetOf(c)
@@ -1445,6 +1450,7 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 						if err != nil {
 							return pipeline.TagFailure(err)
 						}
+						sessionTarget = at
 						return nil
 					}
 					var aerr error
@@ -1465,6 +1471,7 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 				aStart := time.Now()
 				var fstatus int
 				fstatus, events, diags, ferr = pipe.Forward(ctx, clientDialect, body, up)
+				sessionTarget = staticSessionTarget(up)
 				s.recordAttempt(ctx, meta, staticUsageTarget(up), aStart, statusOrOK(fstatus, ferr), ferr, tokensOfEventsFor(events, isAnthropicDialect(up.Dialect)))
 				noteOutcome(up.PlatformID, ferr)
 			}
@@ -1484,6 +1491,7 @@ func (s *Server) forwardOpt(clientDialect dialect.Dialect, opt forwardOpt) http.
 				writeErr(w, http.StatusBadGateway, "api_error", "encode response: "+err.Error())
 				return
 			}
+			s.recordResponseSession(clientDialect, up, sessionTarget, body, responseIDFromEvents(events), len(events))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(out)
@@ -1505,6 +1513,11 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 	go func() {
 		var ferr error
 		lastPlatform := ""
+		var (
+			sessionTarget pipeline.Target
+			sessionRespID string
+			sessionEvents int
+		)
 		if hasRouting {
 			_, ferr = routing.Select(cands, sel, func(c routing.Candidate) (struct{}, error) {
 				t := s.targetOf(c)
@@ -1527,8 +1540,14 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 					}
 					tokens = tokenTotals{anthropic: anthropicUsage(at.PluginID, at.PlatformKind, at.Dialect)}
 					var kerrs []ir.Event
+					attemptRespID := ""
+					attemptEvents := 0
 					runCtx := pipeline.WithTarget(ctx, at)
 					sink := func(ev ir.Event) error {
+						attemptEvents++
+						if ev.Kind == ir.KStart && attemptRespID == "" && ev.MsgID != "" {
+							attemptRespID = ev.MsgID
+						}
 						tokens.observe(ev)
 						if ev.Kind == ir.KError {
 							kerrs = append(kerrs, ev)
@@ -1552,6 +1571,9 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 						if err != nil {
 							return pipeline.TagFailure(err)
 						}
+						sessionTarget = at
+						sessionRespID = attemptRespID
+						sessionEvents = attemptEvents
 						return nil
 					}
 					_, dg, err := pipe.ForwardStream(runCtx, clientDialect, body, at.Upstream(up), sink)
@@ -1559,6 +1581,9 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 					if err != nil {
 						return pipeline.TagFailure(err)
 					}
+					sessionTarget = at
+					sessionRespID = attemptRespID
+					sessionEvents = attemptEvents
 					return nil
 				}
 				var aerr error
@@ -1578,7 +1603,12 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			tokens := tokenTotals{anthropic: isAnthropicDialect(up.Dialect)}
 			aStart := time.Now()
 			var kerrs []ir.Event
+			sessionTarget = staticSessionTarget(up)
 			fstatus, diags, err := pipe.ForwardStream(ctx, clientDialect, body, up, func(ev ir.Event) error {
+				sessionEvents++
+				if ev.Kind == ir.KStart && sessionRespID == "" && ev.MsgID != "" {
+					sessionRespID = ev.MsgID
+				}
 				tokens.observe(ev)
 				if ev.Kind == ir.KError {
 					kerrs = append(kerrs, ev)
@@ -1603,6 +1633,9 @@ func (s *Server) forwardStream(w http.ResponseWriter, r *http.Request, clientDia
 			noteOutcome(lastPlatform, ferr)
 		} else {
 			noteOutcome(up.PlatformID, ferr)
+		}
+		if ferr == nil {
+			s.recordResponseSession(clientDialect, up, sessionTarget, body, sessionRespID, sessionEvents)
 		}
 		errCh <- ferr // buffered: never blocks even if the handler left early
 		close(events)

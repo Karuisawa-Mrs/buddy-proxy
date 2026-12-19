@@ -1024,6 +1024,7 @@ func (s *Store) RenamePlatform(ctx context.Context, oldID string, r PlatformRow)
 		"UPDATE platform_model_override SET platform_id = ? WHERE platform_id = ?",
 		"UPDATE session_map SET upstream = ? WHERE upstream = ?",
 		"UPDATE platform_pin SET platform = ? WHERE platform = ?",
+		"UPDATE response_session SET platform_id = ? WHERE platform_id = ?",
 		"UPDATE aggregate_target SET group_name = ? WHERE group_name = ?",
 		"UPDATE aggregate_usage SET group_name = ? WHERE group_name = ?",
 	}
@@ -1608,6 +1609,108 @@ func (s *Store) DeleteOverridesByPlatform(ctx context.Context, platformID string
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("store: delete overrides of %q: %w", platformID, err)
+	}
+	return int(n), nil
+}
+
+// ── Responses 续写会话（response_session，previous_response_id 第一阶段） ──
+
+// ResponseSessionRow mirrors one response_session row: one upstream Responses
+// response id, the previous_response_id it continues, the target that produced
+// it (platform/account/dialect) and the reserved history column (empty this
+// phase; later phases store Responses item JSON). Times are persisted as Unix
+// milliseconds.
+type ResponseSessionRow struct {
+	ResponseID         string
+	PreviousResponseID string
+	PlatformID         string
+	AccountID          string
+	Dialect            string
+	History            string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+// UpsertResponseSession inserts or updates one response_session row. A zero
+// CreatedAt/UpdatedAt falls back to now; on conflict the original created_at
+// stays and updated_at moves with the write.
+func (s *Store) UpsertResponseSession(ctx context.Context, r ResponseSessionRow) error {
+	now := time.Now()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	updated := r.UpdatedAt
+	if updated.IsZero() {
+		updated = now
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO response_session (
+			response_id, previous_response_id, platform_id, account_id,
+			dialect, history, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(response_id) DO UPDATE SET
+			previous_response_id = excluded.previous_response_id,
+			platform_id = excluded.platform_id,
+			account_id = excluded.account_id,
+			dialect = excluded.dialect,
+			history = excluded.history,
+			updated_at = excluded.updated_at`,
+		r.ResponseID, r.PreviousResponseID, r.PlatformID, r.AccountID,
+		r.Dialect, r.History, r.CreatedAt.UnixMilli(), updated.UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: upsert response_session %q: %w", r.ResponseID, err)
+	}
+	return nil
+}
+
+// GetResponseSession reads one response_session row by response id; missing
+// yields (zero, false, nil).
+func (s *Store) GetResponseSession(ctx context.Context, id string) (ResponseSessionRow, bool, error) {
+	var r ResponseSessionRow
+	var created, updated int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT response_id, previous_response_id, platform_id, account_id,
+		       dialect, history, created_at, updated_at
+		FROM response_session WHERE response_id = ?`, id).Scan(
+		&r.ResponseID, &r.PreviousResponseID, &r.PlatformID, &r.AccountID,
+		&r.Dialect, &r.History, &created, &updated)
+	if err == sql.ErrNoRows {
+		return ResponseSessionRow{}, false, nil
+	}
+	if err != nil {
+		return ResponseSessionRow{}, false, fmt.Errorf("store: get response_session %q: %w", id, err)
+	}
+	r.CreatedAt = time.UnixMilli(created).UTC()
+	r.UpdatedAt = time.UnixMilli(updated).UTC()
+	return r, true, nil
+}
+
+// DeleteResponseSessionsByAccount removes every response_session row produced
+// by one account; returns rows removed.
+func (s *Store) DeleteResponseSessionsByAccount(ctx context.Context, accountID string) (int, error) {
+	res, err := s.db.ExecContext(ctx,
+		"DELETE FROM response_session WHERE account_id = ?", accountID)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete response_session of account %q: %w", accountID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete response_session of account %q: %w", accountID, err)
+	}
+	return int(n), nil
+}
+
+// DeleteResponseSessionsByPlatform removes every response_session row produced
+// by one platform; returns rows removed.
+func (s *Store) DeleteResponseSessionsByPlatform(ctx context.Context, platformID string) (int, error) {
+	res, err := s.db.ExecContext(ctx,
+		"DELETE FROM response_session WHERE platform_id = ?", platformID)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete response_session of platform %q: %w", platformID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete response_session of platform %q: %w", platformID, err)
 	}
 	return int(n), nil
 }

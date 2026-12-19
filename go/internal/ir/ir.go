@@ -139,8 +139,11 @@ type Request struct {
 	WebAccess json.RawMessage // Responses external_web_access verbatim (cached/live), used when standing in for the search
 	Advisor   string          // model name from a Messages advisor declaration ("" = none)
 	// Response face
-	Include []string        // Responses include (reasoning.encrypted_content etc.), echoed per dialect
-	Text    json.RawMessage // Responses text (verbosity/format); stores verbatim when format is already read into structured fields
+	// Conversation continuation face (Responses previous_response_id / store)
+	PreviousResponseID string          // Responses previous_response_id ("" = none), passed through to a Responses upstream
+	Store              *bool           // Responses store (nil = omitted; session persistence switch)
+	Include            []string        // Responses include (reasoning.encrypted_content etc.), echoed per dialect
+	Text               json.RawMessage // Responses text (verbosity/format); stores verbatim when format is already read into structured fields
 	// Dialect-private bypass: carried verbatim, echoed back only by the same
 	// dialect's builder (magpie discipline). Key = owning-dialect prefix,
 	// e.g. "responses.client_metadata", "anthropic.metadata",

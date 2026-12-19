@@ -171,3 +171,19 @@ CREATE TABLE IF NOT EXISTS plugin (
   manifest   TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL
 );
+
+-- Responses previous_response_id 会话记录（第一阶段）：一行一个上游返回的
+-- response id，记下产生它的 target（platform/account/dialect）与上一轮 id。
+-- history 留给后续阶段保存 Responses item JSON（本阶段恒为空串）。
+CREATE TABLE IF NOT EXISTS response_session (
+  response_id          TEXT PRIMARY KEY,
+  previous_response_id TEXT NOT NULL DEFAULT '',
+  platform_id          TEXT NOT NULL DEFAULT '',
+  account_id           TEXT NOT NULL DEFAULT '',
+  dialect              TEXT NOT NULL DEFAULT '',
+  history              TEXT NOT NULL DEFAULT '',
+  created_at           INTEGER NOT NULL,
+  updated_at           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS response_session_account ON response_session (account_id);
+CREATE INDEX IF NOT EXISTS response_session_platform ON response_session (platform_id);

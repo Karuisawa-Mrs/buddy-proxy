@@ -47,6 +47,12 @@ func seedRenamePlatform(t *testing.T, s *Store, id string) time.Time {
 	if err := s.SetPin(ctx, id, "acct-"+id); err != nil {
 		t.Fatalf("SetPin: %v", err)
 	}
+	if err := s.UpsertResponseSession(ctx, ResponseSessionRow{
+		ResponseID: "resp-" + id, PreviousResponseID: "resp-prev",
+		PlatformID: id, AccountID: "acct-" + id, Dialect: "responses",
+	}); err != nil {
+		t.Fatalf("UpsertResponseSession: %v", err)
+	}
 	if err := s.SaveAggregateModel(ctx, AggregateModelRow{
 		ID: "agg-1", DisplayName: "Agg", Enabled: true, Strategy: "single",
 		Targets: []AggregateTargetRow{
@@ -135,6 +141,10 @@ func TestRenamePlatformCascades(t *testing.T) {
 	}
 	if pins["plat-new"] != "acct-plat-old" {
 		t.Fatalf("platform_pin 未迁到新 id: %v", pins)
+	}
+	sessionRow, foundSession, err := s.GetResponseSession(ctx, "resp-plat-old")
+	if err != nil || !foundSession || sessionRow.PlatformID != "plat-new" {
+		t.Fatalf("response_session.platform_id 应迁到新 id: row=%+v found=%v err=%v", sessionRow, foundSession, err)
 	}
 	aggregates, err := s.ListAggregateModels(ctx)
 	if err != nil || len(aggregates) != 1 || len(aggregates[0].Targets) != 1 ||

@@ -72,6 +72,8 @@ func (c responsesCodec) DecodeRequest(body []byte) (*ir.Request, []ir.Conversion
 		req.Stop = decodeStop(m["stop_sequences"])
 	}
 	req.Stream = boolField(m, "stream")
+	req.PreviousResponseID = strField(m, "previous_response_id")
+	req.Store = boolPtrField(m, "store")
 	decodeReasoningFace(m, req)
 	if hasField(m, "include") {
 		req.Include = stringArr(m["include"])
@@ -646,6 +648,12 @@ func (c responsesCodec) EncodeRequest(req *ir.Request) ([]byte, []ir.ConversionD
 	}
 	if req.ToolChoice.Parallel != nil {
 		out["parallel_tool_calls"] = *req.ToolChoice.Parallel
+	}
+	if req.PreviousResponseID != "" {
+		out["previous_response_id"] = req.PreviousResponseID
+	}
+	if req.Store != nil {
+		out["store"] = *req.Store
 	}
 	mergeRawInto(out, req, "responses", &diags)
 	body, err := marshalBody(out)

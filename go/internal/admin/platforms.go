@@ -635,6 +635,13 @@ func (s *service) DeletePlatform(
 		if err := st.DeleteCooldown(ctx, p.ID); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
+		if c, ok := st.(interface {
+			DeleteResponseSessionsByAccount(context.Context, string) (int, error)
+		}); ok {
+			if _, err := c.DeleteResponseSessionsByAccount(ctx, p.ID); err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+		}
 		if _, err := st.DeleteProviderRow(ctx, p.ID); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
@@ -655,6 +662,14 @@ func (s *service) DeletePlatform(
 	}
 	if _, err := st.DeleteSessionMapByUpstream(ctx, id); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	// Platform-level residue (rows whose account row was already gone).
+	if c, ok := st.(interface {
+		DeleteResponseSessionsByPlatform(context.Context, string) (int, error)
+	}); ok {
+		if _, err := c.DeleteResponseSessionsByPlatform(ctx, id); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
 	}
 	return connect.NewResponse(&adminv1.DeletePlatformResponse{}), nil
 }

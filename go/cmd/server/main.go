@@ -193,16 +193,17 @@ func run(log *slog.Logger, appCfg *config.Config) error {
 	svc.SeedCatalogAtStartup(context.Background())
 	adminPath, adminHandler := admin.NewServerForService(svc)
 	srv := &httpapi.Server{
-		Pipe:            pipe,
-		Upstream:        up,
-		Routing:         catalog,
-		Models:          modelsListerOf(svc),
-		AggregateModels: aggregateListerOf(svc),
-		AdminToken:      token,
-		PanelDist:       panelDistDir(),
-		RoutingSelector: routingSelectorOf(st, log),
-		Usage:           usageRecorderOf(st),
-		Logger:          log,
+		Pipe:             pipe,
+		Upstream:         up,
+		Routing:          catalog,
+		Models:           modelsListerOf(svc),
+		AggregateModels:  aggregateListerOf(svc),
+		AdminToken:       token,
+		PanelDist:        panelDistDir(),
+		RoutingSelector:  routingSelectorOf(st, log),
+		Usage:            usageRecorderOf(st),
+		ResponseSessions: responseSessionStoreOf(st),
+		Logger:           log,
 		// /health wiring: store rows feed the platform/account tables;
 		// admin's runtime-equivalent read face (benefits lastRun, quota
 		// probes, credential slots, snapshot round state) comes through
@@ -787,6 +788,15 @@ func usageRecorderOf(st *store.Store) httpapi.UsageRecorder {
 		return nil
 	}
 	return usageStore{st: st}
+}
+
+// responseSessionStoreOf avoids a typed-nil *store.Store sitting in the
+// httpapi.ResponseSessionStore interface (same nil-store rule as usage).
+func responseSessionStoreOf(st *store.Store) httpapi.ResponseSessionStore {
+	if st == nil {
+		return nil
+	}
+	return st
 }
 
 func (u usageStore) RecordUsage(ctx context.Context, row store.UsageRow) error {

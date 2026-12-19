@@ -375,6 +375,16 @@ func (s *service) forgetAccountRecords(ctx context.Context, st accountStore, id 
 	if err := st.DeleteCooldown(ctx, id); err != nil {
 		return removed, err
 	}
+	// response_session rows are derived state keyed by the account id: a
+	// later login must not inherit the retired account's Responses sessions.
+	// Optional assertion keeps minimal fake account stores compilable.
+	if c, ok := st.(interface {
+		DeleteResponseSessionsByAccount(context.Context, string) (int, error)
+	}); ok {
+		if _, err := c.DeleteResponseSessionsByAccount(ctx, id); err != nil {
+			return removed, err
+		}
+	}
 	return removed, nil
 }
 
