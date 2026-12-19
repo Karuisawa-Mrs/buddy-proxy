@@ -12,6 +12,7 @@ extend:
   setup:
     preExec: sh .pi/worktree-setup.sh
   permissions:
+    allowTools: [fffind, ffgrep]
     scope: ["."]
     write:
       - test/.tmp

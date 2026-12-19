@@ -17,33 +17,20 @@ import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import {
   adminRpc,
+  dragByPointer,
   dropPlatform,
   expectSamePage,
   login,
   markPage,
+  openAdminPage,
+  finishDrag,
+  publishedModel,
 } from './panel.ts';
 
 const PLATFORM_ID = 'e2e-targets';
 const PLATFORM_LABEL = 'E2E 目标站';
 const MODEL_ID = 'e2e-weight-model';
 
-/** 回查服务端存下来的那个模型（targets 按权重从大到小回）。 */
-type SavedTarget = {
-  groupName: string;
-  upstreamModel: string;
-  weight: number;
-  enabled: boolean;
-};
-
-async function savedModel(id: string): Promise<{
-  targets: SavedTarget[];
-} | undefined> {
-  const res = await adminRpc<{
-    models?: Array<{ id: string; targets?: SavedTarget[] }>;
-  }>('ListPublishedModels', {});
-  const model = (res.models ?? []).find((item) => item.id === id);
-  return model ? { targets: model.targets ?? [] } : undefined;
-}
 
 async function cleanup(): Promise<void> {
   await adminRpc('DeletePublishedModel', { id: MODEL_ID }).catch(() => {});
@@ -51,12 +38,6 @@ async function cleanup(): Promise<void> {
 }
 
 /** 进「主路由模型」页。 */
-async function openModelsPage(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '主路由模型' }).click();
-  await expect(screen.getByRole('heading', { name: '主路由模型' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/models');
-}
 
 /** 开「新增主路由模型」弹窗，填好对外 id，切到「平台目标」页。 */
 async function openTargetTab(screen: Screen): Promise<Locator> {
@@ -169,51 +150,6 @@ async function save(dialog: Locator, browser: Browser): Promise<void> {
   await expectSamePage(browser);
 }
 
-/**
- * 用真实指针序列在页内走半场拖动：mouse.down 起于第 from 行、分步 mouse.move
- * 移到第 to 行上沿，不落手 —— 拖动过程的状态留在 DOM 里给断言看，之后由调用
- * 方 mouse.up 落位（finishPointerDrag）。指针被 setPointerCapture 抓在起拖行
- * 上，移出行外也收得到 move / up。
- *
- * 落点取第 to 行的上沿而不是中心：DragSortList 的悬停判定按各行中点切
- * （`hoverFromPointer`），正中那一点会被切到下一行。移动分多步：组件靠
- * pointermove 逐次算切行，一步到位收到的 move 不够。行位移只改 transform
- * 不改行高，起拖前量一次的行几何整场有效。
- */
-async function startPointerDrag(
-  browser: Browser,
-  from: number,
-  to: number,
-): Promise<void> {
-  const rects = await browser.evaluate<
-    Array<{ x: number; top: number; height: number }>
-  >(
-    `[...document.querySelectorAll('ul[aria-label="目标顺序"] > li')].map((li) => {
-      const r = li.getBoundingClientRect();
-      return { x: r.x + r.width / 2, top: r.top, height: r.height };
-    })`,
-  );
-  const startY = rects[from].top + rects[from].height / 2;
-  const targetY = rects[to].top + 2;
-  await browser.mouse.move(rects[from].x, startY);
-  await browser.mouse.down();
-  const steps = 8;
-  for (let step = 1; step <= steps; step++) {
-    await browser.mouse.move(
-      rects[from].x,
-      startY + ((targetY - startY) * step) / steps,
-    );
-  }
-  // 等拖动状态的渲染追上指针：后面的断言读的是 DOM 里的拖拽态。
-  await browser.evaluate<null>(
-    'new Promise((resolve) => setTimeout(() => resolve(null), 50))',
-  );
-}
-
-/** 收半场拖动：落手，让次序真正提交。 */
-async function finishPointerDrag(browser: Browser): Promise<void> {
-  await browser.mouse.up();
-}
 
 /**
  * 草稿里填「推理档位」那两档。
@@ -265,7 +201,11 @@ test('排序模式进出：点「排序」卡片换出排序列表，点「完�
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
 
@@ -321,16 +261,20 @@ test('拖动换位即权重：排序模式里拖第 3 个到第 1 位，退出�
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
     await enterSortMode(dialog);
 
     // 拖第 3 行（t3）到第 1 行：真实指针拖放，落点在第 1 行上沿 —— 悬停
-    // 判定按中点切，正中会被切到下一行（见 startPointerDrag 上方的注释；
+    // 判定按中点切，正中会被切到下一行（见 dragByPointer 上方的注释；
     // 这里要的是「拖到第一位」）。
-    await startPointerDrag(browser, 2, 0);
-    await finishPointerDrag(browser);
+    await dragByPointer(browser, { listLabel: '目标顺序', from: 2, to: 0 });
+    await finishDrag(browser);
 
     // 拖完排序列表里的次序立刻是 t3 / t1 / t2（还没退出）。
     for (const [index, modelId] of ['t3', 't1', 't2'].entries()) {
@@ -350,7 +294,7 @@ test('拖动换位即权重：排序模式里拖第 3 个到第 1 位，退出�
     await save(dialog, browser);
 
     // 服务端存的就是界面上的顺序与权重：weights DESC，第一位最大。
-    const mine = await savedModel(MODEL_ID);
+    const mine = await publishedModel(MODEL_ID);
     expect(mine).toBeTruthy();
     expect(mine?.targets.map((t) => t.upstreamModel)).toEqual(['t3', 't1', 't2']);
     expect(mine?.targets.map((t) => t.weight)).toEqual([3, 2, 1]);
@@ -372,7 +316,11 @@ test('键盘：排序模式里 Alt+方向键换位，换位即权重跟着变', 
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
     await enterSortMode(dialog);
@@ -411,7 +359,11 @@ test('没有上移 / 下移：卡片模式和排序模式里都搜不到这两�
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
 
@@ -450,7 +402,11 @@ test('进出排序模式不丢草稿：之前填的目标字段原样回来', as
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
     // 顺手在基本页也填一格：弹窗里所有草稿都该在排序模式前后保持。
@@ -474,7 +430,7 @@ test('进出排序模式不丢草稿：之前填的目标字段原样回来', as
 
     // 草稿完整不是白断言的：这单存得进去，服务端回读一致。
     await save(dialog, browser);
-    const mine = await savedModel(MODEL_ID);
+    const mine = await publishedModel(MODEL_ID);
     expect(mine?.targets.map((t) => t.upstreamModel)).toEqual(['t1', 't2', 't3']);
     expect(mine?.targets.map((t) => t.weight)).toEqual([3, 2, 1]);
   } finally {
@@ -495,13 +451,17 @@ test('让位动画有 DOM 证据：拖动进行中其余行带 transition-transf
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
     await enterSortMode(dialog);
 
     // 半场拖动：起于第 3 行、悬到第 1 行，不落手。
-    await startPointerDrag(browser, 2, 0);
+    await dragByPointer(browser, { listLabel: '目标顺序', from: 2, to: 0 });
 
     // 拖动进行中：被拖行（t3，现在的第 3 行）是 transition-none，其余行
     // 带 transition-transform —— 让位是滑过去的，不是松手才跳变。
@@ -524,7 +484,7 @@ test('让位动画有 DOM 证据：拖动进行中其余行带 transition-transf
     expect(transforms[1]).toContain('translateY');
 
     // 落手：次序真正换掉。
-    await finishPointerDrag(browser);
+    await finishDrag(browser);
     for (const [index, modelId] of ['t3', 't1', 't2'].entries()) {
       expect(await sortRowText(dialog, index)).toContain(modelId);
     }
@@ -548,7 +508,11 @@ test('删除目标：卡片模式里删掉中间一个后权重重新紧凑（2/
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
 
@@ -565,7 +529,7 @@ test('删除目标：卡片模式里删掉中间一个后权重重新紧凑（2/
     expect(await shownWeight(targetRow(dialog, 1))).toBe('权重 1');
 
     await save(dialog, browser);
-    const mine = await savedModel(MODEL_ID);
+    const mine = await publishedModel(MODEL_ID);
     expect(mine?.targets.map((t) => t.upstreamModel)).toEqual(['t1', 't3']);
     expect(mine?.targets.map((t) => t.weight)).toEqual([2, 1]);
   } finally {
@@ -586,7 +550,11 @@ test('没有「启用这个目标」开关：目标行里没有任何开关，�
     baseUrl: 'https://probe.example/v1',
   });
   try {
-    await openModelsPage(screen, browser);
+    await openAdminPage(screen, browser, {
+    link: '主路由模型',
+    heading: '主路由模型',
+    url: '/admin/models',
+  });
     const dialog = await openTargetTab(screen);
     await seedThreeTargets(screen, dialog);
 
@@ -596,7 +564,7 @@ test('没有「启用这个目标」开关：目标行里没有任何开关，�
     await expect(dialog.getByText(/启用这个目标/)).toHaveCount(0);
 
     await save(dialog, browser);
-    const mine = await savedModel(MODEL_ID);
+    const mine = await publishedModel(MODEL_ID);
     expect(mine?.targets).toHaveLength(3);
     for (const target of mine?.targets ?? []) {
       expect(target.enabled).toBe(true);

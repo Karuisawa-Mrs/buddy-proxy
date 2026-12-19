@@ -17,7 +17,7 @@ import { expect } from 'e2e';
 import type { Browser } from '@e2e-dev/web';
 import { test } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { BASE, adminRpc, login } from './panel.ts';
+import { adminRpc, clientChatFromPage, login } from './panel.ts';
 
 const SWITCH_NAME = '是否开启 API KEY 验证';
 const WARNING = '尚未配置 API KEY，所有调用都会被拒绝';
@@ -46,15 +46,7 @@ async function gatewayRequest(
   browser: Browser,
   headers: Record<string, string>,
 ): Promise<GatewayReply> {
-  const requestHeaders = { 'content-type': 'application/json', ...headers };
-  return await browser.evaluate<GatewayReply>(`(async () => {
-    const res = await fetch('${BASE}/v1/chat/completions', {
-      method: 'POST',
-      headers: ${JSON.stringify(requestHeaders)},
-      body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }),
-    });
-    return { status: res.status, text: await res.text() };
-  })()`);
+  return await clientChatFromPage(browser, { headers });
 }
 
 /** 401 的固定形状：error.type / error.message 精确匹配，不多不少。 */

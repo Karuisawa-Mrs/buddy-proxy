@@ -19,12 +19,22 @@
 // —— 答复是确定的，整套不发一个出机器的请求。平台与账号用 admin RPC 铺，
 // 收尾自己删掉，不给下一个用例留数据。
 
-import { createHash } from 'node:crypto';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { addAccount, adminRpc, dropPlatform, login, QINIU_BASE_URL, seedPlatform } from './panel.ts';
+import {
+  addAccount,
+  adminRpc,
+  credentialsOnServer,
+  dropPlatform,
+  fingerprintOf,
+  login,
+  openPlatforms,
+  platformExists,
+  QINIU_BASE_URL,
+  seedPlatform,
+} from './panel.ts';
 
 /**
  * 四个额度插件在插件列表页上的名字。Go 面 ListPlugins 报顶层 manifest
@@ -47,18 +57,8 @@ interface CredentialRow {
   fingerprint?: string;
 }
 
-/** 值的指纹：与 lib/account/credentials.ts 的 fingerprintOf 同一个算法。 */
-function fingerprintOf(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 12);
-}
 
 /** 进「平台」页。 */
-async function openPlatforms(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
 /** 进「额度」页：有额度能力的平台一行一个（默认收起）。 */
 async function openBalance(screen: Screen): Promise<void> {
@@ -161,8 +161,7 @@ test('插件列表页：四个额度插件都在；七牛没有签到与设置�
   let account = '';
   let qoderCreated = false;
   try {
-    const before = await adminRpc<{ upstreams?: { id: string }[] }>('ListUpstreams');
-    qoderCreated = !(before.upstreams ?? []).some((u) => u.id === 'qoder');
+    qoderCreated = !(await platformExists('qoder'));
     // 启用 Qoder（带 BENEFITS 能力）：行可展开看平台签到、齿轮有设置。
     await adminRpc('SetPluginState', { pluginId: 'qoder', state: 'PLUGIN_STATE_ACTIVE' }).catch(() => {});
     account = await seedMatchedAndUnmatched();
@@ -255,10 +254,7 @@ test('插件字段能从平台页填：展开平台账号，填「额度 Cookie�
     await expect(dialog).toHaveCount(0);
 
     // 服务端真收到：两段各按指纹比对（提示说成功不算）。
-    const listed = await adminRpc<{ credentials?: CredentialRow[] }>('ListCredentials', {
-      accountId: account,
-    });
-    const rows = (listed.credentials ?? []).filter((r) => r.accountId === account);
+    const rows = await credentialsOnServer(account);
     const inference = rows.filter((r) => r.kind === 'api_key');
     expect(inference).toHaveLength(1);
     expect(inference[0].fingerprint).toBe(fingerprintOf(KEY));

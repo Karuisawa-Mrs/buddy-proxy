@@ -7,13 +7,8 @@ import {
   LoadingState,
 } from '@/components/async-state'
 import { Button } from '@/components/ui/button'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SegmentedFilter } from '@/components/segmented-filter'
+import { WindowSelect } from '@/components/window-select'
 import {
   Table,
   TableBody,
@@ -22,7 +17,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { cn } from '@/lib/utils'
 import { formatDateTime } from '@/lib/format'
 import type { ListUpstreamErrorsResponse } from '@/gen/agentfacade/admin/v1/admin_pb'
 import {
@@ -64,26 +58,17 @@ export function UpstreamErrorsPage() {
       title={t('errors.title')}
       description={t('errors.description')}
       actions={
-        <Select
+        <WindowSelect
+          windows={WINDOWS}
           value={windowFilter}
-          onValueChange={(value) =>
+          placeholder='errors.window'
+          onChange={(value) =>
             navigate({
               search: (prev) => ({ ...prev, window: value, offset: undefined }),
               replace: true,
             })
           }
-        >
-          <SelectTrigger className='w-36'>
-            <SelectValue placeholder={t('errors.window')} />
-          </SelectTrigger>
-          <SelectContent>
-            {WINDOWS.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {t(item.label)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        />
       }
     >
       <UpstreamErrorsView
@@ -157,42 +142,25 @@ export function UpstreamErrorsView({
   return (
     <div className='flex flex-col gap-4'>
       {data ? (
-        <div role='tablist' className='flex flex-wrap gap-2'>
-          <button
-            type='button'
-            role='tab'
-            aria-selected={statusFilter === 0}
-            onClick={() => onStatusChange(0)}
-            className={cn(
-              'flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors',
-              statusFilter === 0
-                ? 'border-primary bg-primary/10'
-                : 'hover:bg-muted/50'
-            )}
-          >
-            <span>{t('errors.allStatuses')}</span>
-          </button>
-          {byStatus.map((item) => (
-            <button
-              key={item.upstreamStatus}
-              type='button'
-              role='tab'
-              aria-selected={statusFilter === item.upstreamStatus}
-              onClick={() => onStatusChange(item.upstreamStatus)}
-              className={cn(
-                'flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors',
-                statusFilter === item.upstreamStatus
-                  ? 'border-primary bg-primary/10'
-                  : 'hover:bg-muted/50'
-              )}
-            >
-              <span className='font-mono'>{item.upstreamStatus}</span>
-              <span className='font-mono text-xs text-muted-foreground'>
-                {Number(item.count)}
-              </span>
-            </button>
-          ))}
-        </div>
+        <SegmentedFilter
+          ariaLabel={t('errors.statusFilterAria')}
+          value={String(statusFilter)}
+          onChange={(value) => onStatusChange(Number(value))}
+          options={[
+            { value: '0', label: <span>{t('errors.allStatuses')}</span> },
+            ...byStatus.map((item) => ({
+              value: String(item.upstreamStatus),
+              label: (
+                <>
+                  <span className='font-mono'>{item.upstreamStatus}</span>
+                  <span className='font-mono text-xs text-muted-foreground'>
+                    {Number(item.count)}
+                  </span>
+                </>
+              ),
+            })),
+          ]}
+        />
       ) : null}
 
       {isPending ? (

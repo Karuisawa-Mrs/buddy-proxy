@@ -37,115 +37,28 @@ import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import {
-  addAccount,
   adminRpc,
+  clearLeftoverOverrides,
   dropPlatform,
-  login,
-  seedPlatform,
-  setAccountKey,
+  openCataloguedPlatform,
+  rowOf,
 } from './panel.ts';
-import { UPSTREAM_BASE, startPanelUpstream } from './panel-upstream.ts';
+import {
+  ACCOUNT_KEY,
+  PRICED,
+  UNPRICED,
+  expectBillingLine,
+  openModels,
+  pickModel,
+  pickOption,
+  saveAndClose,
+  saveButton,
+  savedOverride,
+} from './panel-model-dialog.ts';
 
-/** 带计费那份目录里的模型（`test/fixtures/panel-e2e/catalog-models-billing.json`）。 */
-const PRICED = 'billing-probe-priced';
-const UNPRICED = 'billing-probe-unpriced';
 
-/** 账号上那把 key —— 编造的样例。 */
-const ACCOUNT_KEY = 'sk-E2E-BILLING-OVERRIDE-TESTONLY'; // privacy:allow — 编造的样例
 
-/** 平台那一行。 */
-function rowOf(screen: Screen, text: string): Locator {
-  return screen.getByRole('row').filter({ hasText: text });
-}
 
-/**
- * 清掉这个平台名下残留的人工条目。
- *
- * 删平台不动这张表：同 id 的平台重建时，上一轮写下的条目会跟着回来（弹窗里那条
- * 模型带着「已改」，单价也还是上一次的）。不清，用例之间就互相串场。
- */
-async function clearLeftoverOverrides(platformId: string): Promise<void> {
-  const listed = await adminRpc<{
-    overrides?: Array<{ id?: string }>;
-  }>('ListModelOverrides', { platformId });
-  for (const item of listed.overrides ?? []) {
-    await adminRpc('DeleteModelOverride', {
-      platformId,
-      modelId: item.id,
-    }).catch(() => {});
-  }
-}
-
-/**
- * 起一个带计费目录的平台：假上游 + 清残留 + 账号 + 打开面板 + 刷新模型目录。
- *
- * 返回平台那一行（还在「平台」页上），调用方接着点「模型数量」入口。
- */
-async function seedBillingPlatform(
-  app: { open(): Promise<void> },
-  screen: Screen,
-  browser: Browser,
-  label: string,
-): Promise<Locator> {
-  const upstream = await startPanelUpstream();
-  upstream.reset();
-  await seedPlatform({
-    id: 'opencode-go',
-    label,
-    kind: 'openai',
-    baseUrl: `${UPSTREAM_BASE}/billing/v1`,
-  });
-  await clearLeftoverOverrides('opencode-go');
-  const account = await addAccount('opencode-go', '计费一号');
-  await setAccountKey(account, ACCOUNT_KEY);
-
-  await app.open();
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  const row = rowOf(screen, label);
-  await expect(row).toBeVisible();
-  await row.getByRole('button', { name: '刷新模型目录' }).click();
-  await expect(row).toContainText('3 个模型');
-  return row;
-}
-
-/** 点某个平台那一行的「模型数量」入口，返回弹窗（前提：已经在「平台」页）。 */
-async function openModels(screen: Screen, label: string): Promise<Locator> {
-  const row = rowOf(screen, label);
-  await expect(row).toBeVisible();
-  await row.getByRole('button', { name: /个模型/ }).click();
-  const dialog = screen.getByRole('dialog', { name: `自定义模型 · ${label}` });
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-/**
- * 在弹窗的「模型 id」下拉里选一条目录模型。
- *
- * 选完要等弹窗内容重新可读：下拉触发器里会写出选中那条的 id，等到它说明这一条
- * 模型的字段已经摆出来了。
- */
-async function pickModel(
-  screen: Screen,
-  dialog: Locator,
-  id: string,
-): Promise<void> {
-  await dialog.getByRole('combobox', { name: '模型 id' }).click();
-  await screen.getByRole('option', { name: id, exact: true }).click();
-  await expect(dialog.getByRole('combobox', { name: '模型 id' })).toContainText(id);
-}
-
-/** 在任意一个下拉里点一个选项（下拉浮在最上层，选项挂在 screen 上）。 */
-async function pickOption(
-  screen: Screen,
-  combobox: Locator,
-  label: string,
-): Promise<void> {
-  await combobox.click();
-  await screen.getByRole('option', { name: label, exact: true }).click();
-  await expect(screen.getByRole('option', { name: label, exact: true })).toBeHidden();
-}
 
 /** 「币种」那一格选一个币种。 */
 async function pickCurrency(
@@ -187,60 +100,6 @@ function multiplierField(scope: Locator): Locator {
   return scope.getByLabel('计费倍率', { exact: true });
 }
 
-/** 「保存」按钮。 */
-function saveButton(dialog: Locator): Locator {
-  return dialog.getByRole('button', { name: '保存' });
-}
-
-/**
- * 保存并等弹窗收起来。
- *
- * 保存成功弹窗自己关（onOpenChange(false)）：等它真的没了再继续，否则重开时
- * 旧的那份还在动画里，新的开不出来。
- */
-async function saveAndClose(dialog: Locator): Promise<void> {
-  await saveButton(dialog).click();
-  await expect(dialog).toBeHidden();
-}
-
-/**
- * 那行只读文字：来源写的是 source，正文里摆着 price。
- *
- * 整行是「来源 span + 正文」连着的一段（两个文本节点），所以正文按弹窗全文判。
- */
-async function expectBillingLine(
-  dialog: Locator,
-  source: '人工填写' | '平台报价',
-  price?: string,
-): Promise<void> {
-  await expect(dialog.getByText(source, { exact: true })).toBeVisible();
-  const text = (await dialog.textContent()) ?? '';
-  if (price !== undefined) expect(text).toContain(price);
-}
-
-/** 服务端存下来的这一条人工元数据（没有就是 undefined）。 */
-async function savedOverride(
-  platformId: string,
-  modelId: string,
-): Promise<
-  | {
-      billingMode?: string;
-      billingCurrency?: string;
-      billingInputPerMillion?: number;
-      billingOutputPerMillion?: number;
-      billingCacheReadPerMillion?: number;
-      billingCacheRetentionPerMillion?: number;
-      billingMultiplier?: number;
-    }
-  | undefined
-> {
-  const listed = await adminRpc<{
-    overrides?: Array<Record<string, unknown>>;
-  }>('ListModelOverrides', { platformId });
-  return (listed.overrides ?? []).find(
-    (item) => (item as { id?: string }).id === modelId,
-  ) as Awaited<ReturnType<typeof savedOverride>>;
-}
 
 test('上游没报也能填：UNPRICED 展开计费，CNY 8/28/2，保存重开仍在，来源人工填写', async ({
   app,
@@ -248,7 +107,15 @@ test('上游没报也能填：UNPRICED 展开计费，CNY 8/28/2，保存重开�
   browser,
 }) => {
   const label = 'E2E 人工计费站';
-  const row = await seedBillingPlatform(app, screen, browser, label);
+  const row = await openCataloguedPlatform(app, screen, browser, {
+    id: 'opencode-go',
+    label,
+    catalogPath: '/billing/v1',
+    accountAlias: '计费一号',
+    key: ACCOUNT_KEY,
+    modelCount: 3,
+    clearLeftoverOverrides: true,
+  });
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, UNPRICED);
@@ -302,7 +169,15 @@ test('人工盖上游：目录报 USD 8/28/2，人工写成 CNY 8/28/2，回显�
   browser,
 }) => {
   const label = 'E2E 盖价站';
-  await seedBillingPlatform(app, screen, browser, label);
+  await openCataloguedPlatform(app, screen, browser, {
+    id: 'opencode-go',
+    label,
+    catalogPath: '/billing/v1',
+    accountAlias: '计费一号',
+    key: ACCOUNT_KEY,
+    modelCount: 3,
+    clearLeftoverOverrides: true,
+  });
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, PRICED);
@@ -350,7 +225,15 @@ test('按倍率：填 1.5，回显倍率 ×1.5，展开后按 token 的单价都
   browser,
 }) => {
   const label = 'E2E 倍率计费站';
-  await seedBillingPlatform(app, screen, browser, label);
+  await openCataloguedPlatform(app, screen, browser, {
+    id: 'opencode-go',
+    label,
+    catalogPath: '/billing/v1',
+    accountAlias: '计费一号',
+    key: ACCOUNT_KEY,
+    modelCount: 3,
+    clearLeftoverOverrides: true,
+  });
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, PRICED);
@@ -387,7 +270,15 @@ test('读回旧的人工「不收费」：回显不收费；删掉人工条目�
   browser,
 }) => {
   const label = 'E2E 不收费站';
-  await seedBillingPlatform(app, screen, browser, label);
+  await openCataloguedPlatform(app, screen, browser, {
+    id: 'opencode-go',
+    label,
+    catalogPath: '/billing/v1',
+    accountAlias: '计费一号',
+    key: ACCOUNT_KEY,
+    modelCount: 3,
+    clearLeftoverOverrides: true,
+  });
   try {
     // 旧的（或接口直接写的）人工「不收费」条目：界面已不提供设置入口，但读回要认。
     await adminRpc('SetModelOverrides', {
@@ -428,7 +319,15 @@ test('校验：单价填负数保存被挡，提示指名是哪一格，机器�
   browser,
 }) => {
   const label = 'E2E 校验计费站';
-  await seedBillingPlatform(app, screen, browser, label);
+  await openCataloguedPlatform(app, screen, browser, {
+    id: 'opencode-go',
+    label,
+    catalogPath: '/billing/v1',
+    accountAlias: '计费一号',
+    key: ACCOUNT_KEY,
+    modelCount: 3,
+    clearLeftoverOverrides: true,
+  });
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, UNPRICED);
@@ -463,7 +362,15 @@ test('0 是免费：输入 0、输出 5，保存成功，回显输入是 ¥0 不
   browser,
 }) => {
   const label = 'E2E 零价计费站';
-  await seedBillingPlatform(app, screen, browser, label);
+  await openCataloguedPlatform(app, screen, browser, {
+    id: 'opencode-go',
+    label,
+    catalogPath: '/billing/v1',
+    accountAlias: '计费一号',
+    key: ACCOUNT_KEY,
+    modelCount: 3,
+    clearLeftoverOverrides: true,
+  });
   try {
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, UNPRICED);

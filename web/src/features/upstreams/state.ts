@@ -62,6 +62,28 @@ const CREDENTIAL_STATE_KEYS: Record<CredentialState, DictKey> = {
   [CredentialState.ANONYMOUS]: 'upstreams.credentialAvailable',
 }
 
+/**
+ * 凭据状态词（字符串那套）→ 词条。
+ *
+ * credential.status 是字符串，CredentialState 是枚举：两者说的是同一件事，词条
+ * 只登记在枚举那一份上，这张表把字符串接到枚举上。认不出的词返回 null，由调用
+ * 方原样透出 —— 别拿「未知」把后端原话盖住。
+ */
+const CREDENTIAL_STATUS_WORD_KEYS: Record<string, DictKey> = {
+  authenticated: CREDENTIAL_STATE_KEYS[CredentialState.AUTHENTICATED],
+  usable: CREDENTIAL_STATE_KEYS[CredentialState.USABLE],
+  anonymous: CREDENTIAL_STATE_KEYS[CredentialState.ANONYMOUS],
+  missing: CREDENTIAL_STATE_KEYS[CredentialState.MISSING],
+  expired: CREDENTIAL_STATE_KEYS[CredentialState.EXPIRED],
+  error: CREDENTIAL_STATE_KEYS[CredentialState.ERROR],
+  unspecified: CREDENTIAL_STATE_KEYS[CredentialState.UNSPECIFIED],
+}
+
+/** 凭据状态词的词条；认不出的返回 null（徽章原样显示服务端的话）。 */
+export function credentialStatusLabelKey(status: string): DictKey | null {
+  return CREDENTIAL_STATUS_WORD_KEYS[status.trim().toLowerCase()] ?? null
+}
+
 const UNPUBLISHED_REASON_KEYS: Record<UnpublishedReason, DictKey> = {
   [UnpublishedReason.UNSPECIFIED]: 'upstreams.reasonUnpublished',
   [UnpublishedReason.DISABLED]: 'upstreams.reasonDisabled',

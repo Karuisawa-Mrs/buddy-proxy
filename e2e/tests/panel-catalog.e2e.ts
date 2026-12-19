@@ -23,6 +23,7 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import {
+  ACCOUNT_KEY,
   addAccount,
   dropPlatform,
   login,
@@ -36,8 +37,6 @@ import {
   startPanelUpstream,
 } from './panel-upstream.ts';
 
-/** 账号上那把 key —— 编造的样例，只用来证明请求带上的是它。 */
-const ACCOUNT_KEY = 'sk-E2E-CATALOG-TESTONLY'; // privacy:allow — 编造的样例
 
 /** 实录里那条具体的模型 id（断言面板上摆的是它）。 */
 const SAMPLE_MODEL = 'z-ai/glm-5.3';

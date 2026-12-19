@@ -20,31 +20,20 @@ import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { addAccount, adminRpc, login } from './panel.ts';
+import {
+  accountRow,
+  addAccount,
+  adminRpc,
+  credentialsOnServer,
+  dropPlatform,
+  login,
+  openAccountsOf,
+  platformExists,
+  setPluginState,
+} from './panel.ts';
 import { FIXTURE, readFixture, startPanelUpstream } from './panel-upstream.ts';
 
-/** 进「平台」页并展开某个平台那一行的账号区（与 panel-login.e2e.ts 同一套动作）。 */
-async function openAccountsOf(
-  screen: Screen,
-  browser: Browser,
-  platformId: string,
-): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await screen
-    .getByRole('button', { name: `展开 ${platformId} 的账号与凭据` })
-    .click();
-  await expect(
-    screen.getByRole('button', { name: `收起 ${platformId} 的账号与凭据` }),
-  ).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
-/** 账号那一行（名字以别名开头的那一条，见 panel-login.e2e.ts 的说明）。 */
-function accountRow(screen: Screen, alias: string): Locator {
-  return screen.getByRole('row', { name: new RegExp(`^${alias}`) });
-}
 
 /** 点账号行上的「登录」，返回登录弹窗。 */
 async function startLogin(screen: Screen, alias: string): Promise<Locator> {
@@ -77,10 +66,7 @@ async function cancelLogin(
   expect(account).toBeDefined();
   // missing = 没登录（凭据那一行在，但它是空的）；usable 才是「登录完成、能推理」。
   expect(account?.status).toBe('missing');
-  const credentials = await adminRpc<{
-    credentials?: Array<{ accountId?: string; status?: string; kind?: string }>;
-  }>('ListCredentials', { accountId });
-  const mine = (credentials.credentials ?? []).filter(
+  const mine = (await credentialsOnServer(accountId)).filter(
     (entry) => entry.accountId === accountId,
   );
   // 登录没完成：这个账号上一条能用的凭据都没有。
@@ -102,8 +88,13 @@ test('登录弹窗（MiniMax 设备流）：大字码与授权链接就是实录
     verification_uri_complete: string;
   };
 
-  const account = await addAccount('minimax', '设备一号');
+  // minimax 是插件注册平台：冷启动插件 OFF 时平台行被隐藏、账号行也不给登录按钮。
+  // 按真实流程启用插件（启用即播种平台行），跑完关回去并清掉本次建的平台。
+  const existed = await platformExists('minimax');
+  await setPluginState('minimax', 'PLUGIN_STATE_ACTIVE');
+  let account = '';
   try {
+    account = await addAccount('minimax', '设备一号');
     await app.open();
     await openAccountsOf(screen, browser, 'minimax');
     const dialog = await startLogin(screen, '设备一号');
@@ -135,7 +126,9 @@ test('登录弹窗（MiniMax 设备流）：大字码与授权链接就是实录
 
     await cancelLogin(screen, browser, dialog, account);
   } finally {
-    await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    if (account) await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    await setPluginState('minimax', 'PLUGIN_STATE_OFF');
+    if (!existed) await dropPlatform('minimax').catch(() => {});
   }
 });
 
@@ -150,8 +143,12 @@ test('登录弹窗（WorkBuddy 浏览器流）：授权链接就是实录里的 
     data: { authUrl: string; state: string };
   };
 
-  const account = await addAccount('workbuddy-cn', '浏览器一号');
+  // workbuddy-cn 同理：启用插件后平台行可见、账号行有登录按钮。
+  const existed = await platformExists('workbuddy-cn');
+  await setPluginState('workbuddy-cn', 'PLUGIN_STATE_ACTIVE');
+  let account = '';
   try {
+    account = await addAccount('workbuddy-cn', '浏览器一号');
     await app.open();
     await openAccountsOf(screen, browser, 'workbuddy-cn');
     const dialog = await startLogin(screen, '浏览器一号');
@@ -181,7 +178,9 @@ test('登录弹窗（WorkBuddy 浏览器流）：授权链接就是实录里的 
 
     await cancelLogin(screen, browser, dialog, account);
   } finally {
-    await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    if (account) await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    await setPluginState('workbuddy-cn', 'PLUGIN_STATE_OFF');
+    if (!existed) await dropPlatform('workbuddy-cn').catch(() => {});
   }
 });
 
@@ -196,8 +195,12 @@ test('登录弹窗（ZCode 浏览器流）：授权链接与 flow_id 是实录�
     data: { authorize_url: string; flow_id: string };
   };
 
-  const account = await addAccount('zcode', 'Z码一号');
+  // zcode 登录能力挂在启用的 zcode 插件上：先启用，平台行与登录按钮才在。
+  const existed = await platformExists('zcode');
+  await setPluginState('zcode', 'PLUGIN_STATE_ACTIVE');
+  let account = '';
   try {
+    account = await addAccount('zcode', 'Z码一号');
     await app.open();
     await openAccountsOf(screen, browser, 'zcode');
     const dialog = await startLogin(screen, 'Z码一号');
@@ -224,7 +227,9 @@ test('登录弹窗（ZCode 浏览器流）：授权链接与 flow_id 是实录�
 
     await cancelLogin(screen, browser, dialog, account);
   } finally {
-    await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    if (account) await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    await setPluginState('zcode', 'PLUGIN_STATE_OFF');
+    if (!existed) await dropPlatform('zcode').catch(() => {});
   }
 });
 
@@ -236,8 +241,12 @@ test('登录弹窗（Qoder 中国区）：链接是本地算的挑战页，轮�
   const upstream = await startPanelUpstream();
   upstream.reset();
 
-  const account = await addAccount('qoder-cn', 'Q码一号');
+  // qoder-cn 登录能力挂在启用的 qoder-cn 插件上：先启用，平台行与登录按钮才在。
+  const existed = await platformExists('qoder-cn');
+  await setPluginState('qoder-cn', 'PLUGIN_STATE_ACTIVE');
+  let account = '';
   try {
+    account = await addAccount('qoder-cn', 'Q码一号');
     await app.open();
     await openAccountsOf(screen, browser, 'qoder-cn');
     const dialog = await startLogin(screen, 'Q码一号');
@@ -272,7 +281,9 @@ test('登录弹窗（Qoder 中国区）：链接是本地算的挑战页，轮�
 
     await cancelLogin(screen, browser, dialog, account);
   } finally {
-    await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    if (account) await adminRpc('DeleteAccount', { id: account }).catch(() => {});
+    await setPluginState('qoder-cn', 'PLUGIN_STATE_OFF');
+    if (!existed) await dropPlatform('qoder-cn').catch(() => {});
   }
 });
 

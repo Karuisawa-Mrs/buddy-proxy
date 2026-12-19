@@ -72,6 +72,7 @@ import { PlatformModelsButton } from '@/features/open-platforms/models-dialog'
 import { useBenefitStatus, useRunBenefitNow } from '@/features/upstreams/benefits'
 import { BenefitsPanel } from '@/features/upstreams/benefits-panel'
 import { ProviderAccounts } from '@/features/upstreams/provider-accounts'
+import { accountDisplayName } from '@/features/upstreams/account-name'
 import { ProviderPolicySelect } from '@/features/upstreams/provider-policy'
 import { ProviderKeysDialog } from '@/features/accounts/provider-keys-dialog'
 import { DragSortList } from '@/components/drag-sort-list'
@@ -258,7 +259,7 @@ export function UpstreamsPage() {
         login.start({
           upstreamId: upstream.id,
           id: reusable.id,
-          label: reusable.alias || t('upstreams.unnamedAccount'),
+          label: accountDisplayName(reusable, t),
         })
         return
       }
@@ -422,7 +423,7 @@ export function UpstreamsPage() {
                         {/* 模型信息单独一列：第一行模型数、第二行更新时间，点这一块
                             打开自定义模型弹窗。刷新目录只给开放平台（插件平台的目录
                             归代码）。 */}
-                        <TableCell className='whitespace-normal'>
+                        <TableCell className='min-w-40 whitespace-normal'>
                           <div className='grid gap-0.5'>
                             <div className='flex items-center gap-1'>
                               <PlatformModelsButton
@@ -591,9 +592,7 @@ export function UpstreamsPage() {
                                     // 路径里走的是平台：登录也按平台 + 账号行办。
                                     upstreamId: upstream.id,
                                     id: account.id,
-                                    label:
-                                      account.alias ||
-                                      t('upstreams.unnamedAccount'),
+                                    label: accountDisplayName(account, t),
                                   })
                                 }
                                 onDelete={(account) => setDeleteTarget(account)}
@@ -623,9 +622,7 @@ export function UpstreamsPage() {
                                   if (!findAccount(list, account.id)) {
                                     toast.error(t('upstreams.accountNotFound'), {
                                       description: t('upstreams.accountNotInList', {
-                                        id:
-                                          account.alias ||
-                                          t('upstreams.unnamedAccount'),
+                                        id: accountDisplayName(account, t),
                                       }),
                                     })
                                     return
@@ -759,7 +756,7 @@ export function UpstreamsPage() {
             <AlertDialogTitle>
               {t('upstreams.deleteAccountTitle', {
                 name: deleteTarget
-                  ? deleteTarget.alias || t('upstreams.unnamedAccount')
+                  ? accountDisplayName(deleteTarget, t)
                   : '',
               })}
             </AlertDialogTitle>

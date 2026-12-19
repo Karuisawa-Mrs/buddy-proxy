@@ -68,7 +68,6 @@ package httpapi
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,12 +77,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"agentfacade/internal/dialect"
+	"agentfacade/internal/httpauth"
 	"agentfacade/internal/ir"
 	"agentfacade/internal/kinds"
 	"agentfacade/internal/pipeline"
@@ -816,12 +817,7 @@ func healthReason(state, platformID string, accounts, on, usable, unreadable, no
 var providerPolicies = []string{"single", "fallback", "expiry_first"}
 
 func validProviderPolicy(v string) bool {
-	for _, p := range providerPolicies {
-		if p == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(providerPolicies, v)
 }
 
 type cooldownView struct {
@@ -979,11 +975,11 @@ func platformModelIDsOfRaw(raw string) []string {
 	return nil
 }
 
+// appendUniqueString appends v when absent (dedupe by first occurrence, the
+// order declared models are read in).
 func appendUniqueString(list []string, v string) []string {
-	for _, x := range list {
-		if x == v {
-			return list
-		}
+	if slices.Contains(list, v) {
+		return list
 	}
 	return append(list, v)
 }
@@ -1125,11 +1121,7 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 }
 
 func validBearer(r *http.Request, token string) bool {
-	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer"))
-	if got == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+	return httpauth.BearerMatches(r.Header.Get("Authorization"), token)
 }
 
 // stub is the C 档 dedicated-endpoint placeholder (plan §5.1 直通分界):

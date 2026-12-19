@@ -10,20 +10,25 @@
 // 是按平台的那一格去连的，所以这一趟请求真的出了网关、真的经过了路由改写，
 // 只是对面是假上游，不碰任何平台、不花 token。
 
-import { createServer } from 'node:http';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import {
-  BASE,
   addAccount,
   adminRpc,
+  ACCOUNT_KEY,
+  clientCatalog,
+  clientChat,
   dropPlatform,
   expectSamePage,
   login,
   markPage,
+  publishedModel,
   seedPlatform,
   setAccountKey,
 } from './panel.ts';
+import { startEphemeralUpstream } from './panel-upstream.ts';
+import type { UpstreamHit } from './panel-upstream.ts';
+import type { ServerResponse } from 'node:http';
 
 /** 面板上那个对外的 id。 */
 const MODEL_ID = 'e2e-published';
@@ -31,80 +36,38 @@ const MODEL_ID = 'e2e-published';
 /** 平台那一侧的模型名（假上游认的名字）。 */
 const UPSTREAM_MODEL = 'fake-model-a';
 
-/** 账号上那把 key —— 编造的样例，只用来证明它真的被带到了上游。 */
-const ACCOUNT_KEY = 'sk-E2E-TESTONLY-0001'; // privacy:allow — 编造的样例
-
-/** 假上游收到过的一次推理请求。 */
-interface UpstreamCall {
-  path: string;
-  model: string;
-  authorization: string;
-}
 
 /**
- * 起一个假上游，答 OpenAI 方言的 chat/completions 与 models。
- *
- * 收下来的每次请求都留着：断言要证明的是「上游收到的是目标模型名与那把 key」，
- * 光看网关的答复证明不了请求到底走到哪儿去了。
+ * 假上游的答复（OpenAI 方言的 chat/completions）：模型名照问的那个回，正文一句
+ * `ok`。收下来的请求由 `startEphemeralUpstream` 记着：断言要证明的是「上游收到
+ * 的是目标模型名与那把 key」，光看网关的答复证明不了请求走到哪儿去了。
  */
-async function startFakeUpstream(): Promise<{
-  base: string;
-  seen: UpstreamCall[];
-  close: () => Promise<void>;
-}> {
-  const seen: UpstreamCall[] = [];
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const raw = Buffer.concat(chunks).toString('utf8');
-    const body = raw ? (JSON.parse(raw) as { model?: string }) : {};
-    seen.push({
-      path: req.url ?? '',
-      model: String(body.model ?? ''),
-      authorization: String(
-        req.headers.authorization ?? req.headers['x-api-key'] ?? '',
-      ),
-    });
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        id: 'chatcmpl-e2e',
-        object: 'chat.completion',
-        model: String(body.model ?? ''),
-        choices: [
-          {
-            index: 0,
-            message: { role: 'assistant', content: 'ok' },
-            finish_reason: 'stop',
-          },
-        ],
-        usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
-      }),
-    );
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  return {
-    base: `http://127.0.0.1:${port}`,
-    seen,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  };
+function answerChat(hit: UpstreamHit, res: ServerResponse): void {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(
+    JSON.stringify({
+      id: 'chatcmpl-e2e',
+      object: 'chat.completion',
+      model: hit.model,
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: 'ok' },
+          finish_reason: 'stop',
+        },
+      ],
+      usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+    }),
+  );
 }
 
-/** 客户端看到的模型目录（OpenAI 方言的 /v1/models）。 */
-async function clientCatalog(): Promise<string[]> {
-  const res = await fetch(`${BASE}/v1/models`);
-  const payload = (await res.json()) as { data?: Array<{ id: string }> };
-  return (payload.data ?? []).map((model) => model.id);
-}
 
 test('主路由模型：面板上加一个模型发布出去，客户端用它发请求真的走到那个平台，回来的 model 是面板上那个对外 id', async ({
   app,
   screen,
   browser,
 }) => {
-  const upstream = await startFakeUpstream();
+  const upstream = await startEphemeralUpstream(answerChat);
   const platform = 'e2e-publish';
   let saved = false;
   try {
@@ -164,14 +127,7 @@ test('主路由模型：面板上加一个模型发布出去，客户端用它�
     expect(await clientCatalog()).toContain(MODEL_ID);
 
     // 客户端用它发请求：真的走到那个平台，回来的模型名是它问的那个对外 id。
-    const answer = await fetch(`${BASE}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: MODEL_ID,
-        messages: [{ role: 'user', content: 'say ok' }],
-      }),
-    });
+    const answer = await clientChat({ model: MODEL_ID, content: 'say ok' });
     expect(answer.status).toBe(200);
     const payload = (await answer.json()) as {
       model?: string;
@@ -182,7 +138,7 @@ test('主路由模型：面板上加一个模型发布出去，客户端用它�
     expect(payload.model).toBe(MODEL_ID);
 
     // 上游那边收到的才是平台模型名，且带上了账号上那把 key。
-    const calls = upstream.seen.filter((entry) =>
+    const calls = upstream.hits.filter((entry) =>
       entry.path.endsWith('/chat/completions'),
     );
     expect(calls).toHaveLength(1);
@@ -190,10 +146,7 @@ test('主路由模型：面板上加一个模型发布出去，客户端用它�
     expect(calls[0]?.authorization).toContain(ACCOUNT_KEY);
 
     // 面板记的请求数也是 1（服务端真的把这次算在这个目标上）。
-    const listed = await adminRpc<{
-      models?: Array<{ id: string; targets?: Array<{ requests?: string }> }>;
-    }>('ListPublishedModels');
-    const published = (listed.models ?? []).find((entry) => entry.id === MODEL_ID);
+    const published = await publishedModel(MODEL_ID);
     expect(Number(published?.targets?.[0]?.requests ?? 0)).toBe(1);
 
     // 重新进一次这一页（整页重新加载，不是客户端路由跳转）：面板的查询有

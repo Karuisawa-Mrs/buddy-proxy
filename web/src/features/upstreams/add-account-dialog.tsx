@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ProviderKeyInputs } from '@/components/provider-key-inputs'
 import type { ProviderKeyField } from '@/features/accounts/provider-key-fields'
 
 /**
@@ -62,23 +63,15 @@ export function AddAccountDialog({
             {t('upstreams.addAccountDescription', { platform: platformLabel })}
           </DialogDescription>
         </DialogHeader>
-        <div className='grid gap-2'>
-          <Label htmlFor='account-alias'>{t('upstreams.aliasLabel')}</Label>
-          <Input
-            id='account-alias'
-            value={alias}
-            placeholder={t('upstreams.aliasPlaceholder')}
-            onChange={(event) => setAlias(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter') return
-              if (pending) return
-              onSubmit({ platform, alias: alias.trim() })
-            }}
-          />
-          <p className='text-xs text-muted-foreground'>
-            {t('upstreams.aliasHint')}
-          </p>
-        </div>
+        <AliasField
+          id='account-alias'
+          value={alias}
+          onChange={setAlias}
+          onEnter={() => {
+            if (pending) return
+            onSubmit({ platform, alias: alias.trim() })
+          }}
+        />
         <DialogFooter>
           <Button
             variant='outline'
@@ -150,43 +143,20 @@ export function AddAccountKeyDialog({
           </DialogDescription>
         </DialogHeader>
         <div className='grid gap-3'>
-          <div className='grid gap-2'>
-            <Label htmlFor='open-account-alias'>
-              {t('upstreams.aliasLabel')}
-            </Label>
-            <Input
-              id='open-account-alias'
-              value={alias}
-              placeholder={t('upstreams.aliasPlaceholder')}
-              onChange={(event) => setAlias(event.target.value)}
-            />
-            <p className='text-xs text-muted-foreground'>
-              {t('upstreams.aliasHint')}
-            </p>
-          </div>
-          {fields.map((field, index) => (
-            <div className='grid gap-2' key={field.id}>
-              <Label htmlFor={`open-account-${field.id}`}>{field.label}</Label>
-              <Input
-                id={`open-account-${field.id}`}
-                type='password'
-                placeholder={field.placeholder}
-                value={values[index] ?? ''}
-                onChange={(event) =>
-                  setValues((prev) => {
-                    const next = [...prev]
-                    next[index] = event.target.value
-                    return next
-                  })
-                }
-                className='font-mono text-xs'
-                autoComplete='off'
-              />
-              {field.hint ? (
-                <p className='text-xs text-muted-foreground'>{field.hint}</p>
-              ) : null}
-            </div>
-          ))}
+          <AliasField id='open-account-alias' value={alias} onChange={setAlias} />
+          <ProviderKeyInputs
+            fields={fields}
+            idPrefix='open-account-'
+            values={values}
+            onChange={(index, value) =>
+              setValues((prev) => {
+                const next = [...prev]
+                next[index] = value
+                return next
+              })
+            }
+            className='grid gap-3'
+          />
         </div>
         <DialogFooter>
           <Button
@@ -209,5 +179,47 @@ export function AddAccountKeyDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/**
+ * 别名那一格：两个新增账号的弹窗都有它。
+ *
+ * 别名可以不给：不给就由服务端起一个。按回车提交只在第一个弹窗里（那里别名的
+ * 下一步就是提交）；第二个还要填凭据，回车不该先交出去。
+ */
+function AliasField({
+  id,
+  value,
+  onChange,
+  onEnter,
+}: {
+  id: string
+  value: string
+  onChange: (value: string) => void
+  onEnter?: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className='grid gap-2'>
+      <Label htmlFor={id}>{t('upstreams.aliasLabel')}</Label>
+      <Input
+        id={id}
+        value={value}
+        placeholder={t('upstreams.aliasPlaceholder')}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={
+          onEnter
+            ? (event) => {
+                if (event.key !== 'Enter') return
+                onEnter()
+              }
+            : undefined
+        }
+      />
+      <p className='text-xs text-muted-foreground'>
+        {t('upstreams.aliasHint')}
+      </p>
+    </div>
   )
 }

@@ -14,12 +14,21 @@
 // 上游一律指到本机假上游（tests/panel-upstream.ts）：这一套不发一个出机器的请求。
 // 平台与账号用 admin RPC 建，收尾自己删掉，不给下一个用例留数据。
 
-import { createHash } from 'node:crypto';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
-import { addAccount, adminRpc, dropPlatform, login, QINIU_BASE_URL, seedPlatform } from './panel.ts';
+import {
+  addAccount,
+  adminRpc,
+  credentialsOnServer,
+  dropPlatform,
+  fingerprintOf,
+  login,
+  openAccountsOf,
+  QINIU_BASE_URL,
+  seedPlatform,
+} from './panel.ts';
 import { UPSTREAM_BASE, startPanelUpstream } from './panel-upstream.ts';
 
 /** 弹窗里贴的那把推理 key —— 编造的样例。 */
@@ -28,33 +37,6 @@ const KEY = 'sk-E2E-OPEN-TESTONLY'; // privacy:allow — 编造的样例
 /** 额度那一段贴的值 —— 编造的样例。 */
 const COOKIE = 'c=E2E-TESTONLY'; // privacy:allow — 编造的样例
 
-/** 服务端那边这个账号的凭据行。 */
-interface CredentialRow {
-  accountId?: string;
-  kind?: string;
-  label?: string;
-  fingerprint?: string;
-  masked?: string;
-  status?: string;
-}
-
-/** 进「平台」页并展开某个平台那一行的账号区。 */
-async function openAccountsOf(
-  screen: Screen,
-  browser: Browser,
-  platformId: string,
-): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await screen
-    .getByRole('button', { name: `展开 ${platformId} 的账号与凭据` })
-    .click();
-  await expect(
-    screen.getByRole('button', { name: `收起 ${platformId} 的账号与凭据` }),
-  ).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
 
 /**
  * 点账号那一行的凭据入口，返回弹窗。
@@ -85,18 +67,6 @@ async function openKeysDialog(
   return dialog;
 }
 
-/** 服务端现在有这个账号的哪几条凭据。 */
-async function credentialsOnServer(accountId: string): Promise<CredentialRow[]> {
-  const listed = await adminRpc<{ credentials?: CredentialRow[] }>('ListCredentials', {
-    accountId,
-  });
-  return (listed.credentials ?? []).filter((row) => row.accountId === accountId);
-}
-
-/** 值的指纹：与 lib/account/credentials.ts 的 fingerprintOf 同一个算法。 */
-function fingerprintOf(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 12);
-}
 
 /** 收尾：这次自己建的平台（连账号与凭据）一起删掉。 */
 async function drop(platformId: string): Promise<void> {

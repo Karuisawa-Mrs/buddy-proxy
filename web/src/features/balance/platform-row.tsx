@@ -17,6 +17,7 @@ import {
   type PlatformQuotas,
 } from '@/features/balance/platform-quotas'
 import { useBalance } from '@/features/balance/api'
+import { accountDisplayName } from '@/features/upstreams/account-name'
 import { describeErrorText } from '@/lib/errors'
 import type {
   Upstream,
@@ -28,14 +29,14 @@ function detailId(upstreamId: string): string {
   return `quota-detail-${upstreamId}`
 }
 
-/** 账号叫什么：只写名字，没有名字写未命名账号，不把数据库 id 摆出来。 */
+/** 账号叫什么：与账号行同一套规则（空白名字按未命名处理，不摆数据库 id）。 */
 function accountLabel(account: UpstreamQuota, t: TFunction): string {
-  return account.accountName?.trim() || t('upstreams.unnamedAccount')
+  return accountDisplayName({ accountName: account.accountName }, t)
 }
 
 /** 可见标题：有名字时用「账号 名字」，没名字直接用未命名文案。 */
 function accountHeading(account: UpstreamQuota, t: TFunction): string {
-  const name = account.accountName?.trim()
+  const name = (account.accountName ?? '').trim()
   if (!name) return t('upstreams.unnamedAccount')
   return t('balance.accountLabel', { name })
 }

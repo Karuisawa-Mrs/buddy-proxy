@@ -2,24 +2,10 @@ import type {
   CatalogModel,
   ModelOverride,
 } from '@/gen/agentfacade/admin/v1/admin_pb'
-import { intFieldProblem, MAX_INT32 } from '@/lib/int-field'
+import { intFieldProblem, intFieldProblemText } from '@/lib/int-field'
+import type { TriState } from '@/components/tri-state-select'
 import i18n from '@/lib/i18n'
 import { splitLevels } from '@/components/model-levels-field'
-
-/**
- * 整数格子的判据仍是 lib/int-field 那份；这里只把那半句话翻成面板语言。
- * 认不出的原文原样透出（那句话不是面板写的）。
- */
-function translatedIntProblem(text: string): string | null {
-  const problem = intFieldProblem(text)
-  if (problem === null) return null
-  if (problem === '要填整数') return i18n.t('openPlatforms.intNeedInteger')
-  if (problem === '不能是负数') return i18n.t('openPlatforms.intNotNegative')
-  if (problem === `不能超过 ${MAX_INT32}`) {
-    return i18n.t('openPlatforms.intExceedsMax', { max: MAX_INT32 })
-  }
-  return problem
-}
 
 /**
  * 「自定义模型」弹窗的纯逻辑：行怎么摆出来、保存时发什么。
@@ -168,8 +154,9 @@ export type EditableText = Exclude<TextField, 'effortOptions'>
  * 三态的开关：`inherit` 是「用原来的值」—— 不写这一格，也就是不上人工值。
  *
  * 目录里那一条本来就带着布尔值，所以它的初值是 yes/no，不是 inherit。
+ * 定义在共享下拉那一份：自定义模型弹窗与这里用的是同一组取值。
  */
-export type TriState = 'inherit' | 'yes' | 'no'
+export type { TriState }
 
 /** 弹窗里的一行：目录里的一条，或者人工加的一条。 */
 export interface ModelRow {
@@ -676,8 +663,12 @@ function numberValue(text: string): number | undefined {
 
 /** 整数那几格：只收非负整数，超了 int32 也先拦下。判据与主路由那个弹窗同一份。 */
 function countMessage(text: string, label: string): string | null {
-  const problem = translatedIntProblem(text)
-  return problem ? i18n.t('openPlatforms.fieldNeedInteger', { field: label, problem }) : null
+  const problem = intFieldProblem(text)
+  if (problem === null) return null
+  return i18n.t('openPlatforms.fieldNeedInteger', {
+    field: label,
+    problem: intFieldProblemText(problem),
+  })
 }
 
 /** 倍率：是个数就行，不能是负数；空着表示不知道。 */

@@ -528,6 +528,33 @@ describe('上游页的平台列表', () => {
     expect(screen.queryByText('42')).not.toBeInTheDocument()
   })
 
+  it('账号别名只有空白时同样显示未命名账号', async () => {
+    const user = userEvent.setup({ delay: null })
+    const client = clientWith([
+      platform({
+        accounts: [
+          create(AccountSchema, {
+            id: '43',
+            platform: 'minimax',
+            alias: '   ',
+            enabled: true,
+            status: 'usable',
+            credentialCount: 1,
+          }),
+        ],
+      }),
+    ])
+
+    renderWithClient({ client, children: <UpstreamsPage /> })
+    await user.click(
+      await screen.findByRole('button', {
+        name: '展开 minimax 的账号与凭据',
+      })
+    )
+    expect(await screen.findByText('未命名账号')).toBeInTheDocument()
+    expect(screen.queryByText('43')).not.toBeInTheDocument()
+  })
+
   it('平台下没有账号：展开时说明没有账号', async () => {
     const user = userEvent.setup({ delay: null })
     const client = clientWith([

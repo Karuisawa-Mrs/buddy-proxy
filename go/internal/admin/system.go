@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -615,24 +616,35 @@ func readTailFile(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return readTail(f, maxBytes)
+}
+
+// readTail returns up to the last maxBytes of an open file. It keeps
+// reading until the tail is complete (io.ReadAll over io.LimitReader): a
+// single f.Read hands back only what one filesystem call returns and can
+// come back short (network filesystems, a file growing under the reader),
+// which the previous `f.Read(buf)` silently returned as a truncated tail.
+func readTail(f tailSource, maxBytes int64) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	size := info.Size()
-	var offset int64
-	if size > maxBytes {
+	offset := int64(0)
+	if size := info.Size(); size > maxBytes {
 		offset = size - maxBytes
 	}
-	if _, err := f.Seek(offset, 0); err != nil {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, err
 	}
-	buf := make([]byte, size-offset)
-	n, err := f.Read(buf)
-	if err != nil && n == 0 {
-		return nil, err
-	}
-	return buf[:n], nil
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+// tailSource is the file face readTail needs; *os.File satisfies it, and a
+// test double can answer short reads to prove the whole tail is collected.
+type tailSource interface {
+	io.Reader
+	io.Seeker
+	Stat() (os.FileInfo, error)
 }
 
 func (s *service) dataDir() string {

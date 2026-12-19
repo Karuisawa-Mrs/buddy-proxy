@@ -11,6 +11,7 @@ extend:
   setup:
     preExec: sh .pi/worktree-setup.sh
   permissions:
+    allowTools: [fffind, ffgrep]
     scope: ["."]
     write:
       # 本分：组合根、插件契约、跨平台种类契约，以及它们各自的对应用例。

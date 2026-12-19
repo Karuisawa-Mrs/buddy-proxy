@@ -87,7 +87,7 @@ describe('错误统计页的请求参数', () => {
     })
     expect(await screen.findByText('共 120 组')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: /429/ }))
+    await user.click(screen.getByRole('radio', { name: /429/ }))
     await waitFor(() =>
       expect(requests[requests.length - 1]).toEqual({
         window: '7d',

@@ -27,31 +27,31 @@ import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
 import type { Locator, Screen } from 'e2e';
 import {
+  ACCOUNT_KEY,
+  LARGE,
+  LEVEL_OPTIONS,
+  PLAIN,
+  closeLevels,
+  enterPanel,
+  levelItem,
+  levelTrigger,
+  openLevels,
+  openModels,
+  pickModel,
+  pickOption,
+  rowOf,
+  savedOverride,
+} from './panel-model-dialog.ts';
+import {
   addAccount,
   adminRpc,
   dropPlatform,
-  login,
+  openCataloguedPlatform,
   seedPlatform,
   setAccountKey,
 } from './panel.ts';
 import { UPSTREAM_BASE, readFixture, startPanelUpstream } from './panel-upstream.ts';
 
-/** 带档位那份目录里的模型（`test/fixtures/panel-e2e/catalog-models-efforts.json`）。 */
-const LARGE = 'effort-probe-large';
-
-/** 目录没报档位那份目录里的模型（`test/fixtures/panel-e2e/catalog-models.json`）。 */
-const PLAIN = 'glm-4.5';
-
-/** 固定七档，可选档位下拉里一直摆全这七项（顺序固定）。 */
-const LEVEL_OPTIONS = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const;
 
 /** 那份目录里的模型条数（面板行上「N 个模型」那个 N）。 */
 function plainCatalogSize(): number {
@@ -60,121 +60,25 @@ function plainCatalogSize(): number {
   return (body.data ?? []).length;
 }
 
-/** 账号上那把 key —— 编造的样例。 */
-const ACCOUNT_KEY = 'sk-E2E-LEVELS-TESTONLY'; // privacy:allow — 编造的样例
-
-/** 平台那一行。 */
-function rowOf(screen: Screen, text: string): Locator {
-  return screen.getByRole('row').filter({ hasText: text });
-}
-
-/** 进面板的「平台」页（每个测试开头走一次：每个 attempt 都是新浏览器）。 */
-async function enterPanel(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
-
-/** 点某个平台那一行的「模型数量」入口，返回弹窗。 */
-async function openModels(screen: Screen, label: string): Promise<Locator> {
-  const row = rowOf(screen, label);
-  await expect(row).toBeVisible();
-  await row.getByRole('button', { name: /个模型/ }).click();
-  const dialog = screen.getByRole('dialog', { name: `自定义模型 · ${label}` });
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-/** 在「模型 id」下拉里选一条模型。 */
-async function pickModel(
-  screen: Screen,
-  dialog: Locator,
-  id: string,
-): Promise<void> {
-  await dialog.getByRole('combobox', { name: '模型 id' }).click();
-  await screen.getByRole('option', { name: id, exact: true }).click();
-  await expect(dialog.getByRole('combobox', { name: '模型 id' })).toContainText(id);
-}
-
-/** 下拉里点一个选项（下拉浮在最上层，选项挂在 screen 上）。 */
-async function pickOption(
-  screen: Screen,
-  combobox: Locator,
-  label: string,
-): Promise<void> {
-  await combobox.click();
-  await screen.getByRole('option', { name: label, exact: true }).click();
-  await expect(screen.getByRole('option', { name: label, exact: true })).toBeHidden();
-}
-
-/** 「可选档位」那个多选触发按钮。 */
-function levelTrigger(dialog: Locator): Locator {
-  return dialog.getByRole('button', { name: '可选档位' });
-}
-
-/** 档位菜单里的某一项。 */
-function levelItem(screen: Screen, level: string): Locator {
-  return screen.getByRole('menuitemcheckbox', { name: level, exact: true });
-}
-
-/** 展开档位菜单，确认七项都在。 */
-async function openLevels(screen: Screen, dialog: Locator): Promise<void> {
-  await levelTrigger(dialog).click();
-  await expect(screen.getByRole('menuitemcheckbox')).toHaveCount(
-    LEVEL_OPTIONS.length,
-  );
-}
-
-/** 关掉档位菜单（Escape）并确认菜单收了。 */
-async function closeLevels(screen: Screen, browser: Browser): Promise<void> {
-  await browser.keyboard.press('Escape');
-  await expect(screen.getByRole('menuitemcheckbox')).toHaveCount(0);
-}
-
-/** 弹窗里那一条模型的人工元数据（服务端存下来的样子）。 */
-async function savedOverride(
-  platformId: string,
-  modelId: string,
-): Promise<{ effortOptions?: { levels?: string[] }; reasoning?: boolean } | undefined> {
-  const saved = await adminRpc<{
-    overrides?: Array<{
-      id: string;
-      reasoning?: boolean;
-      effortOptions?: { levels?: string[] };
-    }>;
-  }>('ListModelOverrides', { platformId });
-  return (saved.overrides ?? []).find((item) => item.id === modelId);
-}
 
 test('档位（目录报了）：默认选中三档，勾掉一档再勾一档，存下去按固定顺序，重开仍是它', async ({
   app,
   screen,
   browser,
 }) => {
-  const upstream = await startPanelUpstream();
-  upstream.reset();
-
   const platform = 'e2e-levels-tiers';
   const label = 'E2E 档位站';
   try {
-    // 平台的地址就是假上游那条「带档位的目录」的路由。
-    await seedPlatform({
+    // 平台 + 账号 + key，再把目录拉进面板：这一颗数据来自假上游那份答复，
+    // 不是面板自己编的。
+    const row = await openCataloguedPlatform(app, screen, browser, {
       id: platform,
       label,
-      kind: 'openai',
-      baseUrl: `${UPSTREAM_BASE}/efforts/v1`,
+      catalogPath: '/efforts/v1',
+      accountAlias: '档位一号',
+      key: ACCOUNT_KEY,
+      modelCount: 2,
     });
-    const account = await addAccount(platform, '档位一号');
-    await setAccountKey(account, ACCOUNT_KEY);
-
-    await app.open();
-    await enterPanel(screen, browser);
-    const row = rowOf(screen, label);
-    await expect(row).toBeVisible();
-    // 先把目录拉进面板（这一颗数据来自假上游那份答复，不是面板自己编的）。
-    await row.getByRole('button', { name: '刷新模型目录' }).click();
-    await expect(row).toContainText('2 个模型');
 
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, LARGE);
@@ -243,28 +147,18 @@ test('档位（目录没报）：照样能自己勾档位，也能勾掉 —— 
   screen,
   browser,
 }) => {
-  const upstream = await startPanelUpstream();
-  upstream.reset();
-
   const platform = 'e2e-levels-plain';
   const label = 'E2E 无档位站';
   try {
     // 这条路由回放的是那份没报档位的目录：模型在，但一档都没报。
-    await seedPlatform({
+    const row = await openCataloguedPlatform(app, screen, browser, {
       id: platform,
       label,
-      kind: 'openai',
-      baseUrl: `${UPSTREAM_BASE}/v1`,
+      catalogPath: '/v1',
+      accountAlias: '无档位一号',
+      key: ACCOUNT_KEY,
+      modelCount: plainCatalogSize(),
     });
-    const account = await addAccount(platform, '无档位一号');
-    await setAccountKey(account, ACCOUNT_KEY);
-
-    await app.open();
-    await enterPanel(screen, browser);
-    const row = rowOf(screen, label);
-    await expect(row).toBeVisible();
-    await row.getByRole('button', { name: '刷新模型目录' }).click();
-    await expect(row).toContainText(`${plainCatalogSize()} 个模型`);
 
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, PLAIN);
@@ -318,27 +212,17 @@ test('档位（不支持 thinking）：按钮仍在原地但灰着，菜单打�
   screen,
   browser,
 }) => {
-  const upstream = await startPanelUpstream();
-  upstream.reset();
-
   const platform = 'e2e-levels-none';
   const label = 'E2E 不支持档位站';
   try {
-    await seedPlatform({
+    const row = await openCataloguedPlatform(app, screen, browser, {
       id: platform,
       label,
-      kind: 'openai',
-      baseUrl: `${UPSTREAM_BASE}/efforts/v1`,
+      catalogPath: '/efforts/v1',
+      accountAlias: '档位二号',
+      key: ACCOUNT_KEY,
+      modelCount: 2,
     });
-    const account = await addAccount(platform, '档位二号');
-    await setAccountKey(account, ACCOUNT_KEY);
-
-    await app.open();
-    await enterPanel(screen, browser);
-    const row = rowOf(screen, label);
-    await expect(row).toBeVisible();
-    await row.getByRole('button', { name: '刷新模型目录' }).click();
-    await expect(row).toContainText('2 个模型');
 
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, LARGE);
@@ -368,27 +252,17 @@ test('档位（一档都没留）：保存禁用并报错指名那一格，再�
   screen,
   browser,
 }) => {
-  const upstream = await startPanelUpstream();
-  upstream.reset();
-
   const platform = 'e2e-levels-empty';
   const label = 'E2E 空档位站';
   try {
-    await seedPlatform({
+    const row = await openCataloguedPlatform(app, screen, browser, {
       id: platform,
       label,
-      kind: 'openai',
-      baseUrl: `${UPSTREAM_BASE}/efforts/v1`,
+      catalogPath: '/efforts/v1',
+      accountAlias: '档位三号',
+      key: ACCOUNT_KEY,
+      modelCount: 2,
     });
-    const account = await addAccount(platform, '档位三号');
-    await setAccountKey(account, ACCOUNT_KEY);
-
-    await app.open();
-    await enterPanel(screen, browser);
-    const row = rowOf(screen, label);
-    await expect(row).toBeVisible();
-    await row.getByRole('button', { name: '刷新模型目录' }).click();
-    await expect(row).toContainText('2 个模型');
 
     const dialog = await openModels(screen, label);
     await pickModel(screen, dialog, LARGE);

@@ -13,11 +13,10 @@
 // （`lib/admin/usage.ts` 的 byTokens），所以「截的是排序后的前 10」才有
 // 确定的答案可以断言。展开/翻页不在这一份的范围里。
 
-import { execFileSync } from 'node:child_process';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import type { Browser } from '@e2e-dev/web';
-import { consoleErrors, dataDir, login, watchConsole } from './panel.ts';
+import { consoleErrors, login, runSeed, watchConsole } from './panel.ts';
 import type { Screen } from 'e2e';
 
 /** 一张 BreakdownCard 摆出来的东西：说明文案 + 每行的桶 key 与右侧统计。 */
@@ -69,11 +68,7 @@ const UPSTREAM_4 = 'e2e-usage-top-4';
 
 /** 铺一份用量事件（形状见 tests/seed-usage.ts）。 */
 function seedUsage(preset: string, upstreamId: string): void {
-  execFileSync(
-    process.execPath,
-    ['--experimental-strip-types', 'tests/seed-usage.ts', preset, upstreamId],
-    { env: { ...process.env, FACADE_DATA_DIR: dataDir() }, stdio: 'pipe' },
-  );
+  runSeed('seed-usage', [preset, upstreamId]);
 }
 
 /** 进面板再跳到这一份用量的深链接（每个 attempt 都是新浏览器）。 */

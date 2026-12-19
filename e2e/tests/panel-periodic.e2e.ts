@@ -31,84 +31,52 @@
 // 的目标转发到平台行地址的假上游，回包带假上游标记。钉的是 a423140c 的
 // 直通修复落地后、kind=responses 不再被当成别的方言打错路径。
 
-import { createServer } from 'node:http';
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 import {
   BASE,
   addAccount,
   adminRpc,
+  ACCOUNT_KEY,
   dropPlatform,
   seedPlatform,
   setAccountKey,
 } from './panel.ts';
+import { startEphemeralUpstream } from './panel-upstream.ts';
+import type { UpstreamHit } from './panel-upstream.ts';
+import type { ServerResponse } from 'node:http';
 
 const PLATFORM = 'e2e-periodic-responses';
 const MODEL_ID = 'e2e-periodic-published';
 const UPSTREAM_MODEL = 'e2e-periodic-upstream-model';
 /** 假上游回包里的标记：出现它就证明请求真的到了假上游、答复真的回来了。 */
 const REPLY_MARKER = 'e2e-periodic-reply-marker';
-const ACCOUNT_KEY = 'sk-E2E-PERIODIC-TESTONLY'; // privacy:allow — 编造的样例
-
-interface UpstreamCall {
-  path: string;
-  model: string;
-  authorization: string;
-}
 
 /**
  * 只答 POST /v1/responses 的假上游：回 Responses 形状的完成答复，正文带
- * REPLY_MARKER。收下来的每次请求都留着，断言要看上游收到的是不是目标
- * 模型名、带的是不是账号上那把 key——光看网关回包证明不了请求走到哪儿。
+ * REPLY_MARKER。收下来的请求由 `startEphemeralUpstream` 记着：断言要看上游收到
+ * 的是不是目标模型名、带的是不是账号上那把 key —— 光看网关回包证明不了请求
+ * 走到哪儿。
  */
-async function startFakeResponsesUpstream(): Promise<{
-  base: string;
-  seen: UpstreamCall[];
-  close: () => Promise<void>;
-}> {
-  const seen: UpstreamCall[] = [];
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const raw = Buffer.concat(chunks).toString('utf8');
-    let model = '';
-    try {
-      model = String((JSON.parse(raw || '{}') as { model?: string }).model ?? '');
-    } catch {
-      model = '';
-    }
-    seen.push({
-      path: req.url ?? '',
-      model,
-      authorization: String(req.headers.authorization ?? ''),
-    });
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        id: 'resp_e2e_periodic',
-        object: 'response',
-        status: 'completed',
-        model,
-        output: [
-          {
-            type: 'message',
-            id: 'msg_e2e_periodic',
-            role: 'assistant',
-            content: [{ type: 'output_text', text: REPLY_MARKER }],
-          },
-        ],
-        usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
-      }),
-    );
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  return {
-    base: `http://127.0.0.1:${port}`,
-    seen,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  };
+function answerResponses(hit: UpstreamHit, res: ServerResponse): void {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(
+    JSON.stringify({
+      id: 'resp_e2e_periodic',
+      object: 'response',
+      status: 'completed',
+      model: hit.model,
+      output: [
+        {
+          type: 'message',
+          id: 'msg_e2e_periodic',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: REPLY_MARKER }],
+        },
+      ],
+      usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
+    }),
+  );
 }
 
 /**
@@ -117,7 +85,7 @@ async function startFakeResponsesUpstream(): Promise<{
  * /responses 结尾、模型名是目标名、带的是账号 key。
  */
 test('推理直通：kind=responses 平台经 /v1/responses 拿到假上游回包标记', async ({ app }) => {
-  const upstream = await startFakeResponsesUpstream();
+  const upstream = await startEphemeralUpstream(answerResponses);
   let saved = false;
   try {
     await seedPlatform({
@@ -160,7 +128,7 @@ test('推理直通：kind=responses 平台经 /v1/responses 拿到假上游回�
     expect(answer.status).toBe(200);
     expect(text).toContain(REPLY_MARKER);
 
-    const calls = upstream.seen.filter((entry) => entry.path.endsWith('/responses'));
+    const calls = upstream.hits.filter((entry) => entry.path.endsWith('/responses'));
     expect(calls).toHaveLength(1);
     expect(calls[0]?.model).toBe(UPSTREAM_MODEL);
     expect(calls[0]?.authorization).toContain(ACCOUNT_KEY);

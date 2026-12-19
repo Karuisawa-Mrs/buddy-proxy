@@ -33,10 +33,27 @@ import {
   expectSamePage,
   login,
   markPage,
+  publishedModel,
   seedOpenPlatform,
   seedPlatform,
   setAccountKey,
 } from './panel.ts';
+import {
+  ACCOUNT_KEY,
+  LARGE,
+  LEVEL_OPTIONS,
+  SMALL,
+  closeLevels,
+  enterPanel,
+  levelItem,
+  levelTrigger,
+  openLevels,
+  openModels,
+  pickModel,
+  pickOption,
+  rowOf,
+  savedOverride,
+} from './panel-model-dialog.ts';
 import { UPSTREAM_BASE, startPanelUpstream } from './panel-upstream.ts';
 
 /** 弹窗里那条挡住保存的说明（`model-overrides.ts` 的原文）。 */
@@ -48,139 +65,6 @@ const THINKING_OPTIONS = ['不支持 thinking', '固定档位', '档位可选'] 
 /** 「是否支持 Tool Call」的三个选项，逐字。 */
 const TOOL_OPTIONS = ['用原来的值', '是', '否'] as const;
 
-/** 带档位那份目录里的模型（`test/fixtures/panel-e2e/catalog-models-efforts.json`）。 */
-const LARGE = 'effort-probe-large';
-const SMALL = 'effort-probe-small';
-
-/** 账号上那把 key —— 编造的样例。 */
-const ACCOUNT_KEY = 'sk-E2E-MODELS-TESTONLY'; // privacy:allow — 编造的样例
-
-/** 平台那一行。 */
-function rowOf(screen: Screen, text: string): Locator {
-  return screen.getByRole('row').filter({ hasText: text });
-}
-
-/** 进面板的「平台」页（每个测试开头走一次：每个 attempt 都是新浏览器）。 */
-async function enterPanel(screen: Screen, browser: Browser): Promise<void> {
-  await login(screen);
-  await screen.getByRole('link', { name: '平台' }).click();
-  await expect(screen.getByRole('heading', { name: '平台' })).toBeVisible();
-  await expect(browser).toHaveURL('/admin/upstreams');
-}
-
-/**
- * 点某个平台那一行的「N 个模型」，返回弹窗。
- *
- * 前提：已经在「平台」页（`enterPanel` 过了）。不再走一次闸门 —— 已经登录着的时候
- * 闸门不在了，再找一次就是找空气。
- */
-async function openModels(screen: Screen, label: string): Promise<Locator> {
-  const row = rowOf(screen, label);
-  await expect(row).toBeVisible();
-  await row.getByRole('button', { name: /个模型/ }).click();
-  const dialog = screen.getByRole('dialog', { name: `自定义模型 · ${label}` });
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-/** 下拉里点一个选项（下拉是浮在最上层的一层，选项挂在 screen 上）。 */
-async function pickOption(
-  screen: Screen,
-  combobox: Locator,
-  label: string,
-): Promise<void> {
-  await combobox.click();
-  await screen.getByRole('option', { name: label, exact: true }).click();
-  await expect(screen.getByRole('option', { name: label, exact: true })).toBeHidden();
-}
-
-/** 弹窗里那一条模型的人工元数据（服务端存下来的样子）。 */
-async function savedOverride(
-  platformId: string,
-  modelId: string,
-): Promise<{
-  effortOptions?: { levels?: string[] };
-  thinking?: string;
-  reasoning?: boolean;
-  toolCall?: boolean;
-} | undefined> {
-  const saved = await adminRpc<{
-    overrides?: Array<{
-      id: string;
-      thinking?: string;
-      reasoning?: boolean;
-      toolCall?: boolean;
-      effortOptions?: { levels?: string[] };
-    }>;
-  }>('ListModelOverrides', { platformId });
-  return (saved.overrides ?? []).find((item) => item.id === modelId);
-}
-
-/** 回查服务端存下来的那个主路由模型（targets 按权重从大到小回）。 */
-async function storedModel(id: string): Promise<{
-  strategy?: string;
-  targets: Array<{ groupName?: string; upstreamModel?: string; weight?: number }>;
-}> {
-  const list = await adminRpc<{
-    models?: Array<{
-      id: string;
-      strategy?: string;
-      targets?: Array<{
-        groupName?: string;
-        upstreamModel?: string;
-        weight?: number;
-      }>;
-    }>;
-  }>('ListPublishedModels', {});
-  const found = (list.models ?? []).find((model) => model.id === id);
-  return { strategy: found?.strategy, targets: found?.targets ?? [] };
-}
-
-/** 固定七档，可选档位下拉里一直摆全这七项（顺序固定）。 */
-const LEVEL_OPTIONS = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const;
-
-/** 「可选档位」那个多选触发按钮。 */
-function levelTrigger(dialog: Locator): Locator {
-  return dialog.getByRole('button', { name: '可选档位' });
-}
-
-/** 档位菜单里的某一项。 */
-function levelItem(screen: Screen, level: string): Locator {
-  return screen.getByRole('menuitemcheckbox', { name: level, exact: true });
-}
-
-/** 展开档位菜单，确认七项都在。 */
-async function openLevels(screen: Screen, dialog: Locator): Promise<void> {
-  await levelTrigger(dialog).click();
-  await expect(screen.getByRole('menuitemcheckbox')).toHaveCount(
-    LEVEL_OPTIONS.length,
-  );
-}
-
-/** 关掉档位菜单（Escape）并确认菜单收了。 */
-async function closeLevels(screen: Screen, browser: Browser): Promise<void> {
-  await browser.keyboard.press('Escape');
-  await expect(screen.getByRole('menuitemcheckbox')).toHaveCount(0);
-}
-
-/** 在「模型 id」下拉里选一条目录模型。 */
-async function pickModel(
-  screen: Screen,
-  dialog: Locator,
-  id: string,
-): Promise<void> {
-  await dialog.getByRole('combobox', { name: '模型 id' }).click();
-  await screen.getByRole('option', { name: id, exact: true }).click();
-  await expect(dialog.getByRole('combobox', { name: '模型 id' })).toContainText(id);
-}
 
 test('自定义模型（目录空）：新行默认档位可选并选着 low/medium/high，Tool Call 默认是；档位全取消时挡住并当场说清', async ({
   app,
@@ -577,9 +461,9 @@ test('主路由模型：balance 下手填权重 7 / 3 存住，切回依次回�
     await expect(create).toBeHidden();
     saved = true;
 
-    const stored = await storedModel(modelId);
-    expect(stored.strategy).toBe('balance');
-    expect(stored.targets.map((target) => [target.upstreamModel, target.weight])).toEqual([
+    const stored = await publishedModel(modelId);
+    expect(stored?.strategy).toBe('balance');
+    expect(stored?.targets.map((target) => [target.upstreamModel, target.weight])).toEqual([
       ['fake-model-one', 7],
       ['fake-model-two', 3],
     ]);
@@ -612,10 +496,10 @@ test('主路由模型：balance 下手填权重 7 / 3 存住，切回依次回�
     await edit.getByRole('button', { name: '保存' }).click();
     await expect(edit).toBeHidden();
 
-    const after = await storedModel(modelId);
-    expect(after.strategy).toBe('fallback');
+    const after = await publishedModel(modelId);
+    expect(after?.strategy).toBe('fallback');
     // 份额不跨策略留着：同一批目标、同样的先后，权重是位次推导的 2 / 1。
-    expect(after.targets.map((target) => [target.upstreamModel, target.weight])).toEqual([
+    expect(after?.targets.map((target) => [target.upstreamModel, target.weight])).toEqual([
       ['fake-model-one', 2],
       ['fake-model-two', 1],
     ]);

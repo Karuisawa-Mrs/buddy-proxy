@@ -10,8 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { ProviderKeyInputs } from '@/components/provider-key-inputs'
 import type { ProviderKeyLayout } from '@/features/accounts/provider-key-fields'
 
 /**
@@ -61,29 +60,17 @@ export function ProviderKeysDialog({
           </DialogDescription>
         </DialogHeader>
         <div className='grid gap-3'>
-          {layout.fields.map((field, index) => (
-            <div className='grid gap-2' key={field.id}>
-              <Label htmlFor={field.id}>{field.label}</Label>
-              <Input
-                id={field.id}
-                type='password'
-                placeholder={field.placeholder}
-                value={values[index] ?? ''}
-                onChange={(event) =>
-                  setValues((prev) => {
-                    const next = [...prev]
-                    next[index] = event.target.value
-                    return next
-                  })
-                }
-                className='font-mono text-xs'
-                autoComplete='off'
-              />
-              {field.hint ? (
-                <p className='text-xs text-muted-foreground'>{field.hint}</p>
-              ) : null}
-            </div>
-          ))}
+          <ProviderKeyInputs
+            fields={layout.fields}
+            values={values}
+            onChange={(index, value) =>
+              setValues((prev) => {
+                const next = [...prev]
+                next[index] = value
+                return next
+              })
+            }
+          />
         </div>
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)}>

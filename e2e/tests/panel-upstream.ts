@@ -39,6 +39,7 @@
 
 import { createServer, type Server } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { UPSTREAM_BASE, UPSTREAM_PORT } from './paths.ts';
 const CUSTOM_ALPHABET = '_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!';
 const STD_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const FROM_CUSTOM = new Map<string, string>();
@@ -61,11 +62,8 @@ function legacyModelKey(body: Record<string, any>): string {
 }
 
 /** 假上游的端口：`panel-e2e-app.sh` 里的默认值与这里必须一致。 */
-export const UPSTREAM_PORT = Number(process.env.PANEL_E2E_UPSTREAM_PORT ?? 6820);
-
-/** 假上游的地址（网关那几格设置指的就是它）。 */
-export const UPSTREAM_BASE = `http://127.0.0.1:${UPSTREAM_PORT}`;
-
+/** 假上游的端口与地址在 `paths.ts`（config 也要读它）：这里转出去，用例照旧从这儿拿。 */
+export { UPSTREAM_PORT, UPSTREAM_BASE };
 /** 一份录下来的答复：`{ upstream, status, headers, body }`。 */
 interface Fixture {
   /** 录的时候那个地址（只用于说明这份答复对应哪条路）。 */
@@ -445,4 +443,56 @@ function modelOf(raw: string): string {
       return '';
     }
   }
+}
+
+/** 一个按用例自己答的临时假上游。 */
+export interface EphemeralUpstream {
+  /** 地址（用例把它填进平台行）。 */
+  base: string;
+  /** 收过的请求，按先后。 */
+  hits: UpstreamHit[];
+  /** 停下来（用例收尾用）。 */
+  close(): Promise<void>;
+}
+
+/**
+ * 起一个临时假上游：`listen(0)` 让系统挑端口，答复由 `handler` 现写。
+ *
+ * 与固定端口那份（`startPanelUpstream`）的分工：那一份回放 `fixtures/` 里的实录，
+ * 端口写死在网关启动前指好的设置里；这一份只服务一条用例，编出来的答复（推理
+ * 回包、目录条数之类）写在 handler 里，地址由用例自己填进平台行。
+ *
+ * 收过的请求统一记成 `UpstreamHit`：断言要看的是「上游到底收到了什么」。
+ */
+export async function startEphemeralUpstream(
+  handler: (hit: UpstreamHit, res: import('node:http').ServerResponse) => void | Promise<void>,
+): Promise<EphemeralUpstream> {
+  const hits: UpstreamHit[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const hit: UpstreamHit = {
+      method: req.method ?? 'GET',
+      path: url.pathname,
+      query: url.search,
+      fixture: null,
+      authorization: String(req.headers.authorization ?? ''),
+      apiKey: String(req.headers['x-api-key'] ?? ''),
+      model: modelOf(raw),
+      body: raw,
+    };
+    hits.push(hit);
+    await handler(hit, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  server.unref();
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    base: `http://127.0.0.1:${port}`,
+    hits,
+    close: () => close(server),
+  };
 }

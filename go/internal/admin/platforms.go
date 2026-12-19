@@ -737,18 +737,6 @@ func (s *service) RefreshPlatformModels(
 	}), nil
 }
 
-func sameModelList(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 func sameTraits(a, b map[string]modelTraits) bool {
 	ab, _ := json.Marshal(a)
 	bb, _ := json.Marshal(b)
