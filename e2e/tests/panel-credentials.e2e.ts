@@ -32,9 +32,11 @@ import {
   credentialsOnServer,
   dropPlatform,
   openAccountsOf,
+  platformExists,
   QINIU_BASE_URL,
   runSeed,
   seedPlatform,
+  setPluginState,
 } from './panel.ts';
 
 /** 面板上认的三个类型（`web/src/lib/credential-kind.ts` 的那张表）。 */
@@ -81,10 +83,8 @@ function seedCredentials(shape: 'minimax', accountId: string): void {
 }
 
 /**
- * 收尾：只删除这次加的账号（连它的凭据）。
- *
- * 模拟客户端那几行（`minimax` 之类）是网关启动时自己播出来的：删了它整轮就少
- * 一个平台，后面的用例跟着红。所以这里不碰平台行。
+ * 收尾：只删除这次加的账号（连它的凭据）；平台行是否删除由调用方按「本次是否
+ * 由插件启用播种」决定。
  */
 async function dropAccount(accountId: string): Promise<void> {
   await adminRpc('DeleteAccount', { id: accountId }).catch(() => {});
@@ -109,9 +109,13 @@ test('凭据栏：只有会话的平台（MiniMax Code）恰好一条，类型�
   screen,
   browser,
 }) => {
-  // 模拟客户端那几行是启动时播出来的（`migrateSimulatedClients`），只加账号。
-  const account = await addAccount('minimax', '会话一号');
+  // minimax 是插件注册平台：冷启动插件 OFF 时平台行被隐藏。按真实流程先启用插件
+  // （启用即播种平台行，也让账号行有登录能力），跑完关回去并清掉本次建的平台。
+  const existed = await platformExists('minimax');
+  await setPluginState('minimax', 'PLUGIN_STATE_ACTIVE');
+  let account = '';
   try {
+    account = await addAccount('minimax', '会话一号');
     seedCredentials('minimax', account);
 
     await app.open();
@@ -131,8 +135,9 @@ test('凭据栏：只有会话的平台（MiniMax Code）恰好一条，类型�
       expect(readable).not.toContain(word);
     }
   } finally {
-    // 平台是启动时播出来的，不能删：只清自己加的那个账号。
-    await dropAccount(account);
+    if (account) await dropAccount(account);
+    await setPluginState('minimax', 'PLUGIN_STATE_OFF');
+    if (!existed) await dropPlatform('minimax').catch(() => {});
   }
 });
 
@@ -141,19 +146,21 @@ test('凭据栏：地址对上七牛插件的平台（openai）恰好两行 —�
   screen,
   browser,
 }) => {
-  // 厂商 kind 已经没了，老行迁成 openai + 规范推理地址。凭据那两段因此来自
-  // 两个地方：推理那一把归 kind（openai），额度那一段归插件 —— 插件按平台
-  // 地址自动匹配（地址填七牛声明的规范地址就是它），这条就是「额度那一段
-  // 由地址认出来」的证据。
+  // 厂商 kind 已经没了，老行迁成 openai + 规范推理地址。额度插件按平台地址自动匹配
+  // （Go 面只把启用中的插件挂到 platform.plugin_ids），所以先启用七牛；推理那一把
+  // 归 kind（openai），额度那一段归匹配上的七牛插件。
   const platform = 'e2e-creds-migrated';
-  await seedPlatform({
-    id: platform,
-    label: 'E2E 凭据四号站',
-    kind: 'openai',
-    baseUrl: QINIU_BASE_URL,
-  });
-  const account = await addAccount(platform, '凭据四号');
+  await setPluginState('qiniu', 'PLUGIN_STATE_ACTIVE');
+  let account = '';
   try {
+    await seedPlatform({
+      id: platform,
+      label: 'E2E 凭据四号站',
+      kind: 'openai',
+      baseUrl: QINIU_BASE_URL,
+    });
+    account = await addAccount(platform, '凭据四号');
+
     // 两段按位置写：推理 Key，然后是插件要的那一格（七牛的门户 cookie）。
     // 值都是编造的。
     const accountKey = 'sk-e2e-creds-key'; // privacy:allow — 编造的样例
@@ -184,11 +191,12 @@ test('凭据栏：地址对上七牛插件的平台（openai）恰好两行 —�
     }
     expect(await pageText(browser)).not.toContain('登录账号');
 
-    // 服务端那侧：推理那把是 api_key，插件那一格是 account；没有 login 那一条。
+    // 服务端那侧：推理那把是 api_key，插件那一格是插件字段；没有 login 那一条。
     const kinds = await kindsOnServer(account);
     expect(kinds).toContain('api_key');
     expect(kinds).not.toContain('login');
   } finally {
-    await dropPlatformAndAccount(platform, account);
+    if (account) await dropPlatformAndAccount(platform, account);
+    await setPluginState('qiniu', 'PLUGIN_STATE_OFF');
   }
 });

@@ -1,58 +1,41 @@
-// tests/panel-login.e2e.ts — 账号登录弹窗。
+// tests/panel-login.e2e.ts — 账号登录入口：哪些账号行给「登录」，哪些只给凭据入口。
 //
-// 这一套只碰面板与面板接口：上游一律关着，一次真请求都不发。所以只覆盖
-// **发起登录这一步不需要打上游**的那几种情况 —— 它们的样子由平台的 kind 决定：
+// 当前产品里「登录」按钮按平台关联插件的能力显隐（`platformPluginFacts` 的
+// canLogin = 关联插件启用中且带 LOGIN 能力；`provider-accounts.tsx` 的
+// showLoginFor 再按账号有没有可用登录会话决定）。开放平台（openai 这类用户
+// 自建平台）没有登录会话：账号行不给「登录」按钮，只给填推理 key 的入口；
+// 旧版「点登录当场说没有登录方式」的交互在面板上已经不可达（OpenAPI 的
+// BeginLogin 仍会对无登录插件的平台回那句话，但面板不会再发出这个请求）。
 //
-//   没有登录方式（openai / 用户自建的开放平台）：面板当场说清用 API Key，
-//   不开弹窗、不发请求。
-//
-// 厂商那几类的登录样子（sensenova / tokenrhythm 的账号密码、intern-ai 的 SSO
-// 链接）随那几个 kind 一起从代码里拿掉了，它们的用例跟着走了 —— 留着只能拿
-// openai 演一遍旧行为。
-//
-// 设备流（minimax / qoder）与浏览器流（workbuddy / zcode）的 authorize 一步要
-// 真去上游换一个设备码或 state，这一套的环境指不到假上游（见交付记录里的缺口），
-// 所以不点它们。
-//
-// 平台用 admin RPC 铺：方言类的平台是用户自己建的（id、地址都由建的人定），
-// 建完就在「平台」页那一行展开，登录按钮在账号那一行上。
+// 这一套只碰面板与面板接口：上游一律关着，一次真请求都不发。设备码 /
+// 浏览器流的真实登录由 tests/panel-login-flows.e2e.ts 对着假上游覆盖。
 
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
-import type { Browser } from '@e2e-dev/web';
-import type { Locator, Screen } from 'e2e';
-import { accountRow, addAccount, dropPlatform, login, openAccountsOf, seedPlatform } from './panel.ts';
+import { accountRow, addAccount, dropPlatform, openAccountsOf, seedPlatform } from './panel.ts';
 
-
-
-/** 点账号行上的「登录」。 */
-async function clickLogin(screen: Screen, alias: string): Promise<void> {
-  const row = accountRow(screen, alias);
-  await expect(row).toBeVisible();
-  await row.getByRole('button', { name: '登录' }).click();
-}
-
-
-test('没有登录方式的平台（开放平台）：点「登录」当场说清，不开弹窗也不发请求', async ({
+test('没有登录方式的平台（开放平台）：账号行不给「登录」按钮，只给填 API Key 的入口', async ({
   app,
   screen,
   browser,
 }) => {
-  // 开放平台没有会话登录：凭据就是一把 key。点了要说清没有这道口子，而不是留
-  // 一个转圈的弹窗让人等。
+  // 开放平台没有会话登录：凭据就是一把 key。账号行不该出现「登录」，只该给
+  // 「API Key」这个填 key 的入口（旧交互里点登录才提示没有登录方式，已取消）。
   await seedPlatform({ id: 'e2e-open-platform', label: 'E2E 开放站', kind: 'openai' });
   await addAccount('e2e-open-platform', '开放一号');
 
-  await app.open();
-  await openAccountsOf(screen, browser, 'e2e-open-platform');
+  try {
+    await app.open();
+    await openAccountsOf(screen, browser, 'e2e-open-platform');
 
-  await clickLogin(screen, '开放一号');
-
-  // 当场说清这个上游没有登录方式（具体那句话由服务端给，不在这里转述一遍）。
-  await expect(screen.getByText(/没有登录方式/)).toBeVisible();
-  // 没有登录会话，就没有弹窗、没有 login_id。
-  await expect(screen.getByRole('dialog')).toHaveCount(0);
-  expect(await browser.evaluate<string>('window.location.hash')).toBe('');
-
-  await dropPlatform('e2e-open-platform');
+    const row = accountRow(screen, '开放一号');
+    await expect(row).toBeVisible();
+    await expect(row.getByRole('button', { name: '登录' })).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'API Key' })).toBeVisible();
+    // 没有发起登录：没有弹窗、也没有写入 login_id。
+    await expect(screen.getByRole('dialog')).toHaveCount(0);
+    expect(await browser.evaluate<string>('window.location.hash')).toBe('');
+  } finally {
+    await dropPlatform('e2e-open-platform').catch(() => {});
+  }
 });
