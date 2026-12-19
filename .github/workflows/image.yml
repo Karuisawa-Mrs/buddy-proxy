@@ -125,6 +125,10 @@ jobs:
       # 刚推上去的两种架构都拉回本机验证：标签、提交号、面板产物、容器起不来
       # 这些问题要在这一步暴露，而不是等别人 pull 的时候才发现。arm64 容器在
       # x86 runner 上通过 QEMU 运行。
+      #
+      # 不能只靠 `docker pull --platform <arch> <tag>`：同一个 tag 先拉过 amd64
+      # 之后，runner 上再按 arm64 拉会报 "Image is up to date"，本地 tag 仍指向
+      # amd64。必须从 manifest list 里取该架构的 digest，按 digest 拉取再打 tag。
       - name: Pull and verify the pushed image for both architectures
         shell: bash
         env:
@@ -132,9 +136,32 @@ jobs:
           IMAGE: ${{ steps.meta.outputs.image }}
         run: |
           set -euo pipefail
+          raw=$(docker buildx imagetools inspect --raw "$IMAGE")
           for platform in linux/amd64 linux/arm64; do
             echo "── $platform ──"
-            docker pull --platform "$platform" "$IMAGE"
+            os="${platform%/*}"
+            arch="${platform#*/}"
+            digest=$(printf '%s' "$raw" | TARGET_OS="$os" TARGET_ARCH="$arch" node -e '
+              let input = "";
+              process.stdin.setEncoding("utf8");
+              process.stdin.on("data", (chunk) => input += chunk);
+              process.stdin.on("end", () => {
+                const manifests = JSON.parse(input).manifests || [];
+                const hit = manifests.find((m) =>
+                  m.platform &&
+                  m.platform.os === process.env.TARGET_OS &&
+                  m.platform.architecture === process.env.TARGET_ARCH
+                );
+                if (!hit) {
+                  console.error("manifest list 里没有 " + process.env.TARGET_OS + "/" + process.env.TARGET_ARCH);
+                  process.exit(1);
+                }
+                process.stdout.write(hit.digest);
+              });
+            ')
+            local_tag="agentfacade-verify:$arch"
+            docker pull "$IMAGE@$digest"
+            docker tag "$IMAGE@$digest" "$local_tag"
             VERIFY_PLATFORM="$platform" mise exec -- node --experimental-strip-types \
-              tools/verify-image.ts "$IMAGE"
+              tools/verify-image.ts "$local_tag"
           done
