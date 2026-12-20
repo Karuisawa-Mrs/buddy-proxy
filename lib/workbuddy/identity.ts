@@ -5,16 +5,19 @@
 // channel」，中文提示「请求被拦截，请重新发送」，tips 里写「这次调用没通过
 // 渠道校验，可能不是官方客户端发出的。请用官方版本重新发送。」
 //
-// 它认的不是请求头（头是模拟端写死的），是**系统提示词开头那句自报家门**。
-// 实测（2026-11-02，对真实的 WorkBuddy 上游打的几次请求）：
+// 它认的不是请求头（头是模拟端写死的），是**每条消息开头那句自报家门**。
+// 实测（2026-11-02 与 2026-12-20，对真实的 WorkBuddy 上游打的几次请求）：
 //
 //   "You are Claude Code, Anthropic's official CLI for Claude."
+//   "You are an AI agent powered by DeepSeek Harness."
 //
 //   · 大小写不管；
-//   · 前面有空格也算开头（前面有别的字就不算了）；
-//   · 出现在非开头的位置不算，出现在 user 消息里也不算；
-//   · 只有这一句被认出来（别的客户端的开场白：Cursor、Codex、OpenCode、
-//     pi、Kimi、Qwen……都放行）。
+//   · 第一行前面有空格也算开头（前面有别的字就不算了）；
+//   · 只认每条消息的**第一行**：同一段里的第二行、空行之后都不算；
+//   · 看的是 system、developer、assistant 三种消息，user 消息不看；
+//   · 一条消息的内容分成多段时，每一段各自算一次开头；
+//   · 除了 Claude Code，DeepSeek Harness（DSH）自己的开场白也被拒；
+//     别的客户端的开场白（Cursor、Codex、OpenCode、pi、Kimi、Qwen……）都放行。
 //
 // 所以模拟端把开头那一句换成自己的，剩下的提示词（工具约定、行为规则、
 // 上下文）原样送出去，一句不改。
@@ -44,22 +47,31 @@ export const DEFAULT_SYSTEM = "You are CodeBuddy Code.";
 /**
  * 别的客户端的自报家门，开头那句。
  *
- * 上游认的是「开头自称 Claude Code」。实测被认出来的只有那一句完整的话，
+ * 上游认的是「开头自称谁」。Claude Code 实测被认出来的是那一句完整的话，
  * 但判据是「开头那句自称谁」，所以这里连着那一句的后半截一起换掉 ——
  * 只换「You are Claude Code」几个字的话，后面「, Anthropic's official CLI
  * for Claude.」还留在那儿，读起来是半句话。
+ *
+ * DeepSeek Harness（DSH）自己的开场白同样被拒（2026-12-20 实测，业务码
+ * 11128）：前面整句一字不差就行，后面带不带句号、带不带别的字都拦。
  */
 const FOREIGN_IDENTITIES: Array<{ pattern: RegExp; replacement: string }> = [
   {
-    pattern: /^(\s*)You are Claude Code(?:,\s*Anthropic[’']s official CLI for Claude)?\.?/i,
+    pattern: /^([ \t]*)You are Claude Code(?:,\s*Anthropic[’']s official CLI for Claude)?\.?/i,
+    replacement: `$1${DEFAULT_SYSTEM}`,
+  },
+  {
+    pattern: /^([ \t]*)You are an AI agent powered by DeepSeek Harness\.?/i,
     replacement: `$1${DEFAULT_SYSTEM}`,
   },
 ];
 
 /**
- * 把系统提示词开头那句「我不是官方客户端」换掉。
+ * 把一段文本第一行那句「我不是官方客户端」换掉。
  *
  * 只动开头那一句：动多了就是改别人的提示词，动少了上游还认得出来。
+ * 开头的空白只认同一行里的空格与制表符：上游不把换行之后的字当开头
+ * （2026-12-20 实测，第二行的开场白放行），所以换行不能被吃到。
  */
 export function rewriteIdentity(content: string): string {
   let out = content;
@@ -70,17 +82,16 @@ export function rewriteIdentity(content: string): string {
 }
 
 /**
- * 系统提示词的内容：字符串，或者多段（OpenAI 的 content 数组）。
+ * 一条消息的内容：字符串，或者多段（OpenAI 的 content 数组）。
  *
- * 数组形式的处理跟字符串一样：上游看的是开头那段文本。
+ * 每一段文本各自算一次开头 —— 上游逐段看第一行（2026-12-20 实测：DSH 开头
+ * 放在第二段照样被拦），所以每一段都要过一遍。
  */
 export function rewriteSystemContent(content: unknown): unknown {
   if (typeof content === "string") return rewriteIdentity(content);
   if (!Array.isArray(content)) return content;
-  // 多段系统提示词：只有第一段是「开头」，后面的段上游不看开头。
-  return content.map((part, index) => {
-    if (index !== 0) return part;
-    // 第一段就是一段纯文本的时候，那段文本就是开头。
+  return content.map((part) => {
+    // 一段纯文本：那段文本就是开头。
     if (typeof part === "string") return rewriteIdentity(part);
     if (!part || typeof part !== "object") return part;
     const text = (part as { text?: unknown }).text;

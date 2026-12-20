@@ -17,8 +17,8 @@
 //     gateway has to look, or the agent sees an empty answer.
 //
 // And one that keeps the request alive: the upstream's channel check reads the
-// opening line of the system prompt and refuses a request that names another
-// client (see lib/workbuddy/identity.ts).
+// first line of every system, developer and assistant message and refuses a
+// request that names another client (see lib/workbuddy/identity.ts).
 
 import type { Json } from "../core/json.ts";
 import { createHash } from "node:crypto";
@@ -91,6 +91,9 @@ export interface WorkBuddyChat {
   session: WorkBuddySession;
 }
 
+/** 上游的渠道校验会看的角色（见 identity.ts）：user 消息不看。 */
+const SCANNED_ROLES = new Set(["system", "developer", "assistant"]);
+
 /**
  * The body the upstream expects, with the pieces the simulated client adds.
  *
@@ -105,24 +108,27 @@ export function buildChatBody(
   const out: Json = { ...body };
   // 数组是复制出来的：同一个 body 会依次交给好几个上游（主路由模型可以有
   // 多个目标），就地改了会把这一处的改写漏给下一个上游。
-  // The upstream's channel check also refuses the OpenAI `developer` role (code
-  // 11128, the same answer as for a foreign client): the official client only
-  // ever sends `system`. A `developer` message is the same thing under the
-  // newer name, so it goes out as a `system` message.
+  //
+  // 上游的渠道校验（见 identity.ts）看的是每条消息开头那句自报家门，看
+  // system、developer、assistant 三种消息，user 消息不看。所以改写的范围是
+  // 这三种消息里的每一段文本。
+  //
+  // 同一个校验还拒 OpenAI 的 `developer` 角色（一样是 11128）：官方客户端
+  // 只发 `system`。它是 `system` 在新版规范里的同一个东西，所以改成 `system`
+  // 发出去。
   const messages: Json[] = (Array.isArray(out.messages) ? [...(out.messages as Json[])] : []).map(
-    (message) =>
-      message && typeof message === "object" && (message as { role?: unknown }).role === "developer"
-        ? { ...(message as object), role: "system" }
-        : message,
+    (message) => {
+      if (!message || typeof message !== "object") return message;
+      const role = (message as { role?: unknown }).role;
+      const rewritten = SCANNED_ROLES.has(String(role))
+        ? { ...(message as object), content: rewriteSystemContent((message as { content?: unknown }).content) }
+        : message;
+      return role === "developer" ? { ...(rewritten as object), role: "system" } : rewritten;
+    },
   );
   if (!messages.length || messages[0]?.role !== "system") {
     out.messages = [{ role: "system", content: DEFAULT_SYSTEM }, ...messages];
   } else {
-    // 上游的渠道校验认的是系统提示词开头那句自报家门（见 identity.ts）。
-    const head = messages[0];
-    if (head && typeof head === "object") {
-      messages[0] = { ...(head as object), content: rewriteSystemContent((head as { content?: unknown }).content) };
-    }
     out.messages = messages;
   }
   out.stream = true;

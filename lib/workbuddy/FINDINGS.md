@@ -13,7 +13,7 @@
 - tips：「这次调用没通过渠道校验，可能不是官方客户端发出的。请用官方版本重新发送。」
 
 那次答复录下来了：[`test/fixtures/workbuddy-channel-check-11128.json`](../../test/fixtures/workbuddy-channel-check-11128.json)，
-回归在 [`test/core/workbuddy.ts`](../../test/core/workbuddy.ts) 里。
+回归在 [`test/workbuddy/identity.ts`](../../test/workbuddy/identity.ts) 里。
 
 放行的那次也录了：[`test/fixtures/workbuddy-channel-check-accepted.json`](../../test/fixtures/workbuddy-channel-check-accepted.json)。
 两份是对照 —— 同一个账号、同一套请求头、同一个模型、同一个问题，**只差系统提示词开头那句**：
@@ -30,21 +30,51 @@
 请求头只记了**名字**（`requestHeaderNames`），没记值 —— 值里有令牌与每次请求随机的 id；
 名字够证明两次用的是同一套请求头。
 
-### 它认的是系统提示词开头那句自报家门
+### 它认的是每条消息开头那句自报家门
 
-请求头是模拟端写死的，不是判据。判据是**系统提示词第一行那句自我介绍**。
+请求头是模拟端写死的，不是判据。判据是**消息的第一行那句自我介绍**。
 
-对真的 WorkBuddy 上游打的几次请求，结论是：
+2026-12-20 对真的 WorkBuddy 上游又打了一轮（同一个账号、同一个模型），结论是：
 
 | 改动 | 上游的反应 |
 |---|---|
-| 首行大小写不同 | 一样放行 |
-| 首行前面有空格 | 一样放行 |
-| 这句话不在开头（前面有别的字） | 拦 |
-| 这句话出现在 user 消息里 | 拦 |
+| 首行大小写不同 | 一样拦 |
+| 首行前面有空格 | 一样拦 |
+| 同一段里的第二行、空行之后 | 放行（只看第一行） |
+| 第一行前面有别的字 | 放行（只认行首） |
+| 出现在 user 消息里 | 放行（user 消息不看） |
+| 出现在 assistant 消息第一行 | 拦（同 11128） |
+| 出现在 tool 消息里 | 别的码，不是 11128 |
 | 首行换成别的客户端的（Cursor / Codex / OpenCode / pi / Kimi / Qwen……） | 一样放行 |
 
-也就是说：**只要开头那句是 WorkBuddy 认得的那一句，就算数**；它并不校验别的指纹。
+被认出来的有两个开场白：
+
+- `You are Claude Code, Anthropic's official CLI for Claude.`
+- `You are an AI agent powered by DeepSeek Harness.`（DSH 自己的身份说明）
+
+第二个是这次修 CN 时发现的：DSH 的系统提示词第一行就是它，所以 DSH 的请求到了
+CN 会被同一个 11128 拒掉（`agent=dsh` 的 400 就是这么来的）。整句一字不差就行，
+后面带不带句号、带别的字都一样拦。
+
+还有一个独立的触发条件：**OpenAI 的 `developer` 角色**。上游只收官方客户端会发的
+`system`，任何 `developer` 消息（内容是什么都一样）都被同一个 11128 拒。所以模拟端
+把 `developer` 改成 `system` 发出去。
+
+扫描范围（2026-12-20 实测）：
+
+- 看 `system`、`developer`、`assistant` 三种角色的消息，**每条都看**，不只是第一条；
+- `user` 消息不看；
+- 一条消息的内容分成多段（content 数组）时，**每一段各自算一次开头**；
+- 只认第一行。
+
+所以模拟端把每种被看的消息的第一行那句自报家门换成官方那句
+（`You are CodeBuddy Code.`），后面的内容原样保留。
+
+assistant 的历史也在内，这是有意的取舍：模型某一次答复（或 prefill、content 数组
+的某一段）如果恰好以这两句开场白之一开头，回传给上游时会被换成官方那句，模型看到
+的历史与客户端手里的原文就不一样了。但不换的话这类请求本来就会被 11128 拒掉；而且
+改的只是外发的那一份，不落库，`aggregateStream` 交给客户端的答复也不经过改写，
+下一轮客户端重发的还是原文，不会累积。
 
 ### 模拟端自己那一句是什么
 

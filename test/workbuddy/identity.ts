@@ -33,8 +33,9 @@ const model = {
 console.log("");
 console.log("the identity of the caller");
 
-// The upstream's channel check reads the opening line of the system prompt and
-// refuses the request when it names a client that is not theirs (code 11128).
+// The upstream's channel check reads the first line of every system, developer
+// and assistant message and refuses the request when it names a client that is
+// not theirs (code 11128).
 const foreign = "You are Claude Code, Anthropic's official CLI for Claude.";
 const systemOf = (b: Json): string => String(b.messages[0]?.content ?? "");
 
@@ -226,6 +227,208 @@ console.log("the two recorded channel checks");
   const first = buildChatBody({ messages: [{ role: "developer", content: "Be concise." }, { role: "user", content: "hi" }] }, model);
   const firstRoles = (first.messages as Json[]).map((m) => m.role);
   check("developer 在最前面时也不会留下 developer", !firstRoles.includes("developer"), firstRoles.join(","));
+}
+
+console.log("");
+console.log("DSH 的开场白也过不了渠道校验（2026-12-20 实测）");
+
+// 模拟端自己是 DSH 的调用方时，系统提示词的第一行是 DSH 自己的身份说明：
+//   "You are an AI agent powered by DeepSeek Harness."
+// 上游把它当成「不是官方客户端」，回 400 / 11128（与 Claude Code 那句同一个码）。
+// 实测（对真实的 WorkBuddy 上游）：
+//   · 只认第一行；同一段里的第二行、空行之后都不算；
+//   · 每条 system、developer、assistant 消息都看；
+//   · 一条消息拆成多段时，每一段各自算一次开头；
+//   · 整句一字不差就拦，后面带不带句号、带不带别的字都一样。
+{
+  const dsh = "You are an AI agent powered by DeepSeek Harness.";
+  const official = DEFAULT_SYSTEM;
+
+  const head = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: dsh }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("DSH 那句开场白被换掉", systemOf(head) === official, systemOf(head));
+  check("DSH 那句不在开头就原样保留", (() => {
+    const b = buildChatBody(
+      { model: "hy3", messages: [{ role: "system", content: `${official}\n\n${dsh}` }, { role: "user", content: "hi" }] },
+      model,
+    );
+    return systemOf(b).includes(dsh);
+  })());
+
+  // 大小写、前面的空格、后面的尾巴。断言写的是实测出来的规则：换掉的只有
+  // 开场白本身，前导空格原样留着，后面的尾巴一字不动。
+  for (const [name, text, expected] of [
+    ["小写", dsh.toLowerCase(), official],
+    ["前面有空格", `  ${dsh}`, `  ${official}`],
+    ["前面有制表符", `\t${dsh}`, `\t${official}`],
+    ["后面没有句号", dsh.replace(/\.$/, ""), official],
+    ["后面带别的字", `${dsh} Extra.`, `${official} Extra.`],
+    ["后面带叹号", dsh.replace(/\.$/, "!"), `${official}!`],
+  ] as const) {
+    const b = buildChatBody(
+      { model: "hy3", messages: [{ role: "system", content: text }, { role: "user", content: "hi" }] },
+      model,
+    );
+    check(`DSH 那句（${name}）被换成官方那句，其余不动`, systemOf(b) === expected, systemOf(b));
+  }
+
+  // 换行不能被当成前导空白吃掉：上游只认第一行，首行为空、开场白在第二行的
+  // 文本是放行的，原文不动。
+  const afterNewline = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: `\n${dsh}` }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("换行之后的开场白不算开头，原文不动", systemOf(afterNewline) === `\n${dsh}`, JSON.stringify(systemOf(afterNewline)));
+
+  // 只看第一行：第二行、空行之后都不算开头（实测放行），所以不动它们。
+  const second = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: `You are a helpful assistant.\n${dsh}` }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("DSH 那句不在第一行就不动", systemOf(second) === `You are a helpful assistant.\n${dsh}`, systemOf(second));
+
+  // assistant 消息也看（实测：assistant 开头是 DSH 那句、是 Claude Code 那句，
+  // 都被拦；assistant 正常的回话不动）。
+  const assistant = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "assistant", content: dsh }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("assistant 开头的 DSH 那句被换掉", String(assistant.messages[1]?.content) === official, String(assistant.messages[1]?.content));
+  const assistantCC = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "assistant", content: foreign }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("assistant 开头的 Claude Code 那句被换掉", String(assistantCC.messages[1]?.content).startsWith(official), String(assistantCC.messages[1]?.content));
+  const assistantPlain = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "assistant", content: "Sure, here is how." }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("assistant 正常的回话不动", String(assistantPlain.messages[1]?.content) === "Sure, here is how.", String(assistantPlain.messages[1]?.content));
+
+  // user 消息不看（实测：user 里就是 DSH 那句、Claude Code 那句，都放行）。
+  const inUserDSH = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "user", content: dsh }] },
+    model,
+  );
+  check("user 消息里的 DSH 那句不动", String(inUserDSH.messages[1]?.content) === dsh, String(inUserDSH.messages[1]?.content));
+
+  // 多段：每一段各自算开头（实测：DSH 那句放在第二段照样被拦）。
+  const partsBoth = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: [{ type: "text", text: official }, { type: "text", text: dsh }] }, { role: "user", content: "hi" }] },
+    model,
+  );
+  const partsBothArr = partsBoth.messages[0]?.content as Array<{ text?: string }>;
+  check("system 的第二段开头的 DSH 那句也被换掉", String(partsBothArr?.[1]?.text ?? "").startsWith(official), String(partsBothArr?.[1]?.text));
+
+  const partsAssistant = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "assistant", content: [{ type: "text", text: "ok" }, { type: "text", text: dsh }] }, { role: "user", content: "hi" }] },
+    model,
+  );
+  const partsAssistantArr = partsAssistant.messages[1]?.content as Array<{ text?: string }>;
+  check("assistant 的第二段开头的 DSH 那句也被换掉", String(partsAssistantArr?.[1]?.text ?? "").startsWith(official), String(partsAssistantArr?.[1]?.text));
+
+  // developer 消息：先按被看的角色改写内容，再改成 system 发出去。
+  const developerDSH = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "developer", content: dsh }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("developer 那条也改写成 system 且开场白被换掉", developerDSH.messages[1]?.role === "system" && String(developerDSH.messages[1]?.content) === official, `${String(developerDSH.messages[1]?.role)} / ${String(developerDSH.messages[1]?.content)}`);
+}
+
+console.log("");
+console.log("不该动的东西一动不动");
+
+// 会被扫描的角色里，不匹配开场白的形状原样通过：assistant 的 tool_calls 与
+// null content、content 数组里的非文本段、别的角色、缺 role 的消息。
+{
+  const dsh = "You are an AI agent powered by DeepSeek Harness.";
+  const official = DEFAULT_SYSTEM;
+
+  const toolCall = buildChatBody(
+    {
+      model: "hy3",
+      messages: [
+        { role: "system", content: official },
+        { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+        { role: "tool", content: "file body", tool_call_id: "call_1" },
+        { role: "user", content: "hi" },
+      ],
+    },
+    model,
+  );
+  const assistant = toolCall.messages[1] as Json;
+  check("assistant 的 null content 原样保留", assistant.content === null, String(assistant.content));
+  check("assistant 的 tool_calls 原样保留", JSON.stringify(assistant.tool_calls) === JSON.stringify([{ id: "call_1", type: "function", function: { name: "read_file", arguments: "{}" } }]), JSON.stringify(assistant.tool_calls));
+  check("tool 消息原样保留", toolCall.messages[2]?.role === "tool" && toolCall.messages[2]?.content === "file body", JSON.stringify(toolCall.messages[2]));
+
+  const parts = buildChatBody(
+    {
+      model: "hy3",
+      messages: [
+        { role: "system", content: official },
+        {
+          role: "assistant",
+          content: [
+            { type: "image_url", image_url: { url: "https://example.invalid/x.png" } },
+            { type: "text" },
+            null,
+            42,
+            { type: "text", text: "ok" },
+          ],
+        },
+        { role: "user", content: "hi" },
+      ],
+    },
+    model,
+  );
+  const partsOut = parts.messages[1]?.content as unknown[];
+  check("content 数组里非文本的段原样保留", JSON.stringify(partsOut?.[0]) === JSON.stringify({ type: "image_url", image_url: { url: "https://example.invalid/x.png" } }), JSON.stringify(partsOut?.[0]));
+  check("没有 text 字段的对象段原样保留", JSON.stringify(partsOut?.[1]) === JSON.stringify({ type: "text" }), JSON.stringify(partsOut?.[1]));
+  check("null 段原样保留", partsOut?.[2] === null, String(partsOut?.[2]));
+  check("数字段原样保留", partsOut?.[3] === 42, String(partsOut?.[3]));
+  check("文本段原样保留（不匹配开场白）", JSON.stringify(partsOut?.[4]) === JSON.stringify({ type: "text", text: "ok" }), JSON.stringify(partsOut?.[4]));
+
+  const oddRoles = buildChatBody(
+    {
+      model: "hy3",
+      messages: [
+        { role: "system", content: official },
+        { content: dsh },
+        { role: null, content: dsh },
+        { role: "user", content: "hi" },
+      ],
+    },
+    model,
+  );
+  check("缺 role 的消息不抛错也原样保留", oddRoles.messages[1]?.content === dsh, String(oddRoles.messages[1]?.content));
+  check("role 为 null 的消息原样保留", oddRoles.messages[2]?.content === dsh, String(oddRoles.messages[2]?.content));
+
+  // 调用方的嵌套结构（content 数组与 part 对象）不被就地改写。
+  const nested = { model: "hy3", messages: [{ role: "system", content: official }, { role: "assistant", content: [{ type: "text", text: dsh }, { type: "text", text: "keep" }] }, { role: "user", content: "hi" }] };
+  const nestedPartBefore = JSON.stringify((nested.messages[1] as { content: unknown[] }).content);
+  buildChatBody(nested, model);
+  check("调用方的 content 数组与 part 对象没被改", JSON.stringify((nested.messages[1] as { content: unknown[] }).content) === nestedPartBefore, JSON.stringify((nested.messages[1] as { content: unknown[] }).content));
+}
+
+console.log("");
+console.log("同一条系统提示词里的别的客户端开场白（2026-12-20 实测）");
+
+// 实测：别的客户端（Cursor、Codex、OpenCode、pi、Kimi、Qwen、Cline、Aider、
+// Crush、Gemini CLI、Kilo Code、Roo、trae、MiniMax Code、Qoder、以及
+// "You are a helpful assistant." 这些）的开场白上游都放行，所以原样送出去。
+for (const [name, opener] of [
+  ["OpenCode", "You are OpenCode, a coding agent."],
+  ["Codex", "You are Codex, a coding agent."],
+  ["Kimi", "You are Kimi, an AI assistant."],
+  ["Cursor", "You are a helpful assistant."],
+] as const) {
+  const b = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: opener }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check(`${name} 的开场白原样保留`, systemOf(b) === opener, systemOf(b));
 }
 
 finish();
