@@ -1,4 +1,4 @@
-﻿// test/workbuddy/identity.ts — WorkBuddy 模拟端的身份：官方那句开头，以及把别的客户端那句抹掉。
+// test/workbuddy/identity.ts — WorkBuddy 模拟端的身份：官方那句开头，以及把别的客户端那句抹掉。
 //
 //   node --experimental-strip-types test/workbuddy/identity.ts
 //

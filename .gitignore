@@ -67,6 +67,10 @@ Dockerfile.local
 # The IDE's own files: they carry this machine's paths.
 .idea/
 
+# 调试时随手写在仓库根上的临时脚本与日志。它们带着真实的 requestId、时间戳与
+# 账号序号，不入库。
+/tmp-*
+
 # 这台机器专用的 mise 任务
 mise.local.toml
 
