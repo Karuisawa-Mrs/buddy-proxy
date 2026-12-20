@@ -103,6 +103,28 @@ describe('登录对话框', () => {
     ).toBeInTheDocument()
   })
 
+  it('扫码形态：图片直接显示，不作为外链打开', async () => {
+    const qr = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    renderWithClient({
+      client: clientWith(
+        session({
+          method: 'browser',
+          userCode: '',
+          authorizationUrl: qr,
+          message: '请扫码登录。',
+        })
+      ),
+      children: (
+        <LoginDialog open loginId='login-1' onOpenChange={() => {}} />
+      ),
+    })
+
+    const image = await screen.findByRole('img', { name: '登录二维码' })
+    expect(image).toHaveAttribute('src', qr)
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    expect(screen.getByText('请扫码登录。')).toBeInTheDocument()
+  })
+
   it('browser 形态：只有链接，没有大字码', async () => {
     renderWithClient({
       client: clientWith(

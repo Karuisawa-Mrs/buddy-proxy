@@ -60,6 +60,7 @@ export const SIMULATED_CLIENTS: readonly SimulatedClientPreset[] = [
   { key: "workbuddy-cn", id: "workbuddy-cn", label: "WorkBuddy（中国区）", kind: "workbuddy", region: "cn", hidden: false },
   { key: "workbuddy-global", id: "workbuddy-global", label: "WorkBuddy（国际区）", kind: "workbuddy", region: "global", hidden: false },
   { key: "zcode", id: "zcode", label: "ZCode", kind: "zcode", region: "", hidden: false },
+  { key: "doubaowork", id: "doubaowork", label: "豆包工作", kind: "doubaowork", region: "cn", hidden: false },
 ];
 
 /**

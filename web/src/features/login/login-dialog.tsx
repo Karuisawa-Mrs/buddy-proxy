@@ -307,19 +307,29 @@ function AuthorizationForm({
     <div className='grid gap-4'>
       {session.authorizationUrl ? (
         <div className='grid gap-1.5'>
-          <Label>{t('login.authorizationUrl')}</Label>
-          <a
-            href={session.authorizationUrl}
-            target='_blank'
-            rel='noreferrer'
-            className='flex items-center gap-2 rounded-md border px-3 py-2 font-mono text-xs underline underline-offset-4 break-all hover:bg-accent'
-          >
-            {session.authorizationUrl}
-            <ExternalLink className='size-3 shrink-0' />
-          </a>
-          <p className='text-xs text-muted-foreground'>
-            {t('login.openInBrowserHint')}
-          </p>
+          <Label>{session.authorizationUrl.startsWith('data:image/') ? '扫码登录' : t('login.authorizationUrl')}</Label>
+          {session.authorizationUrl.startsWith('data:image/') ? (
+            <img
+              src={session.authorizationUrl}
+              alt='登录二维码'
+              className='mx-auto size-52 rounded-md border bg-white p-2 object-contain'
+            />
+          ) : (
+            <>
+              <a
+                href={session.authorizationUrl}
+                target='_blank'
+                rel='noreferrer'
+                className='flex items-center gap-2 rounded-md border px-3 py-2 font-mono text-xs underline underline-offset-4 break-all hover:bg-accent'
+              >
+                {session.authorizationUrl}
+                <ExternalLink className='size-3 shrink-0' />
+              </a>
+              <p className='text-xs text-muted-foreground'>
+                {t('login.openInBrowserHint')}
+              </p>
+            </>
+          )}
         </div>
       ) : null}
 
