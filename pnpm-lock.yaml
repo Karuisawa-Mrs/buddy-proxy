@@ -185,6 +185,9 @@ importers:
       koa-bodyparser:
         specifier: ^4.4.1
         version: 4.4.1
+      playwright-core:
+        specifier: 1.64.1
+        version: 1.64.1
       undici:
         specifier: ^8.12.4
         version: 8.12.4

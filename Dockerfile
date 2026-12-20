@@ -65,6 +65,12 @@ LABEL org.opencontainers.image.version=$APP_VERSION
 
 WORKDIR /app
 
+# 豆包工作扫码登录要在官方网页里由页面自己的 SDK 完成确认签名（纯 HTTP 轮询会被
+# 官方以 2046 拒绝），所以运行时镜像自带 Chromium，由 playwright-core 无头驱动。
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium fonts-liberation \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY --from=deps /deps/node_modules ./node_modules
 COPY package.json ./
 

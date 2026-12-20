@@ -2,7 +2,7 @@
 
 import type { LoginContext, LoginFlow, LoginTicket } from "../../account/login-flow.ts";
 import { providerSecretId } from "../../platform/providers.ts";
-import { pollQrLogin, startQrLogin } from "./qr.ts";
+import { pollQrLogin, releaseQrLogin, startQrLogin } from "./qr.ts";
 import { saveSession, type DoubaoWorkSession } from "./session.ts";
 
 export const doubaoworkLoginFlow: LoginFlow<DoubaoWorkSession> = {
@@ -27,6 +27,9 @@ export const doubaoworkLoginFlow: LoginFlow<DoubaoWorkSession> = {
     if (result.state === "expired") return { state: "expired", message: "二维码已过期，请重新发起登录。" };
     if (result.state === "canceled") return { state: "failed", message: "扫码登录已在手机上取消。" };
     return { state: "pending" };
+  },
+  release: async (_ctx, ticket) => {
+    await releaseQrLogin(String(ticket.state.flowId ?? ""));
   },
   commit: (ctx, session) => {
     saveSession(ctx.accountId, session, { force: true });

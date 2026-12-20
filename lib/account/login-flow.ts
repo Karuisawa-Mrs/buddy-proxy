@@ -106,6 +106,12 @@ export interface LoginFlow<T = unknown> {
   /** 阶段二'：一次性提交。 */
   submit?(ctx: LoginContext, input: SubmitInput): Promise<T>;
   /**
+   * 收尾：轮询结束（成功、失败、取消或超时）时释放这一票持有的临时资源。
+   *
+   * 比如扫码登录背后的浏览器进程。已经落库的结果不受影响，这里抛错只记日志。
+   */
+  release?(ctx: LoginContext, ticket: LoginTicket): Promise<void> | void;
+  /**
    * 落库，返回凭据 id。
    *
    * 这是**唯一**写会话的地方：`force: true` 只出现在这里 —— 登录完成那一
@@ -283,30 +289,40 @@ export async function driveLogin<T>(
   }
   const cancelled = () => new AuthError(`${kind} login cancelled`, "登录已取消。", 401);
   const interval = flow.pollIntervalMs ?? 2000;
-  while (Date.now() < deadlineMs) {
-    if (stillWanted && !stillWanted()) throw cancelled();
-    const result = await flow.poll(ctx, ticket);
-    if (stillWanted && !stillWanted()) throw cancelled();
-    if (result.state === "approved") {
-      if (Date.now() >= deadlineMs) {
-        throw new AuthError(`${kind} login timed out`, "登录窗口过期了，请重新发起登录。", 401);
+  try {
+    while (Date.now() < deadlineMs) {
+      if (stillWanted && !stillWanted()) throw cancelled();
+      const result = await flow.poll(ctx, ticket);
+      if (stillWanted && !stillWanted()) throw cancelled();
+      if (result.state === "approved") {
+        if (Date.now() >= deadlineMs) {
+          throw new AuthError(`${kind} login timed out`, "登录窗口过期了，请重新发起登录。", 401);
+        }
+        const credentialId = await flow.commit(ctx, result.session);
+        if (flow.derive) {
+          // 派生资源失败不算登录失败：会话已经存下来了，下一次扫描会补。
+          await flow.derive(ctx, result.session).catch((e: unknown) => {
+            log.warn(`[LOGIN] ${flow.label} 派生资源失败：${(e as Error)?.message ?? e}`);
+          });
+        }
+        return { credentialId, session: result.session };
       }
-      const credentialId = await flow.commit(ctx, result.session);
-      if (flow.derive) {
-        // 派生资源失败不算登录失败：会话已经存下来了，下一次扫描会补。
-        await flow.derive(ctx, result.session).catch((e: unknown) => {
-          log.warn(`[LOGIN] ${flow.label} 派生资源失败：${(e as Error)?.message ?? e}`);
-        });
+      if (result.state === "failed") {
+        throw new AuthError(`${kind} login failed`, result.message, 401);
       }
-      return { credentialId, session: result.session };
+      if (result.state === "expired") {
+        throw new AuthError(`${kind} login timed out`, result.message, 401);
+      }
+      await sleep(interval);
     }
-    if (result.state === "failed") {
-      throw new AuthError(`${kind} login failed`, result.message, 401);
+    throw new AuthError(`${kind} login timed out`, "登录窗口过期了，请重新发起登录。", 401);
+  } finally {
+    if (flow.release) {
+      try {
+        await flow.release(ctx, ticket);
+      } catch (e) {
+        log.warn(`[LOGIN] ${flow.label} 释放登录资源失败：${(e as Error)?.message ?? e}`);
+      }
     }
-    if (result.state === "expired") {
-      throw new AuthError(`${kind} login timed out`, result.message, 401);
-    }
-    await sleep(interval);
   }
-  throw new AuthError(`${kind} login timed out`, "登录窗口过期了，请重新发起登录。", 401);
 }
