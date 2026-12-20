@@ -8,6 +8,7 @@
 
 import { authLog } from "../../account/auth-log.ts";
 import type { CatalogModel } from "../../catalog/catalog-models.ts";
+import { isModelUnavailable } from "../../catalog/model-availability.ts";
 import { recentUpstreamFailures } from "../../core/upstream-failures.ts";
 import { dataDir } from "../../core/paths.ts";
 // 那张表在 lib/upstream，快照的形状在这一层（lib/platform/health-snapshot.ts）。
@@ -91,6 +92,7 @@ function platformCatalog(
   if (!kind || !accounts.length) return [];
   const models = [...kind.models(accounts[0])];
   for (const id of declared.get(platform.id) ?? []) {
+    if (isModelUnavailable(accounts[0], id)) continue;
     if (!models.some((m) => m.id === id)) {
       models.push({ id, displayName: id, reasoning: false, toolCall: false });
     }

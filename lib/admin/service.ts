@@ -32,6 +32,7 @@ import { usageMethods } from "./service/usage.ts";
 import { balanceMethods } from "./service/balance.ts";
 import { benefitMethods } from "./service/benefits.ts";
 import { zcodeMethods } from "./service/zcode.ts";
+import { modelProbeMethods } from "./service/model-probes.ts";
 
 export { quotaMessage };
 /** 管理接口的实现。纯门面：各方法分片按域组合在这里。 */
@@ -47,4 +48,5 @@ export const adminService: Partial<ServiceImpl<typeof AdminService>> = {
   ...balanceMethods,
   ...benefitMethods,
   ...zcodeMethods,
+  ...modelProbeMethods,
 };

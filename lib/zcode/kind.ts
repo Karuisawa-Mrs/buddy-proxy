@@ -16,6 +16,7 @@ import {
 import { loadSession, zcodeStatus } from "./auth.ts";
 import { platformRow, type ZcodeClaimSnapshot } from "../upstream/provider-kinds.ts";
 import { zcodeCatalogModels, zcodeModelsInUse } from "./models.ts";
+import { probeZcodeModel } from "./probe.ts";
 import { zcodeMessagesUrl } from "./transport.ts";
 import { peekHealthSnapshot } from "../core/health-cache.ts";
 import { CredentialState } from "../gen/agentfacade/admin/v1/admin_pb.ts";
@@ -347,6 +348,7 @@ export const zcodeKind: ProviderKind = {
     };
   },
   models: () => zcodeCatalogModels(zcodeModelsInUse()),
+  probeModel: (provider, model, signal) => probeZcodeModel(provider, model, signal),
   quotas: (provider, snapshot) => zcodeQuotas(provider, snapshot),
   outOfCredits: (provider, snapshot) => {
     const probe = zcodeProbeOf(provider.id, snapshot);

@@ -19,6 +19,8 @@ export type ServerData =
   | 'quotas'
   /** 今天的签到状态。 */
   | 'benefits'
+  /** 真实模型可用性探测结果。 */
+  | 'modelProbes'
   /** ZCode 活动额度的领取状态：领过之后按钮要变「已领取」。 */
   | 'zcodeClaim'
   /** 主路由模型。 */
@@ -78,6 +80,7 @@ const readers: Record<ServerData, readonly (readonly unknown[])[]> = {
     queryKeys.publishedModels.all,
   ],
   benefits: [queryKeys.benefits.all],
+  modelProbes: [queryKeys.modelProbes.all],
   // 领取状态按账号分，但失效时一把全失效：没有谁需要只重取某一个账号。
   zcodeClaim: [queryKeys.zcodeClaim.all],
   publishedModels: [queryKeys.publishedModels.all],

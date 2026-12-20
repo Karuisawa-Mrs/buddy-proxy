@@ -27,6 +27,7 @@ import type { PlatformPlugin } from "../upstream/platform-plugin.ts";
 import { openPlatformPlan } from "./shared.ts";
 import { outOfCreditsOf, quotaPluginIdOf, quotaViewsOf, recoverAtOf } from "../platform/quota-state.ts";
 import { compatiblePlatformKind, type CompatiblePlatform } from "./compatible-platform.ts";
+import { probeOpenAiCompatibleModel } from "./model-probe.ts";
 import type { CatalogModel } from "../catalog/catalog-models.ts";
 import { catalogModelsFromRow } from "../upstream/catalog-models.ts";
 import type { ProviderRow } from "../platform/providers.ts";
@@ -90,6 +91,7 @@ export const openAiPlatformDeclaration: CompatiblePlatform = {
   catalogAuth: (key) => ({ Authorization: `Bearer ${key}` }),
   credential: (provider) => fromUpstreamStatus(openPlatformStatus(provider), "api_key"),
   models: openPlatformCatalogModels,
+  probeModel: (provider, model, signal) => probeOpenAiCompatibleModel(openAiPlatformDeclaration, provider, model, signal),
   // 没有插件、或者快照里没有这个账号的那一份：额度是「未知」。空数组不是 0 ——
   // 0 说的是「一点不剩」，那是在替一个根本没问过的平台撒谎。
   quotas: (provider, snapshot) => quotaViewsOf(provider, snapshot, quotaPluginIdOf(provider)),

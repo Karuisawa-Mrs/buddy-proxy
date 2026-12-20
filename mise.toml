@@ -788,6 +788,14 @@ run = "node --experimental-strip-types test/admin/upstreams/quota-rows.ts"
 description = "Check Doubao Work wire encoding, SSE decoding, tool bridge, QR helpers and cookie-session errors (no network)"
 run = "node --experimental-strip-types test/doubaowork/protocol.ts"
 
+[tasks."test:doubaowork:benefits"]
+description = "Check Doubao Work allowance parsing, vendor probe and official-page check-in state machine (no network)"
+run = "node --experimental-strip-types test/doubaowork/benefits.ts"
+
+[tasks."test:models:probes"]
+description = "Check real model availability classification, all vendor probes, persistence, periodic sweep and admin mapping (loopback fake only)"
+run = "node --experimental-strip-types test/models/probes.ts"
+
 [tasks."test:tokenrhythm:wallet"]
 description = "Run the tests for the TokenRhythm tenant choice (no network)"
 run = "node --experimental-strip-types test/tokenrhythm/wallet.ts"
@@ -913,7 +921,7 @@ depends = ["test:upstream:forward:repair", "test:upstream:forward:flow", "test:u
 
 [tasks."check:kinds"]
 description = "The upstream kinds: simulated clients and open platforms (lib/kinds, lib/qoder, lib/workbuddy, lib/minimax, lib/zcode, lib/doubaowork, lib/tokenrhythm, lib/intern-ai, lib/qiniu, lib/xinghuo, lib/sensenova)"
-depends = ["test:minimax:deliver", "test:minimax:catalog", "test:minimax:credits", "test:minimax:points", "test:minimax:checkin", "test:qoder:benefits", "test:qoder:deliver:legacy", "test:qoder:models", "test:qoder:credits", "test:workbuddy:benefits", "test:workbuddy:catalog-store", "test:tools:workbuddy-catalog", "test:zcode:auth", "test:zcode:transport", "test:zcode:system", "test:zcode:credits", "test:kinds:minimax", "test:kinds:qoder", "test:kinds:workbuddy", "test:intern-ai:models", "test:catalog:catalog-models", "test:zcode:auto-claim", "test:zcode:claim-manual", "test:zcode:rewrite", "test:e2e:zcode-rewrite", "test:tokenrhythm:wallet", "test:doubaowork:protocol", "test:e2e:sensenova-intern-ai", "test:intern-ai", "test:intern-ai:quota-plugin", "test:qiniu:quota", "test:qiniu:account", "test:e2e:xinghuo", "test:kinds:anthropic", "test:catalog:model-overrides", "test:qiniu:quota-plugin", "test:kinds:openai", "test:platform:platforms", "test:platform:providers", "test:minimax:auth", "test:minimax:oauth", "test:minimax:transport", "test:sensenova:auth", "test:sensenova:models", "test:sensenova:platform", "test:sensenova:quota", "test:workbuddy:models", "test:workbuddy:transport", "test:workbuddy:identity", "test:workbuddy:auth", "test:workbuddy:resources", "test:runtime:benefits", "test:upstream:open-platform-catalog", "test:sensenova:quota-plugin", "test:tokenrhythm:quota-plugin", "test:upstream:provider-kinds", "test:upstream:platform-plugin", "test:upstream:plugin-registries", "test:runtime:platform-modules", "test:runtime:vendor-boundary", "test:upstream:catalog-models"]
+depends = ["test:minimax:deliver", "test:minimax:catalog", "test:minimax:credits", "test:minimax:points", "test:minimax:checkin", "test:qoder:benefits", "test:qoder:deliver:legacy", "test:qoder:models", "test:qoder:credits", "test:workbuddy:benefits", "test:workbuddy:catalog-store", "test:tools:workbuddy-catalog", "test:zcode:auth", "test:zcode:transport", "test:zcode:system", "test:zcode:credits", "test:kinds:minimax", "test:kinds:qoder", "test:kinds:workbuddy", "test:intern-ai:models", "test:catalog:catalog-models", "test:zcode:auto-claim", "test:zcode:claim-manual", "test:zcode:rewrite", "test:e2e:zcode-rewrite", "test:tokenrhythm:wallet", "test:doubaowork:protocol", "test:doubaowork:benefits", "test:models:probes", "test:e2e:sensenova-intern-ai", "test:intern-ai", "test:intern-ai:quota-plugin", "test:qiniu:quota", "test:qiniu:account", "test:e2e:xinghuo", "test:kinds:anthropic", "test:catalog:model-overrides", "test:qiniu:quota-plugin", "test:kinds:openai", "test:platform:platforms", "test:platform:providers", "test:minimax:auth", "test:minimax:oauth", "test:minimax:transport", "test:sensenova:auth", "test:sensenova:models", "test:sensenova:platform", "test:sensenova:quota", "test:workbuddy:models", "test:workbuddy:transport", "test:workbuddy:identity", "test:workbuddy:auth", "test:workbuddy:resources", "test:runtime:benefits", "test:upstream:open-platform-catalog", "test:sensenova:quota-plugin", "test:tokenrhythm:quota-plugin", "test:upstream:provider-kinds", "test:upstream:platform-plugin", "test:upstream:plugin-registries", "test:runtime:platform-modules", "test:runtime:vendor-boundary", "test:upstream:catalog-models"]
 
 [tasks."check:misc"]
 description = "Catalogue parity, cleanup rules, the helper scripts, the privacy scanner and the offline matrix (test/, helper/, check-privacy.ts)"

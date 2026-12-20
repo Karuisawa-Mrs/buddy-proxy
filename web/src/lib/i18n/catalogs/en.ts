@@ -174,6 +174,29 @@ export const en: Record<keyof typeof zh, string> = {
   'upstreams.refreshedModels_one': 'Refreshed, {{count}} model',
   'upstreams.refreshedModels_other': 'Refreshed, {{count}} models',
   'upstreams.refreshModels': 'Refresh model catalog',
+  'upstreams.modelProbeTitle': 'Available model detection',
+  'upstreams.modelProbeDescription':
+    'Checks models of enabled accounts with minimal real requests. A model is removed from the platform selectable list only when upstream explicitly says it does not exist or is unsupported; quota, rate-limit, auth and network failures are reported as undetermined.',
+  'upstreams.modelProbeRun': 'Probe now',
+  'upstreams.modelProbeRunning': 'Probing…',
+  'upstreams.modelProbeLoading': 'Loading probe results…',
+  'upstreams.modelProbeLoadFailed': 'Could not load probe results',
+  'upstreams.modelProbeFailed': 'Model probing did not complete',
+  'upstreams.modelProbeNever':
+    'Not probed yet. A sweep is scheduled automatically, or you can start one now.',
+  'upstreams.modelProbeStarting':
+    'Starting the probe; results will appear as they arrive…',
+  'upstreams.modelProbeEmpty':
+    'The latest sweep completed, but there were no models to check.',
+  'upstreams.modelProbeBackground':
+    'Background probing is running; results update as each model completes.',
+  'upstreams.modelProbeLastRun': 'Last updated: {{time}}',
+  'upstreams.modelProbeAvailable': 'Available {{count}}',
+  'upstreams.modelProbeUnavailable': 'Unavailable {{count}}',
+  'upstreams.modelProbeUnknown': 'Undetermined {{count}}',
+  'upstreams.modelProbeRejected': 'Unavailable on this account: {{models}}',
+  'upstreams.modelProbeAccountSummary':
+    '{{available}} available · {{unavailable}} unavailable · {{unknown}} undetermined',
   'upstreams.addAccount': 'Add account',
   'upstreams.accountNotFound': 'Account not found',
   'upstreams.accountNotInList': '{{id}} is not in the platform list',

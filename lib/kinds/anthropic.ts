@@ -17,6 +17,7 @@ import type { PlatformPlugin } from "../upstream/platform-plugin.ts";
 import { openPlatformPlan } from "./shared.ts";
 import { declareNoQuotaPlugin } from "../core/quota-plugin-registry.ts";
 import { compatiblePlatformKind, type CompatiblePlatform } from "./compatible-platform.ts";
+import { probeAnthropicCompatibleModel } from "./model-probe.ts";
 import type { ProviderRow } from "../platform/providers.ts";
 
 /**
@@ -82,6 +83,7 @@ export const anthropicPlatformDeclaration: CompatiblePlatform = {
   // 目录表，所以只给名字（上游没报上下文与能力，猜一个等于对客户端撒谎）；
   // 行读不到就是空数组 —— 这一层没有可退回的代码目录（不猜）。
   models: (provider) => catalogModelsFromRow(provider, () => []),
+  probeModel: (provider, model, signal) => probeAnthropicCompatibleModel(anthropicPlatformDeclaration, provider, model, signal),
   // 没有额度接口：问不到就是「不知道」，不是 0。
   quotas: () => [],
   outOfCredits: () => false,

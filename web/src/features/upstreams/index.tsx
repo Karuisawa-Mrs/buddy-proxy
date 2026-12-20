@@ -62,6 +62,7 @@ import { PlatformDialog } from '@/features/open-platforms/platform-dialog'
 import { PlatformModelsButton } from '@/features/open-platforms/models-dialog'
 import { useBenefitStatus, useRunBenefitNow } from '@/features/upstreams/benefits'
 import { BenefitsPanel } from '@/features/upstreams/benefits-panel'
+import { ModelProbePanel } from '@/features/upstreams/model-probe-panel'
 import {
   cooldownReasonLabel,
   ProviderAccounts,
@@ -340,6 +341,7 @@ export function UpstreamsPage() {
         </div>
       }
     >
+      <ModelProbePanel />
 
       <Card>
         <CardContent className='px-0'>

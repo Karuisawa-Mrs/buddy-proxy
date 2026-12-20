@@ -25,6 +25,7 @@ import type { CatalogModel } from "../catalog/catalog-models.ts";
 // 引 lib/store/index.ts 与叶子模块，不会再绕回这里 —— 否则注册表求值期的顺序就成了
 // 隐患。
 import { applyModelOverrides } from "../catalog/model-overrides.ts";
+import { isModelUnavailable, type ModelProbeObservation } from "../catalog/model-availability.ts";
 // 快照的形状与读法住在 lib/platform：主语是一个平台行的健康状态。适配器读它
 // 是设计使然 —— ProviderKind 的 quotas/outOfCredits 回答的正是「这一行还剩多少」。
 import type { HealthSnapshot } from "../platform/health-snapshot.ts";
@@ -536,8 +537,16 @@ export interface ProviderKind {
    * 别处不再写第二份。
    */
   credentials: CredentialPlan;
-  /** 模型目录。 */
+  /** 模型目录（已去掉真实探测明确判定为不可用的模型）。 */
   models(provider: ProviderRow): CatalogModel[];
+  /**
+   * Probe one advertised model with a minimal real inference request.
+   * Optional at the type level only so third-party/test kinds keep compiling;
+   * every first-party kind provides it. Never throw for upstream failures:
+   * return an unknown observation, reserving unavailable for an explicit
+   * model-not-found/unsupported answer.
+   */
+  probeModel?(provider: ProviderRow, model: CatalogModel, signal: AbortSignal): Promise<ModelProbeObservation>;
   /** 额度。 */
   quotas(provider: ProviderRow, snapshot: HealthSnapshot): QuotaView[];
   /** 额度用尽了吗（读不到就说不知道）。 */
@@ -618,14 +627,24 @@ function credentialStateOf(status: string): CredentialState {
  * —— 每一个种类都由组合根（lib/runtime/platform-modules.ts）经这一层登记，没有
  * 第二个入口；按家接，迟早漏掉一个（qoder / minimax / zcode 那次就漏了）。
  */
+const DECLARED_MODELS = new Map<string, (provider: ProviderRow) => CatalogModel[]>();
+
 export function registerKind(kind: ProviderKind): void {
   // 手工登记（测试顶掉某个真种类）必须排在组合根的登记之后：不先完成初始化，
   // 第一次查询才跑的初始化会把它悄悄盖掉（test/runtime/periodic.ts 栽过）。
   ensureKinds();
+  const declared = (provider: ProviderRow) => applyModelOverrides(provider.platform, kind.models(provider));
+  DECLARED_MODELS.set(kind.kind, declared);
   REGISTRY.set(kind.kind, {
     ...kind,
-    models: (provider) => applyModelOverrides(provider.platform, kind.models(provider)),
+    models: (provider) => declared(provider).filter((model) => !isModelUnavailable(provider, model.id)),
   });
+}
+
+/** All advertised candidates for probing, including ones hidden by a prior probe. */
+export function declaredModelsOf(kindName: string, provider: ProviderRow): CatalogModel[] {
+  ensureKinds();
+  return DECLARED_MODELS.get(kindName)?.(provider) ?? [];
 }
 
 
@@ -633,4 +652,5 @@ export function registerKind(kind: ProviderKind): void {
 export function unregisterKind(name: string): void {
   ensureKinds();
   REGISTRY.delete(name);
+  DECLARED_MODELS.delete(name);
 }

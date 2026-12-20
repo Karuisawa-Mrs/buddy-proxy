@@ -276,7 +276,7 @@ export function zcodeBody(
  */
 export async function zcodeChat(
   body: Json,
-  options: { effort?: string; providerId?: string; sessionId?: string } = {},
+  options: { effort?: string; providerId?: string; sessionId?: string; signal?: AbortSignal } = {},
 ): Promise<{ response: Response; session: ZcodeSession }> {
   const session = loadSession(options.providerId);
   if (!session) {
@@ -306,7 +306,7 @@ export async function zcodeChat(
         sessionId: options.sessionId,
       }),
     ),
-    signal: AbortSignal.timeout(300_000),
+    signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000),
   });
   // The request id this attempt is filed under upstream, when the upstream
   // names one.

@@ -20,6 +20,7 @@ import { CredentialState } from "../gen/agentfacade/admin/v1/admin_pb.ts";
 import { loadSession as loadQoderSession, qoderStatus, regionOf as qoderRegionOf } from "./auth.ts";
 import { refreshSession as refreshQoderSession } from "./auth.ts";
 import { qoderCatalogModels, qoderModelsForRegion } from "./models.ts";
+import { probeQoderModel } from "./probe.ts";
 import { ENDPOINTS as QODER_ENDPOINTS, LEGACY_PATH as QODER_LEGACY_PATH } from "./auth.ts";
 import { runQoderBenefits } from "./benefits.ts";
 
@@ -103,6 +104,7 @@ export const qoderKind: ProviderKind = {
     return { ...view, status: CredentialState.ERROR, detail: "令牌被上游拒绝，需重新登录" };
   },
   models: (provider) => qoderCatalogModels(qoderModelsForRegion(qoderRegionOf(provider.id))),
+  probeModel: (provider, model, signal) => probeQoderModel(provider, model, signal),
   quotas: (provider, snapshot) => qoderQuotas(provider, snapshot),
   benefits: (provider) => runQoderBenefits(provider.id),
   // 客户端自己按时间表换令牌，网关也这样（见 lib/runtime/periodic.ts）。

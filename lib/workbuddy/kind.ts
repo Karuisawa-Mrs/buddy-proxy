@@ -19,6 +19,7 @@ import { CredentialState } from "../gen/agentfacade/admin/v1/admin_pb.ts";
 import { loadSession as loadWorkBuddySession, regionFrom, workbuddyStatus } from "./auth.ts";
 import { refreshSession as refreshWorkBuddySession } from "./auth.ts";
 import { runWorkBuddyBenefits } from "./benefits.ts";
+import { probeWorkBuddyModel } from "./probe.ts";
 import { workbuddyCatalogModels, workbuddyPublishList } from "./models.ts";
 import { ENDPOINTS as WORKBUDDY_ENDPOINTS } from "./auth.ts";
 import type { WorkBuddyResources, WorkBuddySnapshotEntry } from "./resources.ts";
@@ -115,6 +116,7 @@ export const workbuddyKind: ProviderKind = {
   // 目录是区域的：cn 和 global 各自发布一份，不能共用。发布的那一份不是抓回来的
   // 那一份：cn 以代码表为准，上游只补字段（见 workbuddyPublishList）。
   models: (provider) => workbuddyCatalogModels(workbuddyPublishList(regionFrom(provider.region))),
+  probeModel: (provider, model, signal) => probeWorkBuddyModel(provider, model, signal),
   quotas: (provider, snapshot) => workbuddyQuotas(provider, snapshot),
   benefits: (provider) => runWorkBuddyBenefits(provider.id),
   // 客户端自己按时间表换令牌，网关也这样（见 lib/runtime/periodic.ts）。

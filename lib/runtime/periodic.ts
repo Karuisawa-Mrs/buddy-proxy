@@ -27,6 +27,7 @@ import { platformPolicy } from "../platform/platforms.ts";
 import { pinNextAccount, pinnedAccountOf } from "../platform/pins.ts";
 import { kindOf } from "../upstream/provider-kinds.ts";
 import { BENEFITS_INTERVAL_MS, benefits } from "./benefits.ts";
+import { modelProbeIntervalMs, runModelProbeOnce } from "./model-probes.ts";
 // The health loop lives next door in runtime: the timer only reads its cache
 // window and asks it for a refresh, which is why this file no longer reaches
 // into admin for it
@@ -118,6 +119,7 @@ export async function runPeriodicOnce(): Promise<void> {
 
 /** 这一轮是不是正在跑。 */
 let running = false;
+let modelSweepPending = false;
 
 /**
  * 重新钉「余额到期优先」的那些平台的账号。
@@ -231,6 +233,20 @@ async function runOnce(): Promise<void> {
     } catch (e) {
       noteFailure("snapshot", (e as Error)?.message ?? String(e));
     }
+  }
+
+  // 5b. Real model availability sweep. It makes many inference calls and can
+  // take minutes, so it runs detached: token refresh and health keep ticking.
+  if (due("models", modelProbeIntervalMs()) && !modelSweepPending) {
+    modelSweepPending = true;
+    void runModelProbeOnce()
+      .then(() => done("models"))
+      .catch((e) => {
+        noteFailure("models", (e as Error)?.message ?? String(e));
+      })
+      .finally(() => {
+        modelSweepPending = false;
+      });
   }
 
   // 6. 清掉过期的冷却行。

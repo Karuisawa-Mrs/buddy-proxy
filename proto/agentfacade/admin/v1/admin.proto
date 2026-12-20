@@ -747,6 +747,64 @@ message DeletePlatformResponse {
   reserved "ok", "message";
 }
 
+// 真实推理探测：目录里写了不等于这个账号能答。只有上游明确说「模型不存在／
+// 不支持」才是 UNAVAILABLE；账号、额度、限流、网络与参数问题都是 UNKNOWN，不隐藏。
+enum ModelProbeState {
+  MODEL_PROBE_UNKNOWN = 0;
+  MODEL_PROBE_AVAILABLE = 1;
+  MODEL_PROBE_UNAVAILABLE = 2;
+}
+
+// 一个候选模型最近一次真实探测的结果。
+message ModelProbeEntry {
+  string model_id = 1;
+  ModelProbeState state = 2;
+  // 机器可读分类（responded / model_unavailable / quota / rate_limited …），界面自行本地化。
+  string reason = 3;
+  int32 http_status = 4;
+  int64 at_ms = 5;
+  int64 latency_ms = 6;
+}
+
+// 一个账号的探测结果。upstream_id 是账号 id，panel 用它所属的平台分组。
+message ModelProbeAccount {
+  string upstream_id = 1;
+  string platform = 2;
+  string kind = 3;
+  string label = 4;
+  int64 checked_at_ms = 5;
+  int64 duration_ms = 6;
+  repeated ModelProbeEntry models = 7;
+}
+
+message GetModelProbeStatusRequest {}
+
+message GetModelProbeStatusResponse {
+  // 最近一次有结果写盘的扫描时刻；0 = 还没探测过。
+  int64 last_run_at_ms = 1;
+  // 正在执行的真实探测（同一进程只允许一轮）。
+  bool running = 2;
+  repeated ModelProbeAccount accounts = 3;
+}
+
+// 立刻做一轮真实探测；platform_id 为空 = 所有启用的平台与账号。
+message RunModelProbesRequest {
+  string platform_id = 1;
+}
+
+message RunModelProbesResponse {
+  bool ok = 1;
+  string message = 2;
+  int64 started_at_ms = 3;
+  int64 finished_at_ms = 4;
+  int32 accounts = 5;
+  int32 probed = 6;
+  int32 available = 7;
+  int32 unavailable = 8;
+  int32 unknown = 9;
+  bool cancelled = 10;
+}
+
 // 现在去问一次上游的模型目录。拉不到不是错误：ok=false 且保留原来那份。
 message RefreshPlatformModelsRequest {
   string platform_id = 1;
@@ -1504,6 +1562,9 @@ service AdminService {
   rpc UpdatePlatform(UpdatePlatformRequest) returns (UpdatePlatformResponse);
   rpc DeletePlatform(DeletePlatformRequest) returns (DeletePlatformResponse);
   rpc RefreshPlatformModels(RefreshPlatformModelsRequest) returns (RefreshPlatformModelsResponse);
+  // 真实推理探测（所有平台），与上面的目录刷新是两件事。
+  rpc GetModelProbeStatus(GetModelProbeStatusRequest) returns (GetModelProbeStatusResponse);
+  rpc RunModelProbes(RunModelProbesRequest) returns (RunModelProbesResponse);
   rpc ListQuotaPlugins(ListQuotaPluginsRequest) returns (ListQuotaPluginsResponse);
   // 建平台时的「用哪一类适配器」下拉。
   rpc ListPlatformKinds(ListPlatformKindsRequest) returns (ListPlatformKindsResponse);

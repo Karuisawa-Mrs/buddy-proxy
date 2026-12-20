@@ -54,7 +54,7 @@ const COOKIE_TIMEOUT_MS = 5_000;
 const IDENTITY_TIMEOUT_MS = 5_000;
 const CLOSE_TIMEOUT_MS = 5_000;
 
-const LAUNCH_ARGS = [
+export const LAUNCH_ARGS = [
   "--disable-blink-features=AutomationControlled",
   "--no-first-run",
   "--no-default-browser-check",
@@ -71,7 +71,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** Never let one wedged browser call hold a login poll (and its process) forever. */
-function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(what)), ms);
     promise.then(
@@ -90,7 +90,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 /** User-facing failure raised while opening the login page; already safe to show. */
 class QrBrowserOpenError extends Error {}
 
-function chromiumExecutable(): string | undefined {
+export function chromiumExecutable(): string | undefined {
   const fromEnv = (process.env.FACADE_DOUBAOWORK_CHROMIUM || "").trim();
   const candidates = [fromEnv, "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"].filter(Boolean);
   for (const candidate of candidates) {
@@ -105,7 +105,7 @@ function chromiumExecutable(): string | undefined {
  * paths, command lines and profile directories (user names included), so logs
  * only ever carry one of these safe enum-like labels, never the raw message.
  */
-function errorKind(e: unknown): string {
+export function errorKind(e: unknown): string {
   const err = e as { name?: unknown; code?: unknown; message?: unknown };
   const name = typeof err?.name === "string" ? err.name : "";
   const safeName = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(name) ? name : "Error";

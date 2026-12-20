@@ -33,6 +33,10 @@ export const queryKeys = {
   benefits: {
     all: ['benefits'] as const,
   },
+  /** 真实模型可用性探测：所有账号的结果在一份快照里。 */
+  modelProbes: {
+    all: ['model-probes'] as const,
+  },
   /**
    * ZCode 的活动额度领取状态：一个账号一份。
    *

@@ -19,6 +19,7 @@ import {
   type QuotaView,
 } from "../upstream/provider-kinds.ts";
 import type { CatalogModel } from "../catalog/catalog-models.ts";
+import type { ModelProbeObservation } from "../catalog/model-availability.ts";
 import type { ProviderRow } from "../platform/providers.ts";
 
 /** 一个「OpenAI 方言、key 鉴权、原样透传」的平台。 */
@@ -73,6 +74,8 @@ export interface CompatiblePlatform {
   catalogAuth?(key: string): Record<string, string>;
   /** 模型目录。 */
   models(provider: ProviderRow): CatalogModel[];
+  /** 发一条最小真实推理，判断这个模型是否可用。 */
+  probeModel?(provider: ProviderRow, model: CatalogModel, signal: AbortSignal): Promise<ModelProbeObservation>;
   /** 额度视图。不给就是没有。 */
   quotas?(provider: ProviderRow, snapshot: HealthSnapshot): QuotaView[];
   /** 额度用尽了吗。不给就是不知道（false）。 */
@@ -116,6 +119,7 @@ export function compatiblePlatformKind(platform: CompatiblePlatform): ProviderKi
     credential: platform.credential ?? (() => missingCredential()),
     credentials: platform.credentials,
     models: platform.models,
+    ...(platform.probeModel ? { probeModel: platform.probeModel } : {}),
     quotas: platform.quotas ?? (() => []),
     outOfCredits: platform.outOfCredits ?? (() => false),
     ...(platform.recoverAt ? { recoverAt: platform.recoverAt } : {}),
