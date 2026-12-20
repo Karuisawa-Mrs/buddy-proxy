@@ -1,11 +1,19 @@
 // lib/doubaowork/auth/qr.ts — official Doubao web passport QR flow.
 //
-// Polling the desktop accounts host with aid 582478 is rejected as "非法请求"
-// (2035), so the QR is issued and polled by the web passport (www.doubao.com,
-// aid 497858) with the CSRF token it hands out. Only official
-// https://*.doubao.com hosts are contacted. Cookies collected in a pending flow
-// stay in memory until confirmation, then go straight into the provider's
-// encrypted secret row.
+// Mirrors the official web client: browse www.doubao.com/chat/ first so the
+// session carries the device cookies (ttwid, hook_slardar_session_id), fetch the
+// CSRF token from accounts.doubao.com, then issue and poll the QR on that same
+// passport host with the web SDK's query set (aid 497858, device_platform web,
+// a fresh ts per request). The desktop aid 582478 is rejected with 2035.
+//
+// Once the phone confirms, the passport host can briefly answer error_code
+// 2156/2157 "服务繁忙" before the status settles. That is a transient busy
+// signal during the hand-off, not a dead QR: the session is kept and polled
+// again with backoff. Other upstream errors still fail loudly.
+//
+// Only official https://*.doubao.com hosts are contacted. Cookies collected in a
+// pending flow stay in memory until confirmation, then go straight into the
+// provider's encrypted secret row.
 
 import { randomUUID } from "node:crypto";
 import { log } from "../../core/log.ts";
@@ -15,14 +23,45 @@ import { collectCookies, cookieHeaderFor, cookiesFor, type StoredCookie } from "
 import { newSession, type DoubaoWorkSession } from "./session.ts";
 
 export const DOUBAO_WEB_ORIGIN = "https://www.doubao.com";
-export const PASSPORT = `${DOUBAO_WEB_ORIGIN}/passport/web/`;
+export const PASSPORT_ORIGIN = "https://accounts.doubao.com";
+export const PASSPORT = `${PASSPORT_ORIGIN}/passport/web/`;
 export const QR_AID = "497858";
 export const QR_NEXT = DOUBAO_WEB_ORIGIN;
-export const QR_REFERER = `${DOUBAO_WEB_ORIGIN}/chat/login`;
-const CSRF_URL = `${DOUBAO_WEB_ORIGIN}/passport/safe/csrf_token/?aid=${QR_AID}`;
+export const QR_REFERER = `${DOUBAO_WEB_ORIGIN}/`;
+const HOMEPAGE_URL = `${DOUBAO_WEB_ORIGIN}/chat/`;
+const CSRF_URL = `${PASSPORT_ORIGIN}/passport/safe/csrf_token/`;
 const CSRF_HEADER = "x-tt-passport-csrf-token";
 
-export const QR_PARAMS: Readonly<Record<string, string>> = { aid: QR_AID, next: QR_NEXT };
+// Passport answers CORS only to the official web origins; credentials for other
+// *.doubao.com hosts never receive these headers.
+const OFFICIAL_WEB_HOSTS = new Set(["www.doubao.com", "accounts.doubao.com"]);
+
+// What the official web SDK sends with get_qrcode/check_qrconnect. ts is added to
+// every request because the passport host rejects a stale one.
+export const QR_PARAMS: Readonly<Record<string, string>> = {
+  aid: QR_AID,
+  language: "zh",
+  next: QR_NEXT,
+  is_from_ttaccountsdk: "1",
+  passport_jssdk_version: "4.4.6",
+  passport_jssdk_type: "normal",
+  account_app_language: "zh-CN",
+  multi_login: "1",
+  account_sdk_source: "web",
+  device_platform: "web",
+  os_type: "1",
+  terminal_type: "2",
+};
+
+const BUSY_CODES = new Set(["2156", "2157"]);
+const BUSY_BACKOFF_MS = [5_000, 10_000, 20_000, 30_000];
+
+function passportUrl(base: string): URL {
+  const url = new URL(base);
+  for (const [k, v] of Object.entries(QR_PARAMS)) url.searchParams.set(k, v);
+  url.searchParams.set("ts", String(Math.floor(Date.now() / 1000)));
+  return url;
+}
 
 export type QrStatus = "waiting" | "scanned" | "confirmed" | "expired" | "canceled";
 
@@ -61,20 +100,24 @@ interface Pending {
   jar: StoredCookie[];
   csrf: string;
   expiresAtMs: number;
-  last?: QrStatus;
+  last?: "waiting" | "scanned";
+  /** Consecutive error_code 2156/2157 answers while waiting for the phone. */
+  busyCount: number;
+  /** Do not call the passport host again before this instant (ms). */
+  nextAttemptAt: number;
 }
 
 const pending = new Map<string, Pending>();
 
 function browserHeaders(url: URL, jar: StoredCookie[], csrf: string, referer: string): Record<string, string> {
-  const sameOrigin = url.origin === DOUBAO_WEB_ORIGIN;
+  const official = url.protocol === "https:" && OFFICIAL_WEB_HOSTS.has(url.hostname.toLowerCase());
   const cookie = cookieHeaderFor(jar, url);
   return {
     Accept: "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9",
     "User-Agent": DOUBAO_WEB_USER_AGENT,
-    ...(sameOrigin ? { Origin: DOUBAO_WEB_ORIGIN, Referer: referer } : {}),
-    ...(sameOrigin && csrf ? { [CSRF_HEADER]: csrf } : {}),
+    ...(official ? { Origin: DOUBAO_WEB_ORIGIN, ...(referer ? { Referer: referer } : {}) } : {}),
+    ...(official && csrf ? { [CSRF_HEADER]: csrf } : {}),
     ...(cookie ? { Cookie: cookie } : {}),
   };
 }
@@ -116,8 +159,14 @@ async function officialJson(url: string | URL, jar: StoredCookie[], fetchImpl: t
   return payload;
 }
 
+function envelopeCode(payload: Record<string, any>): string {
+  const data = payload.data && typeof payload.data === "object" ? payload.data : {};
+  const code = data.error_code ?? payload.error_code;
+  return code === undefined || code === null ? "" : String(code);
+}
+
 function isSuccessEnvelope(payload: Record<string, any>): boolean {
-  return Boolean(payload.data && typeof payload.data === "object") && String(payload.data.error_code ?? "") === "0" && String(payload.message ?? "").toLowerCase() === "success";
+  return Boolean(payload.data && typeof payload.data === "object") && envelopeCode(payload) === "0" && String(payload.message ?? "").toLowerCase() === "success";
 }
 
 function safeUpstreamText(value: unknown, maxLength: number): string {
@@ -165,15 +214,23 @@ export async function startQrLogin(fetchImpl: typeof fetch = globalThis.fetch): 
   for (const [id, p] of pending) if (p.expiresAtMs <= now) pending.delete(id);
   if (pending.size >= 4) throw new Error("已有多个登录二维码等待扫码，请先完成或等待过期。");
   const jar: StoredCookie[] = [];
-  const csrfPayload = await officialJson(CSRF_URL, jar, fetchImpl, "");
+  // Same first step as opening www.doubao.com/chat/ in a browser: the homepage
+  // drops ttwid and hook_slardar_session_id, which the passport host expects to
+  // see alongside its own cookies. A failure here is not fatal; the CSRF call below
+  // can still establish enough session state on its own.
+  try {
+    const home = await officialGet(HOMEPAGE_URL, jar, fetchImpl, "");
+    await home.body?.cancel().catch(() => {});
+  } catch (e) {
+    log.warn(`[DOUBAOWORK] 扫码登录访问官网首页失败，继续取码：${scrubForLog((e as Error)?.message ?? String(e), 160)}`);
+  }
+  const csrfPayload = await officialJson(passportUrl(CSRF_URL).toString(), jar, fetchImpl, "");
   const csrf = csrfFrom(csrfPayload, jar);
   if (!csrf) {
     log.warn(`[DOUBAOWORK] 扫码登录未取得 CSRF 令牌：${upstreamReason(csrfPayload)}`);
     throw new Error("官方登录服务没有返回 CSRF 令牌，请稍后重试。");
   }
-  const url = new URL(PASSPORT + "get_qrcode/");
-  for (const [k, v] of Object.entries(QR_PARAMS)) url.searchParams.set(k, v);
-  const payload = await officialJson(url, jar, fetchImpl, csrf);
+  const payload = await officialJson(passportUrl(PASSPORT + "get_qrcode/"), jar, fetchImpl, csrf);
   if (!isSuccessEnvelope(payload)) refuse("创建二维码", payload);
   const data = payload.data;
   if (typeof data.token !== "string" || !data.token || data.token.length > 8192 || /[\r\n]/.test(data.token)) {
@@ -183,7 +240,9 @@ export async function startQrLogin(fetchImpl: typeof fetch = globalThis.fetch): 
   const image = qrImage(data);
   const flowId = randomUUID();
   const expiresAtMs = qrExpiresAt();
-  pending.set(flowId, { token: data.token, jar, csrf, expiresAtMs });
+  pending.set(flowId, { token: data.token, jar, csrf, expiresAtMs, busyCount: 0, nextAttemptAt: 0 });
+  // The QR the server issued has its own lifetime; never outlive it locally.
+  log.info(`[DOUBAOWORK] 扫码登录二维码已生成，有效期 ${Math.round((expiresAtMs - now) / 1000)} 秒`);
   return { flowId, image, expiresAtMs };
 }
 
@@ -195,16 +254,36 @@ export type QrPollResult =
 export async function pollQrLogin(flowId: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<QrPollResult> {
   const entry = pending.get(flowId);
   if (!entry) return { state: "expired" };
-  if (entry.expiresAtMs <= Date.now()) {
+  const now = Date.now();
+  if (entry.expiresAtMs <= now) {
     pending.delete(flowId);
     return { state: "expired" };
   }
+  // While the passport host is busy after the phone confirms, outer polling keeps
+  // calling us: answer with the last known state and do not hit the host again
+  // until the backoff window has passed.
+  if (entry.busyCount > 0 && now < entry.nextAttemptAt) return { state: entry.last ?? "waiting" };
   try {
-    const url = new URL(PASSPORT + "check_qrconnect/");
-    for (const [k, v] of Object.entries(QR_PARAMS)) url.searchParams.set(k, v);
+    const url = passportUrl(PASSPORT + "check_qrconnect/");
     url.searchParams.set("token", entry.token);
     const payload = await officialJson(url, entry.jar, fetchImpl, entry.csrf);
+    if (!isSuccessEnvelope(payload) && BUSY_CODES.has(envelopeCode(payload))) {
+      // The passport host rejected the poll while the client was still completing
+      // the hand-off on the phone (error_code 2156/2157). It does not invalidate
+      // the QR, so keep the session, back off, and retry while it is still valid.
+      entry.busyCount += 1;
+      const delay = BUSY_BACKOFF_MS[Math.min(entry.busyCount - 1, BUSY_BACKOFF_MS.length - 1)];
+      entry.nextAttemptAt = Math.min(Date.now() + delay, entry.expiresAtMs);
+      const reason = upstreamReason(payload);
+      if (entry.busyCount === 1) {
+        log.info(`[DOUBAOWORK] 扫码登录确认交接中，官方返回${reason}，${Math.round(delay / 1000)} 秒后继续查询`);
+      } else {
+        log.warn(`[DOUBAOWORK] 扫码登录仍被官方拒绝（第 ${entry.busyCount} 次）：${reason}，${Math.round(delay / 1000)} 秒后继续查询`);
+      }
+      return { state: entry.last ?? "waiting" };
+    }
     if (!isSuccessEnvelope(payload)) refuse("查询扫码状态", payload);
+    if (entry.busyCount > 0) entry.busyCount = 0;
     const data = payload.data;
     const status = qrStatus(data.status);
     if (!status) {

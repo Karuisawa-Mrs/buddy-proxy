@@ -190,7 +190,8 @@ async function* eventsOf(items: DoubaoEvent[]): AsyncGenerator<DoubaoEvent> {
   assert.equal(sessionStatus("doubaowork").status, "expired");
 }
 
-// Web passport QR: CSRF header, aid 497858, status mapping, explicit errors, and session handoff.
+// Web passport QR: homepage device cookies, accounts.doubao.com passport with the
+// web SDK query set and CSRF header, status mapping, explicit errors, and handoff.
 {
   const seen: { url: URL; headers: Record<string, string> }[] = [];
   let pollState = "new";
@@ -204,20 +205,23 @@ async function* eventsOf(items: DoubaoEvent[]): AsyncGenerator<DoubaoEvent> {
       for (const [k, v] of Object.entries(extra ?? {})) r.headers.append(k, v);
       return r;
     };
+    if (url.hostname === "www.doubao.com" && url.pathname === "/chat/" && !seen.some((s) => s.url.hostname === "accounts.doubao.com")) {
+      return new Response("<html></html>", { status: 200, headers: { "set-cookie": "ttwid=ttwid-home-value; Domain=.doubao.com; Path=/; Secure" } });
+    }
     if (url.pathname === "/passport/safe/csrf_token/") {
-      return json({ data: { passport_csrf_token: "csrf-test-value" }, message: "success" }, { "set-cookie": "passport_csrf_token=csrf-test-value; Path=/" });
+      // The real passport host answers with a .doubao.com domain cookie, so every doubao.com request carries it.
+      return json({ data: { passport_csrf_token: "csrf-test-value" }, message: "success" }, { "set-cookie": "passport_csrf_token=csrf-test-value; Domain=.doubao.com; Path=/" });
     }
     if (url.pathname === "/passport/web/get_qrcode/") {
       if (envelope) return json(envelope);
-      return json({ data: { error_code: 0, token: "qr-test-token", qrcode: PNG }, message: "success" }, { "set-cookie": "ttwid=ttwid-test-value; Domain=.doubao.com; Path=/" });
+      return json({ data: { error_code: 0, token: "qr-test-token", qrcode: PNG }, message: "success" }, { "set-cookie": "odin_tt=odin-test-value; Domain=.doubao.com; Path=/" });
     }
     if (url.pathname === "/passport/web/check_qrconnect/") {
       if (envelope) return json(envelope);
       return json({ data: { error_code: 0, status: pollState, redirect_url: pollState === "confirmed" ? "https://www.doubao.com/passport/web/web_login_success?ticket=test" : "" }, message: "success" });
     }
     if (url.pathname === "/passport/web/web_login_success") {
-      const r = new Response("ok", { status: 302, headers: { location: "/chat/", "set-cookie": "sessionid=sessionid-test-value; Domain=.doubao.com; Path=/" } });
-      return r;
+      return new Response("ok", { status: 302, headers: { location: "/chat/", "set-cookie": "sessionid=sessionid-test-value; Domain=.doubao.com; Path=/" } });
     }
     if (url.pathname === "/chat/") return new Response("<html></html>", { status: 200 });
     if (url.pathname === "/passport/account/info/v2/") {
@@ -227,26 +231,57 @@ async function* eventsOf(items: DoubaoEvent[]): AsyncGenerator<DoubaoEvent> {
   };
   const started = await startQrLogin(fake);
   assert.equal(started.image, PNG);
+  const issuedAt = Date.now();
+  // 0: homepage first, like a browser opening /chat/, so ttwid is planted.
   assert.equal(seen[0].url.origin, "https://www.doubao.com");
-  assert.equal(seen[0].url.searchParams.get("aid"), "497858");
+  assert.equal(seen[0].url.pathname, "/chat/");
   assert.equal(seen[0].headers["x-tt-passport-csrf-token"], undefined);
-  assert.equal(seen[1].url.origin, "https://www.doubao.com");
-  assert.equal(seen[1].url.searchParams.get("aid"), "497858");
-  assert.equal(seen[1].headers["x-tt-passport-csrf-token"], "csrf-test-value");
-  assert.equal(seen[1].headers["Cookie"], "passport_csrf_token=csrf-test-value");
-  assert.equal(seen[1].headers.Referer, "https://www.doubao.com/chat/login");
-  assert.equal(seen[1].headers["Origin"], "https://www.doubao.com");
-  assert.match(seen[1].headers["User-Agent"], /Chrome\/\d/);
-  assert.doesNotMatch(seen[1].headers["User-Agent"], /SamanthaDoubao/);
+  // 1: CSRF token from the accounts passport host the official web SDK uses.
+  assert.equal(seen[1].url.origin, "https://accounts.doubao.com");
+  assert.equal(seen[1].url.pathname, "/passport/safe/csrf_token/");
+  assert.match(seen[1].headers["Cookie"], /ttwid=ttwid-home-value/);
+  assert.equal(seen[1].headers["x-tt-passport-csrf-token"], undefined);
+  // 2: QR issued by the accounts passport host with the official web SDK parameters.
+  assert.equal(seen[2].url.origin, "https://accounts.doubao.com");
+  assert.equal(seen[2].url.pathname, "/passport/web/get_qrcode/");
+  assert.equal(seen[2].url.searchParams.get("aid"), "497858");
+  assert.equal(seen[2].url.searchParams.get("next"), "https://www.doubao.com");
+  assert.equal(seen[2].url.searchParams.get("device_platform"), "web");
+  assert.equal(seen[2].url.searchParams.get("account_sdk_source"), "web");
+  assert.equal(seen[2].url.searchParams.get("passport_jssdk_version"), "4.4.6");
+  assert.equal(seen[2].url.searchParams.get("passport_jssdk_type"), "normal");
+  assert.equal(seen[2].url.searchParams.get("is_from_ttaccountsdk"), "1");
+  assert.equal(seen[2].url.searchParams.get("multi_login"), "1");
+  assert.equal(seen[2].url.searchParams.get("account_app_language"), "zh-CN");
+  const firstTs = Number(seen[2].url.searchParams.get("ts"));
+  assert.ok(Number.isInteger(firstTs) && Math.abs(firstTs - Math.floor(issuedAt / 1000)) <= 2);
+  assert.equal(seen[2].headers["x-tt-passport-csrf-token"], "csrf-test-value");
+  assert.match(seen[2].headers["Cookie"], /passport_csrf_token=csrf-test-value/);
+  assert.match(seen[2].headers["Cookie"], /ttwid=ttwid-home-value/);
+  assert.equal(seen[2].headers.Referer, "https://www.doubao.com/");
+  assert.equal(seen[2].headers["Origin"], "https://www.doubao.com");
+  assert.match(seen[2].headers["User-Agent"], /Chrome\/\d/);
+  assert.doesNotMatch(seen[2].headers["User-Agent"], /SamanthaDoubao/);
 
   pollState = "new";
   assert.deepEqual(await pollQrLogin(started.flowId, fake), { state: "waiting" });
-  assert.equal(seen[2].url.pathname, "/passport/web/check_qrconnect/");
-  assert.equal(seen[2].url.searchParams.get("token"), "qr-test-token");
-  assert.equal(seen[2].headers["x-tt-passport-csrf-token"], "csrf-test-value");
-  assert.match(seen[2].headers["Cookie"], /ttwid=ttwid-test-value/);
+  const firstPoll = seen[3];
+  assert.equal(firstPoll.url.origin, "https://accounts.doubao.com");
+  assert.equal(firstPoll.url.pathname, "/passport/web/check_qrconnect/");
+  assert.equal(firstPoll.url.searchParams.get("token"), "qr-test-token");
+  assert.equal(firstPoll.url.searchParams.get("aid"), "497858");
+  assert.equal(firstPoll.url.searchParams.get("next"), "https://www.doubao.com");
+  assert.equal(firstPoll.url.searchParams.get("device_platform"), "web");
+  assert.equal(firstPoll.headers["x-tt-passport-csrf-token"], "csrf-test-value");
+  assert.equal(firstPoll.headers["Origin"], "https://www.doubao.com");
+  assert.equal(firstPoll.headers.Referer, "https://www.doubao.com/");
+  assert.match(firstPoll.headers["Cookie"], /ttwid=ttwid-home-value/);
+  assert.match(firstPoll.headers["Cookie"], /odin_tt=odin-test-value/);
   pollState = "scanned";
   assert.deepEqual(await pollQrLogin(started.flowId, fake), { state: "scanned" });
+  const scannedPoll = seen[4];
+  // Every poll carries its own fresh timestamp.
+  assert.ok(Number(scannedPoll.url.searchParams.get("ts")) >= firstTs);
   pollState = "confirmed";
   const approved = await pollQrLogin(started.flowId, fake);
   assert.equal(approved.state, "approved");
@@ -254,7 +289,7 @@ async function* eventsOf(items: DoubaoEvent[]): AsyncGenerator<DoubaoEvent> {
     assert.equal(approved.session.uid, "10002");
     assert.equal(approved.session.nickname, "合成账号");
     assert.equal(approved.session.cookies.sessionid, "sessionid-test-value");
-    assert.equal(approved.session.cookies.ttwid, "ttwid-test-value");
+    assert.equal(approved.session.cookies.ttwid, "ttwid-home-value");
     assert.equal(approved.session.cookies["passport_csrf_token"], "csrf-test-value");
   }
   assert.ok(seen.some((r) => r.url.pathname === "/passport/account/info/v2/" && r.url.searchParams.get("aid") === "497858"));
@@ -271,6 +306,173 @@ async function* eventsOf(items: DoubaoEvent[]): AsyncGenerator<DoubaoEvent> {
   envelope = { data: { error_code: 0, status: "mystery" }, message: "success" };
   await assert.rejects(pollQrLogin(odd.flowId, fake), /未识别/);
   assert.equal(QR_AID, "497858");
+}
+
+// After the phone confirms, 2156/2157 are a transient busy answer: the QR session
+// survives, polls back off, answer the last known state meanwhile, and succeed.
+{
+  const seen: URL[] = [];
+  let pollCount = 0;
+  const fake: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    seen.push(url);
+    const json = (payload: unknown, extra?: Record<string, string>): Response => {
+      const r = new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+      for (const [k, v] of Object.entries(extra ?? {})) r.headers.append(k, v);
+      return r;
+    };
+    if (url.pathname === "/chat/") return new Response("<html></html>", { status: 200 });
+    if (url.pathname === "/passport/safe/csrf_token/") return json({ data: { passport_csrf_token: "csrf-test-value" }, message: "success" });
+    if (url.pathname === "/passport/web/get_qrcode/") return json({ data: { error_code: 0, token: "qr-test-token", qrcode: PNG }, message: "success" });
+    if (url.pathname === "/passport/web/check_qrconnect/") {
+      pollCount++;
+      if (pollCount === 1) return json({ data: { error_code: 0, status: "scanned" }, message: "success" });
+      if (pollCount === 2) return json({ data: { error_code: 2156, description: "服务繁忙，请刷新页面或清除缓存后重试" }, message: "error" });
+      if (pollCount === 3) return json({ data: { error_code: "2157", description: "服务繁忙" }, message: "error" });
+      return json({ data: { error_code: 0, status: "confirmed", redirect_url: "https://www.doubao.com/passport/web/web_login_success?ticket=test" }, message: "success" });
+    }
+    if (url.pathname === "/passport/web/web_login_success") return new Response("ok", { status: 302, headers: { location: "/chat/", "set-cookie": "sessionid=sessionid-test-value; Domain=.doubao.com; Path=/" } });
+    if (url.pathname === "/passport/account/info/v2/") return json({ data: { user_id_str: "10002", name: "合成账号" }, message: "success" });
+    return new Response("not found", { status: 404 });
+  };
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  try {
+    Date.now = () => fakeNow;
+    const flow = await startQrLogin(fake);
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    const callsAfterScanned = seen.length;
+    // First 2156: keep the session and stay in the last known state.
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 2);
+    // Inside the backoff window the passport host is not contacted again.
+    fakeNow += 4_000;
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 2);
+    assert.equal(seen.length, callsAfterScanned + 1);
+    // After 5s the same QR is polled again; a second busy answer backs off further.
+    fakeNow += 1_000;
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 3);
+    assert.equal(seen.at(-1)?.origin, "https://accounts.doubao.com");
+    assert.equal(seen.at(-1)?.searchParams.get("token"), "qr-test-token");
+    assert.equal(seen.at(-1)?.searchParams.get("aid"), "497858");
+    assert.equal(seen.at(-1)?.searchParams.get("device_platform"), "web");
+    fakeNow += 9_999;
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 3);
+    fakeNow += 1;
+    // Recovery: the same session then approves and yields the login cookies.
+    const approved = await pollQrLogin(flow.flowId, fake);
+    assert.equal(approved.state, "approved");
+    assert.equal(pollCount, 4);
+    if (approved.state === "approved") {
+      assert.equal(approved.session.cookies.sessionid, "sessionid-test-value");
+      assert.equal(approved.session.nickname, "合成账号");
+    }
+    // A finished flow is gone.
+    assert.equal((await pollQrLogin(flow.flowId, fake)).state, "expired");
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+// A busy answer that outlasts the QR lifetime expires locally and stops polling.
+{
+  let pollCount = 0;
+  const fake: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const json = (payload: unknown): Response => new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+    if (url.pathname === "/chat/") return new Response("<html></html>", { status: 200 });
+    if (url.pathname === "/passport/safe/csrf_token/") return json({ data: { passport_csrf_token: "csrf-test-value" }, message: "success" });
+    if (url.pathname === "/passport/web/get_qrcode/") return json({ data: { error_code: 0, token: "qr-test-token", qrcode: PNG }, message: "success" });
+    if (url.pathname === "/passport/web/check_qrconnect/") {
+      pollCount++;
+      return json({ data: { error_code: 2156, description: "服务繁忙，请刷新页面或清除缓存后重试" }, message: "error" });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  try {
+    Date.now = () => fakeNow;
+    const flow = await startQrLogin(fake);
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "waiting" });
+    assert.equal(pollCount, 1);
+    // Keep advancing past every backoff; the QR eventually expires and no further calls are made.
+    for (let i = 0; i < 8; i++) {
+      fakeNow += 31_000;
+      const r = await pollQrLogin(flow.flowId, fake);
+      if (r.state === "expired") break;
+    }
+    assert.equal((await pollQrLogin(flow.flowId, fake)).state, "expired");
+    const afterExpiry = pollCount;
+    fakeNow += 60_000;
+    assert.equal((await pollQrLogin(flow.flowId, fake)).state, "expired");
+    assert.equal(pollCount, afterExpiry);
+    // Backoff schedule 5/10/20/30s over a 180s QR: a handful of spaced attempts, not one per 2s tick.
+    assert.ok(pollCount >= 3 && pollCount <= 9, `too many polls: ${pollCount}`);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+// Recovery resets the backoff, and a non-busy error after busy still fails the flow.
+{
+  let responses: Record<string, unknown>[] = [];
+  let pollCount = 0;
+  const fake: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const json = (payload: unknown): Response => new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+    if (url.pathname === "/chat/") return new Response("<html></html>", { status: 200 });
+    if (url.pathname === "/passport/safe/csrf_token/") return json({ data: { passport_csrf_token: "csrf-test-value" }, message: "success" });
+    if (url.pathname === "/passport/web/get_qrcode/") return json({ data: { error_code: 0, token: "qr-test-token", qrcode: PNG }, message: "success" });
+    if (url.pathname === "/passport/web/check_qrconnect/") {
+      const payload = responses[Math.min(pollCount, responses.length - 1)];
+      pollCount++;
+      return json(payload);
+    }
+    return new Response("not found", { status: 404 });
+  };
+  const busy = { data: { error_code: 2156, description: "服务繁忙" }, message: "error" };
+  const scanned = { data: { error_code: 0, status: "scanned" }, message: "success" };
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  try {
+    Date.now = () => fakeNow;
+    // scanned → busy → scanned again: the streak ends, so the next busy starts from 5s again.
+    responses = [scanned, busy, scanned, busy, scanned, busy];
+    const flow = await startQrLogin(fake);
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 2);
+    // First busy: next attempt after 5s.
+    fakeNow += 4_999;
+    await pollQrLogin(flow.flowId, fake);
+    assert.equal(pollCount, 2);
+    fakeNow += 1;
+    // Recovered (scanned) resets the streak; next immediate busy only waits 5s.
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 3);
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 4);
+    fakeNow += 4_999;
+    await pollQrLogin(flow.flowId, fake);
+    assert.equal(pollCount, 4);
+    fakeNow += 1;
+    assert.deepEqual(await pollQrLogin(flow.flowId, fake), { state: "scanned" });
+    assert.equal(pollCount, 5);
+    // A busy answer followed by a different rejection must not be swallowed as "busy forever".
+    await pollQrLogin(flow.flowId, fake);
+    assert.equal(pollCount, 6);
+    responses = [...responses, { data: { error_code: 2035, description: "非法请求" }, message: "error" }];
+    fakeNow += 5_000;
+    await assert.rejects(pollQrLogin(flow.flowId, fake), /2035.*非法请求/);
+    assert.equal(pollCount, 7);
+    assert.equal((await pollQrLogin(flow.flowId, fake)).state, "expired");
+  } finally {
+    Date.now = realNow;
+  }
 }
 
 // Host-scoped cookies and a same-origin-only CSRF header across redirects.
@@ -310,8 +512,12 @@ async function* eventsOf(items: DoubaoEvent[]): AsyncGenerator<DoubaoEvent> {
     };
     if (url.pathname === "/passport/safe/csrf_token/") return json({ data: { passport_csrf_token: "csrf-test-value" }, message: "success" }, { "set-cookie": "passport_csrf_token=csrf-test-value; Domain=.doubao.com; Path=/" });
     if (url.pathname === "/passport/web/get_qrcode/") return json({ data: { error_code: 0, token: "qr-test-token", qrcode: PNG }, message: "success" }, { "set-cookie": "ttwid=ttwid-test-value; Domain=.doubao.com; Path=/" });
-    if (url.pathname === "/passport/web/check_qrconnect/") return json({ data: { error_code: 0, status: "confirmed", redirect_url: "https://accounts.doubao.com/passport/web/web_login_success?ticket=test" }, message: "success" });
-    if (url.hostname === "accounts.doubao.com" && url.pathname === "/passport/web/web_login_success") {
+    if (url.pathname === "/passport/web/check_qrconnect/") return json({ data: { error_code: 0, status: "confirmed", redirect_url: "https://www.doubao.com/passport/web/web_login_success?ticket=test" }, message: "success" });
+    if (url.hostname === "www.doubao.com" && url.pathname === "/passport/web/web_login_success") {
+      // The real flow hands over to another doubao.com host that issues the session.
+      return new Response("", { status: 302, headers: { location: "https://login.doubao.com/landing", "set-cookie": "sessionid=sid-on-sso-host; Domain=.doubao.com; Path=/" } });
+    }
+    if (url.hostname === "login.doubao.com" && url.pathname === "/landing") {
       return new Response("", { status: 302, headers: { location: "https://www.doubao.com/chat/", "set-cookie": "sessionid=sessionid-test-value; Domain=.doubao.com; Path=/; Secure" } });
     }
     if (url.pathname === "/chat/") return new Response("<html></html>", { status: 200 });
@@ -321,19 +527,46 @@ async function* eventsOf(items: DoubaoEvent[]): AsyncGenerator<DoubaoEvent> {
   const flow = await startQrLogin(redirectFetch);
   const approved = await pollQrLogin(flow.flowId, redirectFetch);
   assert.equal(approved.state, "approved");
-  const otherSub = seen.find((r) => r.url.hostname === "accounts.doubao.com");
-  assert.ok(otherSub);
-  assert.equal(otherSub.headers["x-tt-passport-csrf-token"], undefined);
-  assert.equal(otherSub.headers.Origin, undefined);
-  assert.equal(otherSub.headers.Referer, undefined);
-  // Cookies explicitly scoped to .doubao.com (including ttwid and CSRF) follow domain rules;
-  // the token header is the one restricted to the issuing origin.
-  assert.match(otherSub.headers.Cookie ?? "", /passport_csrf_token=csrf-test-value/);
-  assert.match(otherSub.headers.Cookie ?? "", /ttwid=ttwid-test-value/);
-  const backHome = seen.find((r) => r.url.pathname === "/chat/");
+  // Both official web origins send browser Origin/Referer; every passport/follow-up
+  // call carries the CSRF header once the token has been handed out. The very first
+  // homepage bootstrap runs before any token exists.
+  const first = seen[0];
+  assert.equal(first.url.hostname, "www.doubao.com");
+  assert.equal(first.url.pathname, "/chat/");
+  assert.equal(first.headers["x-tt-passport-csrf-token"], undefined);
+  assert.equal(first.headers.Origin, "https://www.doubao.com");
+  assert.equal(first.headers.Referer, "https://www.doubao.com/");
+  // Requests made before the CSRF call has handed out its token carry no header;
+  // everything after it does.
+  const tokenAt = seen.findIndex((r) => r.url.pathname === "/passport/safe/csrf_token/");
+  assert.ok(tokenAt > 0);
+  for (const host of ["www.doubao.com", "accounts.doubao.com"]) {
+    const official = seen.filter((r) => r.url.hostname === host);
+    assert.ok(official.length > 0);
+    assert.ok(official.some((r) => r.url.pathname.startsWith("/passport/")));
+    for (const r of official) {
+      const expected = seen.indexOf(r) > tokenAt ? "csrf-test-value" : undefined;
+      assert.equal(r.headers["x-tt-passport-csrf-token"], expected, host + r.url.pathname);
+      assert.equal(r.headers.Origin, "https://www.doubao.com", host + r.url.pathname);
+      assert.equal(r.headers.Referer, "https://www.doubao.com/", host + r.url.pathname);
+    }
+  }
+  // Other doubao.com hosts in the redirect chain get domain cookies but never the token header.
+  const thirdParty = seen.filter((r) => r.url.hostname === "login.doubao.com");
+  assert.equal(thirdParty.length, 1);
+  for (const r of thirdParty) {
+    assert.equal(r.headers["x-tt-passport-csrf-token"], undefined);
+    assert.equal(r.headers.Origin, undefined);
+    assert.equal(r.headers.Referer, undefined);
+    assert.match(r.headers.Cookie ?? "", /ttwid=ttwid-test-value/);
+    assert.match(r.headers.Cookie ?? "", /passport_csrf_token=csrf-test-value/);
+  }
+  // Cookies explicitly scoped to .doubao.com (including ttwid and CSRF) follow domain rules.
+  const backHome = seen.filter((r) => r.url.pathname === "/chat/").at(-1);
   assert.ok(backHome);
   assert.equal(backHome.headers["x-tt-passport-csrf-token"], "csrf-test-value");
   assert.match(backHome.headers.Cookie ?? "", /sessionid=sessionid-test-value/);
+  assert.doesNotMatch(backHome.headers.Cookie ?? "", /sid-on-sso-host/);
   if (approved.state === "approved") assert.equal(approved.session.cookies.sessionid, "sessionid-test-value");
   // Expose the same fake fetch to the local-expiry block below.
   var expiryFetch = redirectFetch;
