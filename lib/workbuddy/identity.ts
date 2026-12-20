@@ -6,17 +6,20 @@
 // 渠道校验，可能不是官方客户端发出的。请用官方版本重新发送。」
 //
 // 它认的不是请求头（头是模拟端写死的），是**每条消息开头那句自报家门**。
-// 实测（2026-11-02 与 2026-12-20，对真实的 WorkBuddy 上游打的几次请求）：
+// 实测（2026-11-02、2026-12-20，对真实的 WorkBuddy 上游打的几次请求；最后一条
+// 是 2026-12-21 从 DSH 的会话记录里对出来的，见 FINDINGS.md）：
 //
 //   "You are Claude Code, Anthropic's official CLI for Claude."
 //   "You are an AI agent powered by DeepSeek Harness."
+//   "You are an agent working with the user toward their goals, ..."
 //
 //   · 大小写不管；
 //   · 第一行前面有空格也算开头（前面有别的字就不算了）；
 //   · 只认每条消息的**第一行**：同一段里的第二行、空行之后都不算；
 //   · 看的是 system、developer、assistant 三种消息，user 消息不看；
 //   · 一条消息的内容分成多段时，每一段各自算一次开头；
-//   · 除了 Claude Code，DeepSeek Harness（DSH）自己的开场白也被拒；
+//   · 除了 Claude Code，DeepSeek Harness（DSH）自己的开场白也被拒；DSH 的
+//     claude-code 预设会把它的开场白换成另一句（见下），同样被拒；
 //     别的客户端的开场白（Cursor、Codex、OpenCode、pi、Kimi、Qwen……）都放行。
 //
 // 所以模拟端把开头那一句换成自己的，剩下的提示词（工具约定、行为规则、
@@ -54,6 +57,13 @@ export const DEFAULT_SYSTEM = "You are CodeBuddy Code.";
  *
  * DeepSeek Harness（DSH）自己的开场白同样被拒（2026-12-20 实测，业务码
  * 11128）：前面整句一字不差就行，后面带不带句号、带不带别的字都拦。
+ *
+ * DSH 的 claude-code 预设还会把它的开场白换成另一句（`dsh-claude-preset`
+ * 的 `CLAUDE_CODE_PROMPT`），DSH 默认用的就是这个预设（profile 里
+ * `selectedDefault: claude-code`）。2026-12-21 失败的那次 DSH 请求，系统消息
+ * 首行就是它，上游答的是 400 / 11128（会话记录与网关日志对出来的，没另打
+ * 对照实验）；这里换掉的只是这句自报家门，后面的行为提示词原样保留。大小写、
+ * 缩进、少一句句号这些变体是按上面两条已测规则外推的。
  */
 const FOREIGN_IDENTITIES: Array<{ pattern: RegExp; replacement: string }> = [
   {
@@ -62,6 +72,16 @@ const FOREIGN_IDENTITIES: Array<{ pattern: RegExp; replacement: string }> = [
   },
   {
     pattern: /^([ \t]*)You are an AI agent powered by DeepSeek Harness\.?/i,
+    replacement: `$1${DEFAULT_SYSTEM}`,
+  },
+  {
+    // DSH 的 claude-code 预设（dsh-claude-preset 的 prompt-text.js）开头是
+    // 这句自报家门，后面紧跟一句通用的工具说明；整句自报家门换掉，那句
+    // 说明可带可不带（只念第一句的变体也认）。两句都只在同一行里衔接
+    // （[ \t] 而不是 \s，不吃换行）；两句各自以 (?![A-Za-z]) 收尾，不切在
+    // 单词中间（"wayward"、"users" 不算这两句）。
+    pattern:
+      /^([ \t]*)You are an agent working with the user toward their goals, using your own judgment along the way\.?(?![A-Za-z])(?:[ \t]+Use the instructions below and the tools available to you to assist the user\.?(?![A-Za-z]))?/i,
     replacement: `$1${DEFAULT_SYSTEM}`,
   },
 ];

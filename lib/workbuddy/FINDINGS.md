@@ -47,14 +47,31 @@
 | 出现在 tool 消息里 | 别的码，不是 11128 |
 | 首行换成别的客户端的（Cursor / Codex / OpenCode / pi / Kimi / Qwen……） | 一样放行 |
 
-被认出来的有两个开场白：
+被认出来的开场白有：
 
 - `You are Claude Code, Anthropic's official CLI for Claude.`
 - `You are an AI agent powered by DeepSeek Harness.`（DSH 自己的身份说明）
+- `You are an agent working with the user toward their goals, using your own judgment along the way. Use the instructions below and the tools available to you to assist the user.`（DSH 的 claude-code 预设）
 
 第二个是这次修 CN 时发现的：DSH 的系统提示词第一行就是它，所以 DSH 的请求到了
 CN 会被同一个 11128 拒掉（`agent=dsh` 的 400 就是这么来的）。整句一字不差就行，
 后面带不带句号、带别的字都一样拦。
+
+第三个是 2026-12-21 补上的：DSH 的默认预设是 `claude-code`（profile 里
+`selectedDefault: claude-code`，来自随包的 `dsh-claude-preset`）。这个预设不写
+harness identity 那句，而是把 `CLAUDE_CODE_PROMPT` 注册成
+`deployment:persona-prefix`，它的第一行就是上面那整句（见预设的
+`prompt-text.js`）。DSH 的会话记录里，打到网关的那次 `deepseek-v4.1-flash`
+请求的系统消息首行与预设原文一致；网关把它原样发给 WorkBuddy CN，上游答的仍是
+400 / 11128（所以 `identity.ts` 把它也列入改写）。改写只换这句自报家门，后面的
+行为提示词原样保留。这一条是从会话记录与网关已有日志对出来的，没有再打真上游做
+对照实验（上游额度很小）。
+
+DSH 的 `openai-completions` 走的是 pi-ai：对 `api.openai.com` 以外的
+`baseUrl`，`supportsDeveloperRole` 默认是 `false`，模型即使带 `reasoning: true`
+也把系统提示词发成 `system` 角色；`proxy` 路由没配 `compat.supportsDeveloperRole`，
+所以 DSH 打到网关的是 `system`，不是 `developer`（`developer` 那条改写仍保留，
+别的调用方会用）。
 
 还有一个独立的触发条件：**OpenAI 的 `developer` 角色**。上游只收官方客户端会发的
 `system`，任何 `developer` 消息（内容是什么都一样）都被同一个 11128 拒。所以模拟端
@@ -71,7 +88,7 @@ CN 会被同一个 11128 拒掉（`agent=dsh` 的 400 就是这么来的）。�
 （`You are CodeBuddy Code.`），后面的内容原样保留。
 
 assistant 的历史也在内，这是有意的取舍：模型某一次答复（或 prefill、content 数组
-的某一段）如果恰好以这两句开场白之一开头，回传给上游时会被换成官方那句，模型看到
+的某一段）如果恰好以上面那几句开场白之一开头，回传给上游时会被换成官方那句，模型看到
 的历史与客户端手里的原文就不一样了。但不换的话这类请求本来就会被 11128 拒掉；而且
 改的只是外发的那一份，不落库，`aggregateStream` 交给客户端的答复也不经过改写，
 下一轮客户端重发的还是原文，不会累积。

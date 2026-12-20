@@ -431,4 +431,93 @@ for (const [name, opener] of [
   check(`${name} 的开场白原样保留`, systemOf(b) === opener, systemOf(b));
 }
 
+console.log("");
+console.log("DSH 的 claude-code 预设开场白（2026-12-21 从 DSH 会话记录对出来的）");
+
+// DSH 装的是 `dsh-claude-preset`：它把自己的系统提示词注册成
+// deployment:persona-prefix，开头是下面这句（预设的 prompt-text.js 里
+// CLAUDE_CODE_PROMPT 原文），并遮蔽了 DSH 默认的 harness:identity 那句。
+// 失败的那次 DSH 请求因此带着这句自报家门出去；网关把它原样发给 WorkBuddy，
+// 上游答的是 400 / 11128。
+const ccPreset = "You are an agent working with the user toward their goals, using your own judgment along the way. Use the instructions below and the tools available to you to assist the user.";
+const ccPresetSelfIntro = "You are an agent working with the user toward their goals, using your own judgment along the way.";
+{
+  const official = DEFAULT_SYSTEM;
+  const head = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: `${ccPreset}\n\nThe rest of the prompt.` }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("claude-code 预设那句被换掉", !systemOf(head).includes("toward their goals"), systemOf(head).slice(0, 80));
+  check("换成了官方那句", systemOf(head).startsWith(official), systemOf(head).slice(0, 60));
+  check("后面的提示词原样保留", systemOf(head).includes("The rest of the prompt."), systemOf(head).slice(-60));
+
+  for (const [name, text, expected] of [
+    ["小写", ccPreset.toLowerCase(), official],
+    ["前面有空格", `  ${ccPreset}`, `  ${official}`],
+    ["后面带别的字", `${ccPreset} Extra.`, `${official} Extra.`],
+    ["只有第一句（带句号）", ccPresetSelfIntro, official],
+    ["只有第一句（不带句号）", ccPresetSelfIntro.replace(/\.$/, ""), official],
+    ["整句后面没有句号", ccPreset.replace(/\.$/, ""), official],
+    // 只换了自报家门那一句：第二句（工具说明）也属于开场白，一起换掉；
+    // 若它被调用方挪到下一行，就只能动第一行，换行与第二句原样保留。
+    ["第二句在下一行", `${ccPresetSelfIntro}\n${ccPreset.slice(ccPresetSelfIntro.length + 1)}\n\nBody.`, `${official}\nUse the instructions below and the tools available to you to assist the user.\n\nBody.`],
+  ] as const) {
+    const b = buildChatBody(
+      { model: "hy3", messages: [{ role: "system", content: text }, { role: "user", content: "hi" }] },
+      model,
+    );
+    check(`claude-code 预设那句（${name}）被换成官方那句，其余不动`, systemOf(b) === expected, systemOf(b));
+  }
+
+  // 不切在单词中间：自报家门那句后面粘着字母（wayward / users）就不是这句了。
+  const wayward = ccPreset.replace("along the way.", "along the wayward.");
+  const waywardBody = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: wayward }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("第一句粘着字母（wayward）：原文不动", systemOf(waywardBody) === wayward, systemOf(waywardBody).slice(0, 90));
+  const users = ccPreset.replace("assist the user.", "assist the users.");
+  const usersBody = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: users }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check(
+    "第二句粘着字母（users）：只换第一句，不切在单词中间",
+    systemOf(usersBody) === `${official} Use the instructions below and the tools available to you to assist the users.`,
+    systemOf(usersBody),
+  );
+
+  // 只认行首与第一行：不是开头的、在第二行/换行之后的都不动。
+  const second = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: `${official}\n\n${ccPreset}` }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("DSH claude-code 那句不在开头就原样保留", systemOf(second).includes(ccPreset), systemOf(second).slice(0, 80));
+  const afterNewline = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: `\n${ccPreset}` }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("换行之后的不算开头，原文不动", systemOf(afterNewline) === `\n${ccPreset}`, JSON.stringify(systemOf(afterNewline)));
+  const inUser = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "user", content: ccPreset }] },
+    model,
+  );
+  check("user 消息里的 claude-code 预设那句不动", String(inUser.messages[1]?.content) === ccPreset, String(inUser.messages[1]?.content));
+  const parts = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: [{ type: "text", text: official }, { type: "text", text: ccPreset }] }, { role: "user", content: "hi" }] },
+    model,
+  );
+  const partsArr = parts.messages[0]?.content as Array<{ text?: string }>;
+  check(
+    "多段里第二段开头的 claude-code 预设那句整段换成官方那句，第一段不动",
+    String(partsArr?.[1]?.text ?? "") === official && String(partsArr?.[0]?.text ?? "") === official,
+    String(partsArr?.[1]?.text),
+  );
+  const assistant = buildChatBody(
+    { model: "hy3", messages: [{ role: "system", content: official }, { role: "assistant", content: ccPreset }, { role: "user", content: "hi" }] },
+    model,
+  );
+  check("assistant 开头的 claude-code 预设那句也被换掉", String(assistant.messages[1]?.content) === official, String(assistant.messages[1]?.content));
+}
+
 finish();
