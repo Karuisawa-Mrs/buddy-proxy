@@ -118,6 +118,7 @@ const RULES: Rule[] = [
       "lib/qoder/**",
       "lib/workbuddy/**",
       "lib/zcode/**",
+      "lib/doubaowork/**",
       "lib/tokenrhythm/**",
       "lib/intern-ai/**",
       "lib/qiniu/**",
@@ -256,6 +257,12 @@ const RULES: Rule[] = [
     tasks: ["check:admin", "check:routing"],
     patterns: ["test/system/**"],
     why: "test/system 那一摊用例变了 → 跑 check:admin check:routing",
+  },
+  {
+    id: "test-doubaowork",
+    tasks: ["check:kinds", "check:routing"],
+    patterns: ["test/doubaowork/**"],
+    why: "test/doubaowork 用例变了 → 跑 check:kinds check:routing",
   },
   {
     id: "test-tokenrhythm",

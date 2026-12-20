@@ -197,6 +197,20 @@ async function startWorkBuddy(accountId: string): Promise<Started> {
   };
 }
 
+/** 豆包工作：官方扫码登录。二维码以 data URL 放在 authorizationUrl 里。 */
+async function startDoubaowork(accountId: string): Promise<Started> {
+  const ctx: LoginContext = { accountId, platform: "doubaowork", region: "cn" };
+  const ticket = await beginLoginFlow("doubaowork", ctx);
+  return {
+    method: ticket.method,
+    authorizationUrl: ticket.authorizationUrl,
+    userCode: ticket.userCode,
+    expiresAt: ticket.expiresAtMs,
+    message: ticket.message,
+    poll: { kind: "doubaowork", ...ticket.state },
+  };
+}
+
 /**
  * 在某个账号上开始一次登录。
  *
@@ -230,6 +244,8 @@ export async function beginLogin(upstreamId: string, accountId = ""): Promise<St
         return startZcode(row.id, row.platform);
       case "workbuddy":
         return startWorkBuddy(row.id);
+      case "doubaowork":
+        return startDoubaowork(row.id);
       default:
         // 两种方言（用户自己加的开放平台）没有登录这一说：它用推理 Key。
         // 说清楚怎么办，而不是只说「不行」—— 按钮的名字照面板上实际的写
@@ -357,6 +373,20 @@ async function runPoll(session: StoredLogin): Promise<string> {
         state: { state },
       };
       const { credentialId } = await driveLogin("workbuddy", ctx, ticket, session.expiresAt);
+      return credentialId;
+    }
+    case "doubaowork": {
+      const flowId = String(poll.flowId ?? "");
+      const ctx: LoginContext = { accountId: providerId, platform: session.upstreamId, region: "cn" };
+      const ticket: LoginTicket = {
+        method: "browser",
+        authorizationUrl: session.authorizationUrl,
+        userCode: session.userCode,
+        expiresAtMs: session.expiresAt,
+        message: session.message,
+        state: { flowId },
+      };
+      const { credentialId } = await driveLogin("doubaowork", ctx, ticket, session.expiresAt);
       return credentialId;
     }
     case "zcode": {

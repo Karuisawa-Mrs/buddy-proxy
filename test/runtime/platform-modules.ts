@@ -48,7 +48,7 @@ section("种类：六个，顺序与今天一致");
 equal(
   "allKinds() 逐项相同",
   allKinds().map((kind) => kind.kind),
-  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"],
+  ["minimax", "qoder", "workbuddy", "zcode", "doubaowork", "openai", "anthropic"],
 );
 
 section("登录链：恰好七条");
@@ -56,7 +56,7 @@ section("登录链：恰好七条");
 equal(
   "loginKinds() 逐项相同",
   loginKinds(),
-  ["intern-ai", "minimax", "qoder", "sensenova", "tokenrhythm", "workbuddy", "zcode"],
+  ["doubaowork", "intern-ai", "minimax", "qoder", "sensenova", "tokenrhythm", "workbuddy", "zcode"],
 );
 equal(
   "每条登录链都查得到",
@@ -95,6 +95,7 @@ equal(
     "qoder",
     "workbuddy",
     "zcode",
+    "doubaowork",
     "openai",
     "anthropic",
     "qiniu",
@@ -118,7 +119,7 @@ equal(
   platformPlugins()
     .filter((plugin) => loginKinds().includes(pluginKey(plugin)))
     .map((plugin) => plugin.id),
-  ["minimax", "qoder", "workbuddy", "zcode", "sensenova", "intern-ai", "tokenrhythm"],
+  ["minimax", "qoder", "workbuddy", "zcode", "doubaowork", "sensenova", "intern-ai", "tokenrhythm"],
 );
 equal(
   "声明了额度插件的插件",
@@ -147,7 +148,7 @@ section("平台插件文件不碰上层：登记是组合根的事");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, "../..");
-const VENDORS = ["minimax", "qoder", "workbuddy", "zcode", "qiniu", "xinghuo", "sensenova", "intern-ai", "tokenrhythm"];
+const VENDORS = ["minimax", "qoder", "workbuddy", "zcode", "qiniu", "xinghuo", "sensenova", "intern-ai", "tokenrhythm", "doubaowork"];
 // 判据按相对 specifier 写（`../router/…`），不按仓库路径 `lib/router/…`：写后者等于
 // 永远匹配不上，那几条断言就成了什么都不看的空转（2026-11 实测：把 anthropic 的
 // ANTHROPIC_VERSION 改回从 router 引，断言照样绿）。
@@ -312,8 +313,8 @@ section("能力位：从登记表里读，不另起清单");
 
 equal(
   "会转发的是六家：四家模拟客户端 + 两家开放平台",
-  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"].filter((kind) => forwardOf(kind) !== undefined),
-  ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"],
+  ["minimax", "qoder", "workbuddy", "zcode", "doubaowork", "openai", "anthropic"].filter((kind) => forwardOf(kind) !== undefined),
+  ["minimax", "qoder", "workbuddy", "zcode", "doubaowork", "openai", "anthropic"],
 );
 equal(
   "会写健康快照的也是这四家",
@@ -495,11 +496,11 @@ for (const target of DECLARING_FIRST) {
     parsed = {};
   }
   check(`${target} 先求值，登记照样齐全`, parsed.ok === true, line ?? out.trim().slice(0, 300));
-  equal(`${target} 先求值，种类顺序不变`, parsed.kinds ?? [], ["minimax", "qoder", "workbuddy", "zcode", "openai", "anthropic"]);
+  equal(`${target} 先求值，种类顺序不变`, parsed.kinds ?? [], ["minimax", "qoder", "workbuddy", "zcode", "doubaowork", "openai", "anthropic"]);
   equal(
     `${target} 先求值，登录链不变`,
     parsed.logins ?? [],
-    ["intern-ai", "minimax", "qoder", "sensenova", "tokenrhythm", "workbuddy", "zcode"],
+    ["doubaowork", "intern-ai", "minimax", "qoder", "sensenova", "tokenrhythm", "workbuddy", "zcode"],
   );
 }
 

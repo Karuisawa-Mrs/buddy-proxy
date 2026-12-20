@@ -33,6 +33,7 @@ import { xinghuoPlugin } from "../xinghuo/index.ts";
 import { sensenovaPlugin } from "../sensenova/index.ts";
 import { internAiPlugin } from "../intern-ai/index.ts";
 import { tokenRhythmPlugin } from "../tokenrhythm/index.ts";
+import { doubaoworkPlugin } from "../doubaowork/index.ts";
 import { anthropicPlugin, anthropicPlatformDeclaration } from "../kinds/anthropic.ts";
 import { openAiPlugin, openAiPlatformDeclaration } from "../kinds/openai.ts";
 
@@ -158,6 +159,7 @@ register(() => xinghuoPlugin);
 register(() => sensenovaPlugin);
 register(() => internAiPlugin);
 register(() => tokenRhythmPlugin);
+register(() => doubaoworkPlugin);
 // The two open platforms close the list. They are kinds only — a platform row the
 // user adds carries its own address, key and catalog — but they still go through
 // `register` like everyone else: one line per platform, and what this file plugs
