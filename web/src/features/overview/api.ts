@@ -22,6 +22,12 @@ export function useSystemStatus() {
 export function useUsageSummary(input: {
   upstreamId: string
   window: string
+  /**
+   * 多久轮询一次（毫秒）。不给或者 0 = 不轮询。
+   *
+   * 合计比明细重（要在库里聚合一遍），所以间隔给得比明细长。
+   */
+  refetchMs?: number
 }) {
   const client = useAdminClient()
   const request = create(GetUsageSummaryRequestSchema, {
@@ -31,6 +37,9 @@ export function useUsageSummary(input: {
   return useQuery({
     queryKey: queryKeys.system.usage(input.upstreamId, input.window),
     queryFn: () => client.getUsageSummary(request),
+    refetchInterval:
+      input.refetchMs && input.refetchMs > 0 ? input.refetchMs : false,
+    refetchIntervalInBackground: false,
   })
 }
 

@@ -105,7 +105,16 @@ export function buildChatBody(
   const out: Json = { ...body };
   // 数组是复制出来的：同一个 body 会依次交给好几个上游（主路由模型可以有
   // 多个目标），就地改了会把这一处的改写漏给下一个上游。
-  const messages: Json[] = Array.isArray(out.messages) ? [...(out.messages as Json[])] : [];
+  // The upstream's channel check also refuses the OpenAI `developer` role (code
+  // 11128, the same answer as for a foreign client): the official client only
+  // ever sends `system`. A `developer` message is the same thing under the
+  // newer name, so it goes out as a `system` message.
+  const messages: Json[] = (Array.isArray(out.messages) ? [...(out.messages as Json[])] : []).map(
+    (message) =>
+      message && typeof message === "object" && (message as { role?: unknown }).role === "developer"
+        ? { ...(message as object), role: "system" }
+        : message,
+  );
   if (!messages.length || messages[0]?.role !== "system") {
     out.messages = [{ role: "system", content: DEFAULT_SYSTEM }, ...messages];
   } else {

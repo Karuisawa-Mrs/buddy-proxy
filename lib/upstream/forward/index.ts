@@ -7,7 +7,7 @@
 // headers, the frames, the error events — is the same for every upstream.
 
 export type { Dialect, UpstreamDialect, AnswerSegments, AnswerFinish } from "./context.ts";
-export { ClientGoneError } from "./context.ts";
+export { ClientGoneError, markFirstToken, firstTokenMs } from "./context.ts";
 
 export { STREAM_FIRST_FRAME_DEFAULT_MS, STREAM_IDLE_DEFAULT_MS } from "./idle.ts";
 export type { StreamPhase } from "./idle.ts";

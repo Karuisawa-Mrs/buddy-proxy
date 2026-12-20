@@ -24,6 +24,14 @@ export function useUsageEvents(input: {
   limit: number
   beforeId?: bigint
   window?: string
+  /**
+   * 多久轮询一次（毫秒）。不给或者 0 = 不轮询。
+   *
+   * 页面只在标签页看得见的时候给这个数：看不见的时候还在每几秒问一次，
+   * 等于白烧电。窗口失焦不轮询是 react-query 自己的规矩
+   * （refetchIntervalInBackground 默认 false）。
+   */
+  refetchMs?: number
 }) {
   const client = useAdminClient()
   const beforeId = input.beforeId ?? 0n
@@ -46,5 +54,8 @@ export function useUsageEvents(input: {
           window,
         })
       ),
+    refetchInterval:
+      input.refetchMs && input.refetchMs > 0 ? input.refetchMs : false,
+    refetchIntervalInBackground: false,
   })
 }

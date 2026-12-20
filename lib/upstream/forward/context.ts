@@ -172,6 +172,12 @@ interface ReplyState {
   onGone?: () => void;
   /** 「客户端走了」这件事报过了没有（同一件事只报一次）。 */
   goneReported: boolean;
+  /**
+   * 客户端收到第一个字的时间（Unix 毫秒）。
+   *
+   * 没有就没有：这次答复里没有正文（只有 usage）、或者不是流式。
+   */
+  firstTokenAt?: number;
 }
 
 const replyStates = new WeakMap<NodeJS.EventEmitter, ReplyState>();
@@ -294,7 +300,98 @@ function markGone(ctx: Koa.Context, state: ReplyState): void {
  *     等不到就由看门狗断开，不把请求永远吊着；
  *   · 连接真的断了（res destroyed / writableEnded）→ 才算客户端没了。
  */
+/**
+ * 记下「客户端拿到第一个字」的那一刻。
+ *
+ * 只记第一次：这个时间点是首字时间（TTFT）的锚，锚要的是**第一个**字，不是
+ * 后面那些。
+ */
+export function markFirstToken(ctx: Koa.Context): void {
+  const state = replyState(ctx);
+  if (state.firstTokenAt === undefined) state.firstTokenAt = Date.now();
+}
+
+/**
+ * 这一帧里有没有正文。
+ *
+ * 首字时间要的是「第一个字」，不是「第一个字节」：心跳、message_start、
+ * usage 帧都到得比正文早，把它们算成首字，首字时间会小得没有意义。
+ *
+ * 两种方言都认：
+ *   · Anthropic：content_block_delta（text_delta / thinking_delta）
+ *   · OpenAI：choices[0].delta.content（还有 reasoning_content 这条思考的通道）
+ */
+function frameCarriesContent(chunk: string | Uint8Array): boolean {
+  if (typeof chunk !== "string") return false;
+  for (const line of chunk.split("\n")) {
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (!obj || typeof obj !== "object") continue;
+    const type = String(obj.type ?? "");
+    if (type === "content_block_delta") {
+      const delta = obj.delta as
+        | { text?: unknown; thinking?: unknown; partial_json?: unknown }
+        | undefined;
+      if (typeof delta?.text === "string" && delta.text.length > 0) return true;
+      if (typeof delta?.thinking === "string" && delta.thinking.length > 0) return true;
+      // 工具调用的参数也是模型吐出来的东西：客户端收到的第一份内容就是它。
+      if (typeof delta?.partial_json === "string" && delta.partial_json.length > 0) {
+        return true
+      }
+      continue;
+    }
+    if (type === "content_block_start") {
+      // 工具调用在 Anthropic 方言里从 content_block_start 就开始了。
+      const block = obj.content_block as { type?: unknown } | undefined
+      if (block?.type === "tool_use") return true
+      continue;
+    }
+    const choices = obj.choices as
+      | {
+          delta?: {
+            content?: unknown;
+            reasoning_content?: unknown;
+            reasoning?: unknown;
+            tool_calls?: unknown;
+          };
+        }[]
+      | undefined;
+    const delta = choices?.[0]?.delta;
+    if (delta) {
+      for (const value of [delta.content, delta.reasoning_content, delta.reasoning]) {
+        if (typeof value === "string" && value.length > 0) return true;
+      }
+      // 工具调用：名字与参数也是模型吐出来的（OpenAI 方言的 tool_calls）。
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
+    }
+    // 有的上游直接给 delta / content 字段，不走 choices。
+    const flat = obj.delta as { content?: unknown } | undefined;
+    if (typeof flat?.content === "string" && flat.content.length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * 首字时间（毫秒）：从 `started` 到客户端收到第一个字。
+ *
+ * 没量到就是 0 —— 面板上显示「—」，不拿总耗时冒充首字时间。
+ */
+export function firstTokenMs(ctx: Koa.Context, started: number): number {
+  const at = replyState(ctx).firstTokenAt;
+  if (at === undefined) return 0;
+  return Math.max(0, at - started);
+}
+
 export async function writeFrame(ctx: Koa.Context, chunk: string | Uint8Array): Promise<boolean> {
+  // 正文的第一帧就是首字：锚在这里打上（写之前打，背压等待不算进去）。
+  if (frameCarriesContent(chunk)) markFirstToken(ctx);
   const res = ctx.res;
   const state = replyState(ctx);
   if (state.gone || res.writableEnded || res.destroyed) return false;

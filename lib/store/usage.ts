@@ -10,6 +10,7 @@
 // 「今日用量」都从这里出。
 
 import { store } from "./index.ts";
+import { cachedInputOfOpenAI } from "../dialect/cache.ts";
 
 /** 一条请求。 */
 export interface UsageEvent {
@@ -60,12 +61,35 @@ export interface UsageEvent {
   completionTokens: number;
   reasoningTokens: number;
   latencyMs: number;
+  /**
+   * 这次请求里命中缓存的输入令牌数。
+   *
+   * 上游那几种报法都归一到这一个数（见 lib/dialect/cache.ts）：OpenAI 的
+   * prompt_tokens_details.cached_tokens、平台自己的 prompt_cache_hit_tokens、
+   * Anthropic 的 cache_read_input_tokens。
+   */
+  cachedTokens: number;
+  /**
+   * 首字时间（毫秒）：从请求发出到客户端收到第一个字。
+   *
+   * 0 = 没量到（非流式、失败、上游没吐内容，或者这一行是埋点之前写的）。
+   */
+  ttftMs: number;
   /** 失败时的原因。 */
   error: string;
 }
 
 /** 写一条之前的东西：id 和时间由这里补。 */
-export type UsageEventInput = Omit<UsageEvent, "id" | "day" | "hour" | "ts" | "sessionName"> & { ts?: number; sessionName?: string };
+export type UsageEventInput = Omit<
+  UsageEvent,
+  "id" | "day" | "hour" | "ts" | "sessionName" | "cachedTokens" | "ttftMs"
+> & {
+  ts?: number;
+  sessionName?: string;
+  /** 没量到就是 0。 */
+  cachedTokens?: number;
+  ttftMs?: number;
+};
 
 /** 本地时区的天。 */
 export function localDay(ts: number): string {
@@ -101,6 +125,8 @@ function ensureTable(): void {
       completion_tokens INTEGER NOT NULL DEFAULT 0,
       reasoning_tokens  INTEGER NOT NULL DEFAULT 0,
       latency_ms        INTEGER NOT NULL DEFAULT 0,
+      cached_tokens     INTEGER NOT NULL DEFAULT 0,
+      ttft_ms           INTEGER NOT NULL DEFAULT 0,
       error             TEXT NOT NULL DEFAULT ''
     )`,
   );
@@ -129,6 +155,8 @@ function addMissingColumns(): void {
     ["parent_session_id", "TEXT NOT NULL DEFAULT ''"],
     ["agent_name", "TEXT NOT NULL DEFAULT ''"],
     ["session_name", "TEXT NOT NULL DEFAULT ''"],
+    ["cached_tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["ttft_ms", "INTEGER NOT NULL DEFAULT 0"],
   ] as const) {
     if (have.has(name)) continue;
     try {
@@ -149,8 +177,8 @@ export function recordUsage(input: UsageEventInput): void {
       .prepare(
         "INSERT INTO usage_event (ts, day, hour, upstream_id, upstream_model, agent_model, " +
           "agent, session_id, parent_session_id, session_name, agent_name, client, ok, status, prompt_tokens, " +
-          "completion_tokens, reasoning_tokens, latency_ms, error) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "completion_tokens, reasoning_tokens, latency_ms, cached_tokens, ttft_ms, error) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         ts,
@@ -171,6 +199,8 @@ export function recordUsage(input: UsageEventInput): void {
         input.completionTokens,
         input.reasoningTokens,
         input.latencyMs,
+        input.cachedTokens ?? 0,
+        input.ttftMs ?? 0,
         input.error,
       );
   } catch {
@@ -228,7 +258,7 @@ export function listUsage(filter: UsageFilter = {}): UsageEvent[] {
   const sql =
     "SELECT id, ts, day, hour, upstream_id, upstream_model, agent_model, agent, " +
     "session_id, parent_session_id, session_name, agent_name, client, ok, status, prompt_tokens, " +
-    "completion_tokens, reasoning_tokens, latency_ms, error " +
+    "completion_tokens, reasoning_tokens, latency_ms, cached_tokens, ttft_ms, error " +
     `FROM usage_event${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY id DESC`;
   const rows = store().prepare(sql).all(...args) as Record<string, unknown>[];
   const capped = filter.limit && filter.limit > 0 ? rows.slice(0, filter.limit) : rows;
@@ -252,6 +282,8 @@ export function listUsage(filter: UsageFilter = {}): UsageEvent[] {
     completionTokens: Number(r.completion_tokens),
     reasoningTokens: Number(r.reasoning_tokens),
     latencyMs: Number(r.latency_ms),
+    cachedTokens: Number(r.cached_tokens ?? 0),
+    ttftMs: Number(r.ttft_ms ?? 0),
     error: String(r.error ?? ""),
   }));
 }
@@ -269,7 +301,7 @@ export function listUsage(filter: UsageFilter = {}): UsageEvent[] {
  * 记成 204 —— 上游把输入拆成了两处报。
  */
 export function usageTotals(usage: unknown): TokenTotals {
-  const empty = { promptTokens: 0, completionTokens: 0, reasoningTokens: 0 };
+  const empty = { promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cachedTokens: 0 };
   if (!usage || typeof usage !== "object") return empty;
   // Every vendor spells these differently and each may be absent, so the fields
   // stay `unknown` here: num() is the only reader and it already treats a
@@ -297,7 +329,9 @@ export function usageTotals(usage: unknown): TokenTotals {
       u.output_tokens_details?.thinking_tokens ??
       u.reasoning_tokens,
   );
-  return { promptTokens, completionTokens, reasoningTokens };
+  // 命中缓存的那部分输入：三种报法归一到这一个数（见 lib/dialect/cache.ts）。
+  const cachedTokens = cachedInputOfOpenAI(usage as Parameters<typeof cachedInputOfOpenAI>[0]);
+  return { promptTokens, completionTokens, reasoningTokens, cachedTokens };
 }
 
 /** 一个数，不是数就当 0。 */
@@ -317,6 +351,7 @@ export function maxTotals(a: TokenTotals | null, b: TokenTotals): TokenTotals {
     promptTokens: Math.max(a?.promptTokens ?? 0, b.promptTokens),
     completionTokens: Math.max(a?.completionTokens ?? 0, b.completionTokens),
     reasoningTokens: Math.max(a?.reasoningTokens ?? 0, b.reasoningTokens),
+    cachedTokens: Math.max(a?.cachedTokens ?? 0, b.cachedTokens),
   };
 }
 
@@ -354,6 +389,8 @@ export interface TokenTotals {
   promptTokens: number;
   completionTokens: number;
   reasoningTokens: number;
+  /** 命中缓存的输入令牌数。 */
+  cachedTokens: number;
 }
 
 /** 空的合计。 */

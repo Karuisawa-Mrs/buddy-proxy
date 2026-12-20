@@ -60,6 +60,43 @@ const openaiDetails = usageTotals({
 });
 check("OpenAI 的推理令牌在 completion_tokens_details 里", openaiDetails.reasoningTokens === 5);
 
+// 命中缓存的那部分输入：上游有几种报法，都要归到同一个数上。
+const openaiCached = usageTotals({
+  prompt_tokens: 100,
+  completion_tokens: 20,
+  prompt_tokens_details: { cached_tokens: 92 },
+});
+check(
+  "OpenAI 的命中缓存从 prompt_tokens_details 里读",
+  openaiCached.cachedTokens === 92,
+  String(openaiCached.cachedTokens),
+);
+
+const anthropicCached = usageTotals({
+  input_tokens: 7,
+  output_tokens: 22,
+  cache_read_input_tokens: 197,
+});
+check(
+  "Anthropic 的命中缓存是 cache_read_input_tokens",
+  anthropicCached.cachedTokens === 197,
+  String(anthropicCached.cachedTokens),
+);
+
+// WorkBuddy 两个字段都报，其中 prompt_tokens_details.cached_tokens 常常是 0。
+const workbuddyCached = usageTotals({
+  prompt_tokens: 88645,
+  prompt_tokens_details: { cached_tokens: 0 },
+  prompt_cache_hit_tokens: 88448,
+});
+check(
+  "平台自己那套 prompt_cache_hit_tokens 也认（另一个报 0 的时候）",
+  workbuddyCached.cachedTokens === 88448,
+  String(workbuddyCached.cachedTokens),
+);
+
+check("没有命中缓存就是 0", usageTotals({ prompt_tokens: 10 }).cachedTokens === 0);
+
 check("没有 usage 是 0", usageTotals(null).promptTokens === 0);
 check("什么都没有是 0", usageTotals({}).completionTokens === 0);
 
@@ -89,6 +126,13 @@ const cumulative = maxTotals(
 );
 check("累计上报取大的", cumulative.promptTokens === 120, String(cumulative.promptTokens));
 
+// 命中缓存也是取大的：分几次报的 usage 里，缓存数可能被后一份报得更全。
+const cachedMerged = maxTotals(
+  maxTotals(null, usageTotals({ prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 40 } })),
+  usageTotals({ prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 90 } }),
+);
+check("命中缓存合起来取大的", cachedMerged.cachedTokens === 90, String(cachedMerged.cachedTokens));
+
 console.log("");
 console.log("记一条请求");
 
@@ -109,6 +153,8 @@ recordUsage({
   completionTokens: 20,
   reasoningTokens: 5,
   latencyMs: 1200,
+  cachedTokens: 60,
+  ttftMs: 340,
   error: "",
 });
 
@@ -116,6 +162,8 @@ let events = listUsage();
 check("记下一条", events.length === 1, String(events.length));
 check("令牌原样存着", events[0].promptTokens === 100 && events[0].completionTokens === 20);
 check("推理令牌单独存", events[0].reasoningTokens === 5);
+check("命中缓存的输入存着", events[0].cachedTokens === 60, String(events[0].cachedTokens));
+check("首字时间存着", events[0].ttftMs === 340, String(events[0].ttftMs));
 check("今天是哪天", events[0].day === localDay(now), events[0].day);
 check("id 是库里的序号", events[0].id > 0);
 

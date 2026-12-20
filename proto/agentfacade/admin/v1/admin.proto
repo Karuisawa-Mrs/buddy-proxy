@@ -919,6 +919,11 @@ message UsageEvent {
   string parent_session_id = 15;
   // 子代理的 agent 名（be-match、reviewer……）。不是子代理就是空的。
   string agent_name = 16;
+  // 这次请求里命中缓存的输入令牌数（上游报的那个口径：读到的）。
+  int64 cached_tokens = 17;
+  // 首字时间：从这次请求发出到客户端收到第一个字，毫秒。
+  // 没量到（这一列还没埋点、或者老行）就是 0。
+  int64 ttft_ms = 18;
 }
 
 message ListUsageEventsResponse {
