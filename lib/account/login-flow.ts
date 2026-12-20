@@ -263,12 +263,16 @@ export async function submitLoginResult<T = unknown>(
  *
  * `poll` 抛出来的错原样往上抛：面板上那句话是平台自己的意思（「被拒了」与
  * 「窗口过了」不一样），在这一层改写只会把它变成一句笼统的失败。
+ *
+ * `stillWanted` 是面板那条路的取消/过期闸：落库前再问一次这次登录是否仍然
+ * 有效，已经取消或过期的旧轮询醒来时不许覆写凭据。
  */
 export async function driveLogin<T>(
   kind: string,
   ctx: LoginContext,
   ticket: LoginTicket,
   deadlineMs = ticket.expiresAtMs,
+  stillWanted?: () => boolean,
 ): Promise<{ credentialId: string; session: T }> {
   const flow = loginFlowOf(kind);
   if (!flow) {
@@ -277,10 +281,16 @@ export async function driveLogin<T>(
   if (!flow.poll) {
     throw new AuthError("no poll", "该登录会话没有可轮询的内容。", 400);
   }
+  const cancelled = () => new AuthError(`${kind} login cancelled`, "登录已取消。", 401);
   const interval = flow.pollIntervalMs ?? 2000;
   while (Date.now() < deadlineMs) {
+    if (stillWanted && !stillWanted()) throw cancelled();
     const result = await flow.poll(ctx, ticket);
+    if (stillWanted && !stillWanted()) throw cancelled();
     if (result.state === "approved") {
+      if (Date.now() >= deadlineMs) {
+        throw new AuthError(`${kind} login timed out`, "登录窗口过期了，请重新发起登录。", 401);
+      }
       const credentialId = await flow.commit(ctx, result.session);
       if (flow.derive) {
         // 派生资源失败不算登录失败：会话已经存下来了，下一次扫描会补。

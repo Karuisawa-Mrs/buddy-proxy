@@ -316,6 +316,11 @@ async function pollLoop(session: StoredLogin): Promise<void> {
 async function runPoll(session: StoredLogin): Promise<string> {
   const poll = session.poll ?? {};
   const providerId = session.accountId;
+  // A cancelled login must not commit an approval that was already in flight.
+  const stillWanted = () => {
+    const current = loadLogin(session.loginId);
+    return Boolean(current && current.status === "pending");
+  };
   switch (poll.kind) {
     case "minimax": {
       // SAFETY: rows with poll.kind === "minimax" are written by startMinimax
@@ -334,7 +339,7 @@ async function runPoll(session: StoredLogin): Promise<string> {
         message: session.message,
         state: { auth },
       };
-      const { credentialId } = await driveLogin("minimax", ctx, ticket, session.expiresAt);
+      const { credentialId } = await driveLogin("minimax", ctx, ticket, session.expiresAt, stillWanted);
       return credentialId;
     }
     case "qoder": {
@@ -354,7 +359,7 @@ async function runPoll(session: StoredLogin): Promise<string> {
         message: session.message,
         state: { auth },
       };
-      const { credentialId } = await driveLogin("qoder", ctx, ticket, session.expiresAt);
+      const { credentialId } = await driveLogin("qoder", ctx, ticket, session.expiresAt, stillWanted);
       return credentialId;
     }
     case "workbuddy": {
@@ -372,7 +377,7 @@ async function runPoll(session: StoredLogin): Promise<string> {
         message: session.message,
         state: { state },
       };
-      const { credentialId } = await driveLogin("workbuddy", ctx, ticket, session.expiresAt);
+      const { credentialId } = await driveLogin("workbuddy", ctx, ticket, session.expiresAt, stillWanted);
       return credentialId;
     }
     case "doubaowork": {
@@ -386,7 +391,7 @@ async function runPoll(session: StoredLogin): Promise<string> {
         message: session.message,
         state: { flowId },
       };
-      const { credentialId } = await driveLogin("doubaowork", ctx, ticket, session.expiresAt);
+      const { credentialId } = await driveLogin("doubaowork", ctx, ticket, session.expiresAt, stillWanted);
       return credentialId;
     }
     case "zcode": {
@@ -406,7 +411,7 @@ async function runPoll(session: StoredLogin): Promise<string> {
         message: session.message,
         state: { login },
       };
-      const { credentialId } = await driveLogin("zcode", ctx, ticket, session.expiresAt);
+      const { credentialId } = await driveLogin("zcode", ctx, ticket, session.expiresAt, stillWanted);
       return credentialId;
     }
     default:
