@@ -21,10 +21,11 @@
 // request that names another client (see lib/workbuddy/identity.ts).
 
 import type { Json } from "../core/json.ts";
+import { log } from "../core/log.ts";
 import { createHash } from "node:crypto";
 import { AuthError } from "../core/auth-error.ts";
 import { withCooldownUntil, withUpstreamAnswer, withBusinessCode, retryAfterMs } from "../upstream/status.ts";
-import { DEFAULT_SYSTEM, rewriteSystemContent } from "./identity.ts";
+import { DEFAULT_SYSTEM, rewriteSystemContent, channelMarkers, type ChannelMarkers } from "./identity.ts";
 import { logCredentialRejection, logUpstreamBody, logUpstreamPayload } from "./upstream-log.ts";
 import { businessCodeOfBody } from "../upstream/status.ts";
 import { businessCodeOfPayload, isBusinessErrorEnvelope } from "../upstream/status.ts";
@@ -35,6 +36,7 @@ import {
   loadSession,
   regionOf,
   CONFIG_PATH,
+  type WorkBuddyRegion,
   type WorkBuddySession,
 } from "./auth.ts";
 import { clampEffort, curateCatalog, parseRemoteCatalog, workBuddyFallbackModels, type WorkBuddyModel } from "./models.ts";
@@ -101,17 +103,26 @@ const SCANNED_ROLES = new Set(["system", "developer", "assistant"]);
  * the ones the model carries, clamps the thinking level to what the model
  * accepts, and leaves the tools out of a model that cannot call them.
  */
+export interface BuildChatBodyOptions {
+  /** CN 还要去掉额外实测出来的渠道指纹；其他区域保持原有改写。 */
+  region?: WorkBuddyRegion;
+}
+
 export function buildChatBody(
   body: Json,
   model?: WorkBuddyModel | null,
+  options: BuildChatBodyOptions = {},
 ): Json {
   const out: Json = { ...body };
-  // 数组是复制出来的：同一个 body 会依次交给好几个上游（主路由模型可以有
-  // 多个目标），就地改了会把这一处的改写漏给下一个上游。
+  const cn = options.region === "cn";
+  // 数组和消息对象都是复制出来的：同一个 body 会依次交给好几个上游（主路由
+  // 模型可以有多个目标），就地改了会把这一处的改写漏给下一个上游。
   //
   // 上游的渠道校验（见 identity.ts）看的是每条消息开头那句自报家门，看
   // system、developer、assistant 三种消息，user 消息不看。所以改写的范围是
-  // 这三种消息里的每一段文本。
+  // 这三种消息里的每一段文本。CN 另外要求去掉 DSH 的 @ 路径约定指纹；自指
+  // 只清 system/developer，assistant 正常答复里提到品牌词实测能过，不改历史。
+  // DSH 回传的 reasoning_content/reasoning 实测不被 CN 当成正文校验，也原样保留。
   //
   // 同一个校验还拒 OpenAI 的 `developer` 角色（一样是 11128）：官方客户端
   // 只发 `system`。它是 `system` 在新版规范里的同一个东西，所以改成 `system`
@@ -120,10 +131,15 @@ export function buildChatBody(
     (message) => {
       if (!message || typeof message !== "object") return message;
       const role = (message as { role?: unknown }).role;
-      const rewritten = SCANNED_ROLES.has(String(role))
-        ? { ...(message as object), content: rewriteSystemContent((message as { content?: unknown }).content) }
-        : message;
-      return role === "developer" ? { ...(rewritten as object), role: "system" } : rewritten;
+      if (!SCANNED_ROLES.has(String(role))) return message;
+      const rewritten: Json = {
+        ...(message as Json),
+        content: rewriteSystemContent((message as { content?: unknown }).content, {
+          cn,
+          brand: role !== "assistant",
+        }),
+      };
+      return role === "developer" ? { ...rewritten, role: "system" } : rewritten;
     },
   );
   if (!messages.length || messages[0]?.role !== "system") {
@@ -174,6 +190,34 @@ export function buildChatBody(
     }
   }
   return out;
+}
+
+/** 11128 的排查摘要：只汇总已知标记的数量，不把提示词或用户内容写进日志。 */
+function channelFingerprintOf(payload: Json): ChannelMarkers & { fields: number } {
+  const total: ChannelMarkers & { fields: number } = { fields: 0, foreignOpeners: 0, harnessMentions: 0, pathHints: 0 };
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    const role = String(message.role);
+    if (!SCANNED_ROLES.has(role)) continue;
+    const value = message.content;
+    const texts = typeof value === "string" ? [value] : [];
+    if (Array.isArray(value)) {
+      for (const part of value) {
+        if (typeof part === "string") texts.push(part);
+        else if (part && typeof part === "object" && typeof part.text === "string") texts.push(part.text);
+      }
+    }
+    for (const text of texts) {
+      const seen = channelMarkers(text);
+      total.fields += 1;
+      total.foreignOpeners += seen.foreignOpeners;
+      // 实测 assistant 正常答复里提品牌词能过，reasoning 字段也不校验；只统计会触发的。
+      if (role !== "assistant") total.harnessMentions += seen.harnessMentions;
+      total.pathHints += seen.pathHints;
+    }
+  }
+  return total;
 }
 
 /**
@@ -255,7 +299,7 @@ export async function workbuddyChat(
     );
   }
 
-  const payload = buildChatBody(body, opts.model ?? null);
+  const payload = buildChatBody(body, opts.model ?? null, { region: session.region });
   const url = `${chatBase(session)}${CHAT_PATH}`;
   logUpstreamPayload(payload);
 
@@ -347,6 +391,12 @@ export async function workbuddyChat(
       // 渠道校验是 11128，日志里要能一眼看出是风控，不是参数写错。
       const code = businessCodeOfBody(detail);
       if (code !== null) withBusinessCode(error, code);
+      if (session.region === "cn" && code === 11128) {
+        const seen = channelFingerprintOf(payload);
+        log.info(
+          `[WORKBUDDY] CN 11128 request summary: scannedFields=${seen.fields} foreignOpeners=${seen.foreignOpeners} harnessMentions=${seen.harnessMentions} pathHints=${seen.pathHints}`,
+        );
+      }
       throw error;
     }
 

@@ -21,6 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { scrubForLog } from "../lib/core/log-scrub.ts";
 // 假上游只有两条固定入口之一：手动看探针会发什么，用 --dry-run / --fake，
 // 不许自己在 /tmp 写服务器文件用 & 起后台进程。
@@ -29,6 +30,11 @@ import { loadSession, zcodeBase, ZCODE_VERSION } from "../lib/zcode/auth.ts";
 import { ZCODE_CLAIM_APP_VERSION } from "../lib/zcode/claim.ts";
 import { zcodeMarketingHeaders } from "../lib/zcode/marketing.ts";
 import { ZCODE_CLIENT_PLATFORM, zcodePlatformHeaders } from "../lib/zcode/transport.ts";
+import {
+  chatBase as workbuddyChatBase,
+  chatHeaders as workbuddyChatHeaders,
+  loadSession as loadWorkBuddySession,
+} from "../lib/workbuddy/auth.ts";
 // 开放平台的地址与 key 都不在代码里：地址是平台那一行、key 是账号的凭据。这里
 // 引的是 lib 自己求这两样东西的那几个函数 —— 探针不另开一条读库的路，也不把
 // 地址/头的拼法再写一份。
@@ -84,6 +90,11 @@ export const HEADER_FACTORIES: Record<string, HeaderFactory> = {
     if (!auth) throw new Error(`kind ${OPEN_PLATFORM_KIND_NAME} 没有登记鉴权头 —— 开放平台的凭据头从哪来没定义`);
     return auth;
   },
+  workbuddyChatHeaders(account: string) {
+    const session = loadWorkBuddySession(account);
+    if (!session) throw new Error(`账号 ${account} 没有 WorkBuddy 会话（先在面板里登录这个账号）`);
+    return workbuddyChatHeaders(session);
+  },
 };
 
 /**
@@ -108,6 +119,12 @@ export const BASES: Record<string, (account?: string) => string> = {
     const base = openPlatformOf(row.platform)?.baseUrl ?? "";
     if (!base) throw new Error(`平台 ${row.platform} 那一行没有 base url（先在面板上给它填地址）`);
     return base;
+  },
+  WORKBUDDY_CHAT_BASE: (account) => {
+    if (!account) throw new Error("WorkBuddy 的地址来自账号的会话：用它做 base 时必须给 --account <id>");
+    const session = loadWorkBuddySession(account);
+    if (!session) throw new Error(`账号 ${account} 没有 WorkBuddy 会话（先在面板里登录这个账号）`);
+    return workbuddyChatBase(session);
   },
 };
 
@@ -168,6 +185,8 @@ export interface ProbeConfig {
 
 /** 配置里不许出现的键名：探针配置只描述形状，凭据永远来自白名单函数。 */
 const CREDENTIAL_KEY = /(authorization|cookie|token|api[-_]?key|password|secret|bearer|x-api-key)/i;
+/** Token counters are request parameters, not credentials. */
+const TOKEN_COUNT_KEY = /^(?:max_tokens|max_completion_tokens|prompt_tokens|completion_tokens|total_tokens|input_tokens|output_tokens)$/;
 
 const CREDENTIAL_HEADER = /^(authorization|x-api-key|cookie)$/i;
 /** 值里像版本号/平台字面量的形状：配置要写常量名，不是值。 */
@@ -190,7 +209,7 @@ function findLiterals(value: unknown, where: string): string[] {
     }
     if (v && typeof v === "object") {
       for (const [k, child] of Object.entries(v)) {
-        if (CREDENTIAL_KEY.test(k)) hits.push(`${where}.${k}: 配置里不许出现凭据键名`);
+        if (CREDENTIAL_KEY.test(k) && !TOKEN_COUNT_KEY.test(k)) hits.push(`${where}.${k}: 配置里不许出现凭据键名`);
         walk(child, `${where}.${k}`);
       }
     }
@@ -784,6 +803,6 @@ export async function main(argv: string[]): Promise<number> {
 }
 
 // 直接跑才进 main；被测试 import 时不做事。
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   process.exitCode = await main(process.argv.slice(2));
 }

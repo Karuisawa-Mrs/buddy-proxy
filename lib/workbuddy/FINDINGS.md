@@ -63,9 +63,66 @@ harness identity 那句，而是把 `CLAUDE_CODE_PROMPT` 注册成
 `deployment:persona-prefix`，它的第一行就是上面那整句（见预设的
 `prompt-text.js`）。DSH 的会话记录里，打到网关的那次 `deepseek-v4.1-flash`
 请求的系统消息首行与预设原文一致；网关把它原样发给 WorkBuddy CN，上游答的仍是
-400 / 11128（所以 `identity.ts` 把它也列入改写）。改写只换这句自报家门，后面的
-行为提示词原样保留。这一条是从会话记录与网关已有日志对出来的，没有再打真上游做
-对照实验（上游额度很小）。
+400 / 11128（所以 `identity.ts` 把它也列入改写）。
+
+**但只换首行不够。** 2026-12-21 中午对真实 CN 逐个发送了同一份失败会话的
+第一轮系统提示词（57,597 字，尚未带任何 assistant 历史，也没有发用户原文），
+结果如下：
+
+| 发给真实 CN 的内容 | 上游 |
+|---|---|
+| 官方首句 + 无工具 + `max_tokens: 256` | 200，正常 `OK` |
+| 官方首句 + 约 5.8 万字的普通填充文本 | 200（所以不是长度阈值） |
+| DSH claude-code 的人设正文（首句已换官方）单独发 | 200 |
+| 官方首句 + 其余运行时段落 | 400 / 11128 |
+| 官方首句 + 搜索工具说明、后台任务/目标/工作流派生说明、桌面控制说明、MCP/UI 说明 | 各 200 |
+| 官方首句 + DSH 的 `@` 路径约定段 | 400 / 11128 |
+| 官方首句 + 含 `DeepSeek Harness` 的运行时上下文、GUI 两段 | 400 / 11128 |
+| 同一完整系统提示词，改掉下面两处指纹后 | 200，`prompt_tokens=12645` |
+| 上一条的改写结果，再加 94 个真实工具声明、`max_tokens/max_completion_tokens=128000`、`reasoning_effort=max`、`reasoning_summary=auto`、`verbosity=high`、`store=false` | 200，正常返回 `OK` |
+
+两处额外指纹的具体范围：
+
+1. **自指 `DeepSeek Harness`**。把两段里的这个短语换成普通称呼就放行；同一批
+   文本里的 `DSH`、`dsh-ui`、`__DSH_BOOT__`、`dsh web` 都不是触发点，**不要
+   清掉这些代码标识符**。工具声明里也有这些字样，但上表最后一行证明工具声明
+   可以原样带着走。
+2. **DSH 的 `@` 路径约定整段**（从 `Tokens prefixed with @ ...` 到
+   `@"..." quotes a path containing spaces.`）。它看起来像普通工具说明，实测
+   却是组合指纹：前三句分别单独发都 200，前两句连发就 400，整段配官方首句也
+   400。换成含义相同的普通写法后，配合第 1 条，完整系统提示词通过。
+
+历史消息的边界也单独探过（官方短系统提示词，assistant 历史里带一段内容，再问
+`Reply with OK.`）：
+
+| assistant 历史里放什么 | 上游 |
+|---|---|
+| 正常答复 `This project is about DeepSeek Harness ...` | 200，放行 |
+| 正常答复里原样引用整段 `@` 路径约定 | 400 / 11128 |
+| `reasoning_content` 里写 `DeepSeek Harness` | 200，放行 |
+| `reasoning_content` 里放整段 `@` 路径约定 | 200，放行 |
+
+DSH 的 pi-ai 确实会把历史思考放进 `reasoning_content` 回传（会话的 replay 块
+`thinkingSignature` 就是这个名字），但实测它既不被品牌词触发，也不被路径段
+触发。所以**不要为了让日志好看去洗思考字段**：`reasoning_content` / `reasoning`
+原样保留，避免改坏模型的思考连续性或前缀缓存。
+
+因此 `buildChatBody` 对 **CN** 副本的规则是：
+
+- `system` / `developer` 的 `content`：换掉自报家门，清 `DeepSeek Harness`
+  自指与 `@` 路径约定（`developer` 随后仍改成 `system`）；
+- `assistant` 的 `content`：保留提到 `DeepSeek Harness` 的正常答复，只清 `@`
+  路径约定（真实 CN 会因此 11128）；已知禁用开场白仍由原有规则替换；
+- `user`、`tool`、`tool_calls` 参数、工具声明：不动；`reasoning_content` /
+  `reasoning`：不动。
+
+路径约定用 `replaceAll` 清同一字段里的每一份，诊断计数也按实际份数算；它只认
+当前 DSH 版本逐字原文，换行或改写变体尚未实测。全球区保持原有改写不动——它一直
+能用带这些内容的 DSH 请求正常答复。
+
+上一轮修复曾把“用带新开场白的小请求打到网关得到 200”当作验证通过；那条实际由
+`workbuddy-global` 答出，CN 从未成功。**验证 CN 修复必须看到真实 CN 的 200 和
+`usage_event.upstream_id = workbuddy-cn`，不能拿 global 的成功代替。**
 
 DSH 的 `openai-completions` 走的是 pi-ai：对 `api.openai.com` 以外的
 `baseUrl`，`supportsDeveloperRole` 默认是 `false`，模型即使带 `reasoning: true`

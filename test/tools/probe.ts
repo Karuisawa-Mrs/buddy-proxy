@@ -377,6 +377,59 @@ try {
     check("--list 全程没有联网", recorded.every((h) => !h.url.includes("zcode")));
   }
 
+  // ── 10b. WorkBuddy CN 配置合法，token 计数参数不当成凭据键名 ────────────
+  {
+    const r = await run(["--platform", "workbuddy-cn", "--list"]);
+    check("workbuddy-cn.json 能通过校验并列出", r.code === 0 && r.out.includes("control"), r.out + r.err);
+    check("WorkBuddy 真实聊天探针标成写操作", r.out.includes("[写操作]"), r.out);
+    const before = recorded.length;
+    const { setSecret } = await import("../../lib/store/index.ts");
+    const { addAccount } = await import("../../lib/platform/providers.ts");
+    const { ensureSimulatedPlatform } = await import("../shared/simulated-platform.ts");
+    ensureSimulatedPlatform("workbuddy-cn");
+    const probeAccount = addAccount({ platform: "workbuddy-cn" });
+    const probeAccountId = String(probeAccount.id ?? "");
+    setSecret(`session:provider:${probeAccountId}`, "session", {
+      accessToken: "access_TESTONLY_probe_gate", // privacy:allow — 编造的样例，请求应在发送前被写闸门拒绝
+      refreshToken: "refresh_TESTONLY_probe_gate", // privacy:allow — 编造的样例
+      expiresAtMs: Date.now() + 24 * 3600 * 1000,
+      refreshExpiresAtMs: Date.now() + 7 * 24 * 3600 * 1000,
+      generation: 1,
+      uid: "TESTONLY-probe-gate", // privacy:allow — 编造的样例
+      nickname: "test", // privacy:allow — 编造的样例
+      domain: "127.0.0.1",
+      region: "cn",
+      loginAtMs: Date.now(),
+      refreshedAtMs: Date.now(),
+    });
+    const gated = await run(["--account", probeAccountId, "--platform", "workbuddy-cn", "--request", "control"]);
+    check("WorkBuddy 真实聊天探针不带 --yes-write 被拒绝", gated.code === 0 && gated.out.includes("--yes-write") && gated.out.includes("拒绝执行"), gated.out + gated.err);
+    check("被拒绝时没有发出真实请求", recorded.length === before);
+    const file = okConfig([
+      { name: "count-tokens", method: "POST", path: "/echo", body: { max_tokens: 256, max_completion_tokens: 512 } },
+    ]);
+    const sent = await run(["--request", "count-tokens"], file);
+    check("max_tokens / max_completion_tokens 可作为请求参数", sent.code === 0 && recorded.length === before + 1, sent.out + sent.err);
+    const counts = JSON.parse(recorded.at(-1)!.body ?? "{}");
+    check("两个 token 计数都原样到上游", counts.max_tokens === 256 && counts.max_completion_tokens === 512, recorded.at(-1)!.body);
+    check("WorkBuddy 头函数与 base 已登记", typeof HEADER_FACTORIES.workbuddyChatHeaders === "function" && typeof BASES.WORKBUDDY_CHAT_BASE === "function", Object.keys(HEADER_FACTORIES).join(","));
+    let noSession = "";
+    try {
+      HEADER_FACTORIES.workbuddyChatHeaders("no-such-workbuddy-account");
+    } catch (err) {
+      noSession = (err as Error).message;
+    }
+    check("WorkBuddy 探针缺会话时明确报错，不造头", noSession.includes("没有 WorkBuddy 会话"), noSession);
+    const bad = writeConfig("nested-access-token.json", {
+      platform: "probe-test",
+      headers: "zcodePlatformHeaders",
+      base: "ZCODE_BASE",
+      requests: [{ name: "evil", method: "GET", path: "/me", body: { access_token: "x" } }],
+    });
+    const rejected = await run(["--request", "evil"], bad);
+    check("真正的 token 键名仍被拒绝", rejected.code === 2 && rejected.err.includes("access_token"), rejected.err);
+  }
+
   // ── 11. 配置不是合法 JSON → 说清哪份配置不合法，退出非零 ─────────────────
   {
     const before = recorded.length;
@@ -596,7 +649,18 @@ try {
   }
 } finally {
   server.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  // Windows 上 SQLite 句柄还开着时删不掉数据目录：先关闭，再清理临时文件。
+  try {
+    const { closeStore } = await import("../../lib/store/index.ts");
+    closeStore();
+  } catch {
+    // 还没打开过库就没有可关的；清理仍然继续。
+  }
+  try {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  } catch {
+    // 某些 Windows 环境仍会短暂占用已关闭的库文件；不让清理细节盖过测试结果。
+  }
 }
 
 finish();

@@ -171,4 +171,95 @@ console.log("the client went away");
   check("a cut midway is not the core's client-gone error", !(midway instanceof ClientGoneError), String(midway));
 }
 
+console.log("");
+console.log("CN 的真实序列化路径：按账号区域清洗，假上游收到的就是外发报文");
+
+{
+  const { startFakeUpstream } = await import("../shared/fake-upstream.ts");
+  const { setSecret } = await import("../../lib/store/index.ts");
+  const { addAccount } = await import("../../lib/platform/providers.ts");
+  const { ensureSimulatedPlatform } = await import("../shared/simulated-platform.ts");
+  ensureSimulatedPlatform("workbuddy-cn");
+  ensureSimulatedPlatform("workbuddy-global");
+
+  const cnAccount = addAccount({ platform: "workbuddy-cn" });
+  const globalAccount = addAccount({ platform: "workbuddy-global" });
+  const cnId = String(cnAccount.id ?? "");
+  const globalId = String(globalAccount.id ?? "");
+  check("CN 与全球区测试账号都建出来了", Boolean(cnId && globalId), `${JSON.stringify(cnAccount)} / ${JSON.stringify(globalAccount)}`);
+  for (const [id, region] of [[cnId, "cn"], [globalId, "global"]] as const) {
+    setSecret(`session:provider:${id}`, "session", {
+      accessToken: "access_TESTONLY_workbuddy_transport", // privacy:allow — 编造的样例，只发到本地假上游
+      refreshToken: "refresh_TESTONLY_workbuddy_transport", // privacy:allow — 编造的样例，只发到本地假上游
+      expiresAtMs: Date.now() + 24 * 3600 * 1000,
+      refreshExpiresAtMs: Date.now() + 7 * 24 * 3600 * 1000,
+      generation: 1,
+      uid: `TESTONLY-${region}`, // privacy:allow — 编造的样例，只发到本地假上游
+      nickname: "test", // privacy:allow — 编造的样例
+      domain: "127.0.0.1",
+      region,
+      loginAtMs: Date.now(),
+      refreshedAtMs: Date.now(),
+    });
+  }
+
+  const fake = await startFakeUpstream(() => ({
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+    body: "data: [DONE]\n\n",
+  }));
+  process.env.WORKBUDDY_CHAT_BASE = fake.url;
+  const pathHint =
+    'Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @"..." quotes a path containing spaces.';
+  const raw = {
+    model: "deepseek-v4.1-flash",
+    messages: [
+      {
+        role: "system",
+        content: `You are an agent working with the user toward their goals, using your own judgment along the way. Use the instructions below and the tools available to you to assist the user.\n\n${pathHint}\nThe runtime context names the DeepSeek Harness implementation checkout.`,
+      },
+      { role: "user", content: `Keep my DeepSeek Harness question and this sample:\n${pathHint}` },
+      {
+        role: "assistant",
+        content: `I will check DeepSeek Harness.\n${pathHint}`,
+        reasoning_content: `First line of thinking.\nThe runtime is DeepSeek Harness.\n${pathHint}`,
+        tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"@src/index.ts","note":"DeepSeek Harness"}' } }],
+      },
+      { role: "tool", tool_call_id: "call_1", content: `Tool result mentions DeepSeek Harness and:\n${pathHint}` },
+    ],
+    tools: [{ type: "function", function: { name: "read", parameters: { type: "object" } } }],
+  };
+  const original = JSON.stringify(raw);
+  try {
+    const { workbuddyChat } = await import("../../lib/workbuddy/transport.ts");
+
+    const cn = await workbuddyChat(raw as any, { providerId: cnId, model });
+    await cn.response.body?.cancel();
+    const sentCn = JSON.parse(fake.requests.at(-1)!.body);
+    const sys = String(sentCn.messages[0].content);
+    check("假上游收到 CN 的 POST /v2/chat/completions", fake.requests.at(-1)!.url === "/v2/chat/completions", fake.requests.at(-1)!.url);
+    check("序列化后的 CN system 已换成官方身份并去掉自指与路径指纹", sys.startsWith("You are CodeBuddy Code.") && !/deepseek harness/i.test(sys) && !sys.includes(pathHint) && sys.includes("An @-prefixed token"), sys.slice(0, 220));
+    check("序列化后的 CN user 原文保留", sentCn.messages[1].content === raw.messages[1].content, String(sentCn.messages[1].content));
+    check("序列化后的 CN reasoning_content 原样保留", sentCn.messages[2].reasoning_content === raw.messages[2].reasoning_content, String(sentCn.messages[2].reasoning_content));
+    check(
+      "序列化后的 CN assistant 正常提及品牌词保留，只替换路径约定",
+      String(sentCn.messages[2].content).includes("I will check DeepSeek Harness.") && !String(sentCn.messages[2].content).includes(pathHint) && String(sentCn.messages[2].content).includes("An @-prefixed token"),
+      String(sentCn.messages[2].content),
+    );
+    check("序列化后的 CN assistant tool_calls 保留", sentCn.messages[2].tool_calls[0].function.arguments === raw.messages[2].tool_calls?.[0]?.function.arguments, JSON.stringify(sentCn.messages[2]));
+    check("序列化后的 CN tool 结果保留", sentCn.messages[3].content === raw.messages[3].content, String(sentCn.messages[3].content));
+    check("CN 外发仍带工具声明", sentCn.tools?.[0]?.function?.name === "read", JSON.stringify(sentCn.tools));
+    check("CN 改写后调用方原文没变", JSON.stringify(raw) === original);
+
+    const global = await workbuddyChat(raw as any, { providerId: globalId, model });
+    await global.response.body?.cancel();
+    const sentGlobal = JSON.parse(fake.requests.at(-1)!.body);
+    check("全球区不应用 CN 的额外清洗", String(sentGlobal.messages[0].content).includes("DeepSeek Harness") && String(sentGlobal.messages[0].content).includes(pathHint), String(sentGlobal.messages[0].content).slice(0, 220));
+    check("全球区的 reasoning_content 原样保留", sentGlobal.messages[2].reasoning_content === raw.messages[2].reasoning_content, String(sentGlobal.messages[2].reasoning_content));
+  } finally {
+    await fake.close();
+    delete process.env.WORKBUDDY_CHAT_BASE;
+  }
+}
+
 finish();

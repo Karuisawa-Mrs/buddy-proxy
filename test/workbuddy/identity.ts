@@ -520,4 +520,101 @@ const ccPresetSelfIntro = "You are an agent working with the user toward their g
   check("assistant 开头的 claude-code 预设那句也被换掉", String(assistant.messages[1]?.content) === official, String(assistant.messages[1]?.content));
 }
 
+console.log("");
+console.log("CN 的额外指纹：DSH 自指与 @ 路径约定（2026-12-21 真实 CN 分段实测）");
+
+{
+  const pathHint =
+    'Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @"..." quotes a path containing spaces.';
+  const dshSystem = [
+    ccPreset,
+    "The user referenced @src/index.ts.",
+    pathHint,
+    pathHint,
+    "Keep dsh-ui and window.__DSH_BOOT__ as code identifiers.",
+    "The runtime context names the DeepSeek Harness implementation checkout.",
+    "You are interacting with the user through the DeepSeek Harness Web GUI.",
+    "You are also a creator for DeepSeek Harness (DSH).",
+  ].join("\n");
+  const raw = {
+    model: "deepseek-v4.1-flash",
+    messages: [
+      { role: "system", content: dshSystem },
+      { role: "user", content: `User text keeps DeepSeek Harness and:\n${pathHint}` },
+      {
+        role: "assistant",
+        content: `Normal answer about DeepSeek Harness.\n${pathHint}`,
+        reasoning_content: `You are Claude Code, Anthropic's official CLI for Claude.\nDeepSeek Harness\n${pathHint}`,
+        reasoning: `Thinking about DeepSeek Harness.\n${pathHint}`,
+        tool_calls: [
+          { id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"@src/index.ts","note":"DeepSeek Harness"}' } },
+        ],
+      },
+      { role: "tool", tool_call_id: "call_1", content: `Tool output keeps DeepSeek Harness and:\n${pathHint}` },
+      { role: "developer", content: `Developer note about DeepSeek Harness.\n${pathHint}` },
+    ],
+  };
+  const original = JSON.stringify(raw);
+  const { channelMarkers, neutralizeDshFingerprint } = await import("../../lib/workbuddy/identity.ts");
+
+  const cn = buildChatBody(raw, model, { region: "cn" });
+  const cnMessages = cn.messages as any[];
+  const sys = String(cnMessages[0].content);
+  check("CN 先换掉 DSH 预设开场白", sys.startsWith(DEFAULT_SYSTEM), sys.slice(0, 90));
+  check("CN 外发系统提示词不含 DeepSeek Harness（忽略大小写）", !/deepseek harness/i.test(sys), sys.match(/.{0,30}DeepSeek Harness.{0,30}/i)?.[0] ?? "");
+  check("CN 把自指改成普通称呼并保留句意", sys.includes("the agent runtime implementation checkout") && sys.includes("the agent runtime Web GUI"), sys.slice(-420));
+  check("CN 把 DSH 的 @ 路径约定换成同义写法", sys.includes("An @-prefixed token names a path") && !sys.includes(pathHint), sys.slice(sys.indexOf("An @-prefixed") - 20, sys.indexOf("An @-prefixed") + 120));
+  check("CN 保留路径语义", sys.includes("workspace root") && sys.includes('@"..." is a path containing spaces'), sys);
+  check("CN 不改 dsh-ui / __DSH_BOOT__ 这类代码标识符", sys.includes("dsh-ui") && sys.includes("window.__DSH_BOOT__"), sys);
+  check("CN 外发副本不再命中已知标记", JSON.stringify(channelMarkers(sys)) === JSON.stringify({ foreignOpeners: 0, harnessMentions: 0, pathHints: 0 }), JSON.stringify(channelMarkers(sys)));
+
+  check("CN 不改 user 消息", JSON.stringify(cnMessages[1]) === JSON.stringify(raw.messages[1]), String(cnMessages[1].content));
+  const assistant = cnMessages[2];
+  check("CN 原样保留 reasoning_content（真实 CN 带品牌词和路径段的思考均返回 200）", assistant.reasoning_content === raw.messages[2].reasoning_content, String(assistant.reasoning_content).slice(0, 300));
+  check("CN 原样保留 reasoning 别名", assistant.reasoning === raw.messages[2].reasoning, String(assistant.reasoning).slice(0, 200));
+  check(
+    "CN 保留 assistant 正常答复里提到的品牌词（实测放行，不能无谓改历史）",
+    String(assistant.content).includes("Normal answer about DeepSeek Harness."),
+    String(assistant.content),
+  );
+  check(
+    "CN 仍替换 assistant content 里的 @ 路径约定（实测会触发 11128）",
+    !String(assistant.content).includes(pathHint) && String(assistant.content).includes("An @-prefixed token"),
+    String(assistant.content).slice(0, 260),
+  );
+  check("CN 不动 tool_calls 的参数（回放必须逐字一致）", JSON.stringify(assistant.tool_calls) === JSON.stringify(raw.messages[2].tool_calls), JSON.stringify(assistant.tool_calls));
+  check("CN 不改 tool 结果", JSON.stringify(cnMessages[3]) === JSON.stringify(raw.messages[3]), String(cnMessages[3].content));
+  check("CN 的 developer 仍改成 system 并去掉指纹", cnMessages[4].role === "system" && !/deepseek harness/i.test(String(cnMessages[4].content)) && String(cnMessages[4].content).includes("An @-prefixed token"), String(cnMessages[4].content));
+  check("CN 改写只落在副本上，调用方原文逐字不变", JSON.stringify(raw) === original);
+
+  const global = buildChatBody(raw, model, { region: "global" });
+  const globalMessages = global.messages as any[];
+  const globalSys = String(globalMessages[0].content);
+  check("全球区仍只换开场白，不加 CN 的额外清洗", globalSys.startsWith(DEFAULT_SYSTEM) && globalSys.includes("DeepSeek Harness") && globalSys.includes(pathHint), globalSys.slice(0, 160));
+  check("全球区不改 reasoning_content", globalMessages[2].reasoning_content === raw.messages[2].reasoning_content);
+
+  const parts = buildChatBody(
+    { messages: [{ role: "system", content: [{ type: "text", text: "DeepSeek Harness\n" + pathHint }, { type: "text", text: "More DeepSeek Harness." }] }] },
+    model,
+    { region: "cn" },
+  );
+  const systemParts = (parts.messages as any[])[0].content as Array<{ text: string }>;
+  check("CN 的 content 数组每一段都清洗，包括不是第一段的", systemParts.every((p) => !/deepseek harness/i.test(p.text) && !p.text.includes(pathHint)), JSON.stringify(systemParts));
+  check("CN 清洗不留下多余的空段", systemParts.length === 2 && systemParts[1].text === "More the agent runtime.", JSON.stringify(systemParts));
+
+  const direct = neutralizeDshFingerprint("the DeepSeek Harness and DEEPSEEK HARNESS and DeepSeek Harness.");
+  check("自指替换不区分大小写且不叠出两个 the", direct === "the agent runtime and the agent runtime and the agent runtime.", direct);
+  check(
+    "句首 The / 句号后的品牌词保留首字母大写",
+    neutralizeDshFingerprint("The DeepSeek Harness is here. DeepSeek Harness is there.") === "The agent runtime is here. The agent runtime is there.",
+    neutralizeDshFingerprint("The DeepSeek Harness is here. DeepSeek Harness is there."),
+  );
+
+  const repeated = neutralizeDshFingerprint(`${pathHint}\n${pathHint}`, { brand: false });
+  check("同一字段里重复出现的路径段全部替换", !repeated.includes(pathHint) && repeated.split("An @-prefixed token").length - 1 === 2, repeated.slice(0, 420));
+  check("标记计数按实际出现次数算", channelMarkers(`${pathHint}\n${pathHint}`).pathHints === 2, JSON.stringify(channelMarkers(`${pathHint}\n${pathHint}`)));
+  const assistantBrand = neutralizeDshFingerprint(`Answer mentions DeepSeek Harness.\n${pathHint}`, { brand: false });
+  check("brand=false 只清路径段，不清 assistant 正常提及的品牌词", assistantBrand.includes("Answer mentions DeepSeek Harness.") && !assistantBrand.includes(pathHint), assistantBrand.slice(0, 220));
+}
+
 finish();
